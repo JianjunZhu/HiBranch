@@ -38,9 +38,16 @@ The links lead to the original providers, who specify the access terms for each 
 
 ## Model code and weights
 
-**Release scope.** The public [HiBranch package](hibranch/) contains the model components below, runnable synthetic examples and reconstruction metrics. The full study training and evaluation pipeline, cohort preprocessing, baseline adaptations and experiment drivers remain unreleased. The [published tables](paper_results/README.md) contain aggregate results.
+The [portable package](hibranch/) provides the model components and CPU examples. The [research source](research/) adds the training, inference and evaluation code used for the paper. Start with the workflow for your task:
 
-**Trained weights.** The HiBranch checkpoints used for the paper are **unreleased**, including the B2/B4/B8/B16 surface models, the topology prior and the content diffusion model. The fitted completion classifier and cohort normalization statistics are also unreleased. The [CPU fitting example](examples/fit_synthetic.py) creates a B4 checkpoint locally on a synthetic Y-shaped tube. The [weight exporter](tools/export_surface_weights.py) requires an existing trained model. Neither supplies the paper weights.
+| Task | Training and inference | Evaluation |
+| --- | --- | --- |
+| Reconstruction | [Prepare the bank, train the surface model and fit branch codes](docs/surface_workflow.md) | [Held-out reconstruction](docs/test_reconstruction.md) and [metrics](docs/reconstruction_metrics.md) |
+| Generation and control | [Train the topology prior and content diffusion model, sample trees and apply conditions](docs/generative_workflows.md) | [Generation and control protocols](docs/generative_workflows.md) |
+| Subtree completion | [Train the conditional components and sample from known cut interfaces](docs/generative_workflows.md) | [Completion protocol](docs/generative_workflows.md) |
+| Comparison methods | [Study implementations, upstream models and task-specific adapters](docs/baseline_workflows.md) | [Baseline model index](#baseline-model-code-and-checkpoints) and [reported results](paper_results/README.md) |
+
+**Model weights.** We plan to release the trained HiBranch models in stages, together with the configuration and normalization files needed for inference. The B2/B4/B8/B16 surface models, topology prior, content diffusion model and fitted completion classifier are currently unpublished. We will add download links here as each checkpoint becomes available. The [CPU fitting example](examples/fit_synthetic.py) produces a demonstration checkpoint on one synthetic tube. The providers listed below manage access to the clinical data. The public repository includes the study’s split code and aggregate counts; subject-level rosters remain with the data.
 
 | HiBranch component | Model source | Entry point or documentation |
 | --- | --- | --- |
@@ -63,22 +70,24 @@ The reconstruction experiments distinguish official and project implementations 
 
 ### Baseline model code and checkpoints
 
-The links below identify the upstream implementations. HiBranch does not distribute the baseline checkpoints used in its experiments. Upstream checkpoints, where available, follow the original authors’ terms and training protocols.
+The study code is linked in the middle column. The last column identifies the upstream source or paper. Use the [pinned revisions](research/upstream.json) and [setup instructions](docs/baseline_workflows.md) to pair the two. The original HiBranch software is Apache-2.0. Third-party code, patches to that code and third-party weights are subject to their respective terms. We also plan staged releases of study-trained baseline checkpoints where the upstream terms permit redistribution. For now, the table links the study code and any indicated upstream weights.
 
-| Method in the paper | Where to find the model code |
-| --- | --- |
-| VAEsselSparse | [Original paper](https://arxiv.org/abs/2605.01382). The study used an in-house reimplementation. That implementation and its adapted variant are unreleased. |
-| COIN | [Author repository](https://github.com/EmilienDupont/coin). The representation is fitted per instance. |
-| TrIND | [TreeDiffusion](https://github.com/sinashish/TreeDiffusion). The results distinguish the paper setting and the project adaptation. |
-| DeepSDF | [DeepSDF](https://github.com/facebookresearch/DeepSDF). The project-specific implementation reported separately in the results is unreleased. |
-| Occupancy Networks | [Occupancy Networks](https://github.com/autonomousvision/occupancy_networks). The project-specific implementation reported separately in the results is unreleased. |
-| VesselTok | [VesselTok](https://github.com/chinmay5/vessel_tok). The project’s radius adaptations are unreleased. |
-| DGCI | [DGCI](https://github.com/EndoluminalSurgicalVision-IMR/DGCI). |
-| MedVAE | [MedVAE code](https://github.com/StanfordMIMI/MedVAE) and [upstream model weights](https://huggingface.co/stanfordmimi/MedVAE). |
-| VesselGPT | [VesselGPT](https://github.com/LIA-DiTella/VesselGPT-MICCAI). |
-| PoinTr and AdaPoinTr | Both architectures are in the [PoinTr repository](https://github.com/yuxumin/PoinTr). |
-| IF-Net | [Implicit Feature Networks](https://github.com/jchibane/if-net). |
-| Per-case INR, centerline + radius, nearest-neighbor retrieval | These are study-specific references. Their experiment scripts are unreleased. The INR is fitted per case. The geometric and retrieval references have no trained network weights. |
+| Method | Code used in this study | Upstream source |
+| --- | --- | --- |
+| VAEsselSparse | [In-house sparse model, training and reconstruction](research/experiments/baselines/vaessel) | [Paper](https://arxiv.org/abs/2605.01382) |
+| COIN | [Per-instance fitting](research/experiments/baselines/coin) | [COIN](https://github.com/EmilienDupont/coin) |
+| TrIND | [Reconstruction and two-stage generation](research/experiments/baselines/trind) | [TreeDiffusion](https://github.com/sinashish/TreeDiffusion) |
+| DeepSDF | [Custom model](research/experiments/baselines/deepsdf_global.py), [official-model adapters](research/experiments/baselines/official), [completion](research/experiments/repr/e3_ad_deepsdf.py) | [DeepSDF](https://github.com/facebookresearch/DeepSDF) |
+| Occupancy Networks | [Custom model](research/experiments/baselines/occnet_global.py), [official-model adapters](research/experiments/baselines/official), [generation](research/experiments/baselines/occnet_uncond) | [Occupancy Networks](https://github.com/autonomousvision/occupancy_networks) |
+| VesselTok | [Training, radius variants and sampling](research/experiments/baselines/vesseltok), [attribute control](research/experiments/repr/e4_vt_rej.py) | [VesselTok](https://github.com/chinmay5/vessel_tok) |
+| DGCI | [Training configurations and held-out latent fitting](research/experiments/dgci), [subtree completion](research/experiments/repr/e3_ad_dgci.py) | [DGCI](https://github.com/EndoluminalSurgicalVision-IMR/DGCI) |
+| MedVAE | [Encoding, fine-tuning and decoding](research/experiments/baselines/medvae) | [MedVAE](https://github.com/StanfordMIMI/MedVAE) and [upstream weights](https://huggingface.co/stanfordmimi/MedVAE) |
+| VesselGPT | [Root-conditioned generation](research/experiments/baselines/vesselgpt) | [VesselGPT](https://github.com/LIA-DiTella/VesselGPT-MICCAI) |
+| PoinTr and AdaPoinTr | [Point-cloud training, inference and mask conversion](research/experiments/baselines/pointr) | [PoinTr](https://github.com/yuxumin/PoinTr) |
+| IF-Net | [Occupancy supervision, training and completion](research/experiments/baselines/ifnet) | [IF-Net](https://github.com/jchibane/if-net) |
+| Per-case INR | [Network and per-case optimization](research/experiments/baselines/inr_codec.py) | Study implementation |
+| Centerline + radius | [Explicit capsule reconstruction](research/experiments/baselines/cap_masks.py) | Geometric reference; no trained weights |
+| Nearest-neighbor retrieval | [Subtree retrieval](research/experiments/repr/e3_nn.py) | Retrieval reference; no trained weights |
 
 ## Paper figures
 
@@ -177,4 +186,4 @@ See `configs/surface.json` for shared-network training settings extracted from t
 - `SOURCE_MAP.json` identifies the originating research files and symbols for the surface and geometry modules. The public adapter and synthetic data are contained in `hibranch/reconstruct.py` and `examples/`.
 - `tools/export_surface_weights.py` reads a **trusted** original training directory containing the matching `final.pt` and `shape_joint.pt` and exports a tensor-only inference bundle. Run `python tools/export_surface_weights.py --trusted-training-dir TRAIN_DIR --out surface_b4.pt`. The loader used by the example uses restricted weight-only deserialization. Keep original training states private because they can contain training arguments and other internal metadata.
 
-Clinical images, per-patient masks, subject splits, third-party implementations and trained paper weights are outside this release. Dataset access and checkpoint distribution terms require separate author approval. The original HiBranch software is licensed under [Apache-2.0](LICENSE). The paper, its figures and its supplementary material are licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The synthetic example and parameter documentation are sufficient for exercising the included reconstruction path; reproducing the full tables also requires the authorized data, model states and study evaluation pipeline.
+The original HiBranch software is licensed under [Apache-2.0](LICENSE). The paper, figures and supplementary material are licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The synthetic example runs on CPU. Reproducing the study tables requires access to the corresponding data, configured environments and trained models.

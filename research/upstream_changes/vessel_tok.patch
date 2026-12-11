@@ -1,0 +1,184 @@
+diff --git a/environment_setup.py b/environment_setup.py
+index 08f1dfc..5832bed 100644
+--- a/environment_setup.py
++++ b/environment_setup.py
+@@ -50,7 +50,7 @@ def time_logging(func):
+ 
+ # Specific mapping of categories to numbers
+ def get_label_from_cateogory_name(label):
+-    if label.lower() in ["atm", "aeropath", "aiib"]:
++    if label.lower() in ["atm", "aeropath", "aiib", "crossair"]:   # crossair 为本项目新增
+         return 0
+     elif label.lower() in ["costa"]:
+         return 1
+diff --git a/implicit_fn_attempt/im_dataset/dataset_factory.py b/implicit_fn_attempt/im_dataset/dataset_factory.py
+index 1c336f1..43dfd85 100644
+--- a/implicit_fn_attempt/im_dataset/dataset_factory.py
++++ b/implicit_fn_attempt/im_dataset/dataset_factory.py
+@@ -22,7 +22,7 @@ def create_dataloaders(cfg, batch_size=None, is_diffusion_dataset=False, is_eval
+         print("Switching to a different test dataset: ", cfg.im_configs.dataset.test_dataset)
+         dataset_type = cfg.im_configs.dataset.test_dataset
+     assert dataset_type in ['atm', 'pulmonary', 'hipas', 'aiib', 'aero', 'expand',
+-                            'costa', 'combined'], f"Unknown dataset type {dataset_type}"
++                            'costa', 'combined', 'crossair', 'mix8'], f"Unknown dataset type {dataset_type}"
+     print(f"Creating dataloaders for dataset type: {dataset_type}")
+     if dataset_type == "aiib":
+         return create_aiib_dataloaders(cfg=cfg,
+@@ -53,6 +53,18 @@ def create_dataloaders(cfg, batch_size=None, is_diffusion_dataset=False, is_eval
+         return create_costa_dataloaders(cfg=cfg,
+                                         batch_size=batch_size,
+                                         is_diffusion_dataset=is_diffusion_dataset)
++    elif dataset_type == "mix8":
++        # 本项目新增（混合八解剖语料）：VesselTok 七解剖 + CrossAir，恒定半径管口径
++        from implicit_fn_attempt.im_dataset.individual_datasets.mix8_dataset import (
++            create_mix8_dataloaders)
++        return create_mix8_dataloaders(cfg=cfg, batch_size=batch_size,
++                                       is_diffusion_dataset=is_diffusion_dataset)
++    elif dataset_type == "crossair":
++        # 本项目新增（路径 B）：CrossAir-1K + 真实掩模占据真值
++        from implicit_fn_attempt.im_dataset.individual_datasets.crossair_dataset import (
++            create_crossair_dataloaders)
++        return create_crossair_dataloaders(cfg=cfg, batch_size=batch_size,
++                                           is_diffusion_dataset=is_diffusion_dataset)
+     elif dataset_type == "combined":
+         return create_combined_centerlines_dataloaders(cfg=cfg,
+                                                        batch_size=batch_size,
+diff --git a/implicit_fn_attempt/im_training/train_val.py b/implicit_fn_attempt/im_training/train_val.py
+index 451016e..4069824 100644
+--- a/implicit_fn_attempt/im_training/train_val.py
++++ b/implicit_fn_attempt/im_training/train_val.py
+@@ -595,7 +595,12 @@ def inference():
+ 
+ 
+ if __name__ == "__main__":
+-    # main()
++    # 本项目改动（路径 B）：原文件把 main() 注释掉、只留 inference()，按其 README 的说法要手工
++    # 互换。改为按环境变量 VT_MODE 分派，train / infer 都不必再改源码，默认仍是原行为 inference。
+     # The inference functions need to be run separately. They are designed to be reproducible.
+     # Running together will give the CUBLAS error.
+-    inference()
++    import os as _os
++    if _os.environ.get("VT_MODE", "infer") == "train":
++        main()
++    else:
++        inference()
+diff --git a/implicit_fn_attempt/im_dataset/individual_datasets/crossair_dataset.py b/implicit_fn_attempt/im_dataset/individual_datasets/crossair_dataset.py
+new file mode 100644
+index 0000000..46469de
+--- /dev/null
++++ b/implicit_fn_attempt/im_dataset/individual_datasets/crossair_dataset.py
+@@ -0,0 +1,59 @@
++"""CrossAir-1K 数据集（本项目为路径 B 新增，加法式改动）。
++
++见 `third_party/vessel_tok_MODIFICATIONS.md`。与 `CombinedCenterlineDataset` 的唯一区别是
++划分文件名（`{split}_crossair_files.pkl`）与类别标识；**占据真值来自真实分割掩模**
++（本项目用 `vt_make_occ_cache.py` 生成的缓存），而非它们 Stage-1 的恒定半径管
++（EVIDENCE 52）——这正是路径 B 的全部意义。
++
++接入方式是 `use_precomputed_gt_distance: True` + `setup.MC_MESH_PATH` 指向本项目的缓存，
++因此**它们的训练/模型/损失代码一行都不用改**。
++"""
++import os
++
++import torch
++
++from environment_setup import PROJECT_ROOT_DIR
++from implicit_fn_attempt.im_dataset.individual_datasets.AbstractDataset import (
++    AbstractVesselDataset, custom_collate_function)
++from utils.file_utils import load_pickle
++
++
++class CrossAirCenterlineDataset(AbstractVesselDataset):
++    """与 CombinedCenterlineDataset 同构，只换划分文件与类别标识。
++
++    不继承 CombinedCenterlineDataset：它的 `__init__` 会先按 `{split}_combined_files.pkl`
++    调 `bootstrap_elements()`，而那些文件名在 CrossAir 的中心线目录里不存在，会直接崩。
++    """
++
++    def __init__(self, cfg, split, sampling_points, surface_band,
++                 is_diffusion_dataset=False, use_eager=False):
++        super(CrossAirCenterlineDataset, self).__init__()
++        self.cfg = cfg
++        self.split = split
++        self.base_location = os.path.join(PROJECT_ROOT_DIR, "implicit_fn_attempt",
++                                          "im_dataset", "individual_datasets")
++        self.data = load_pickle(os.path.join(self.base_location, f"{split}_crossair_files.pkl"))
++        self.sampling_points = sampling_points
++        self.surface_band = surface_band
++        self.is_diffusion_dataset = is_diffusion_dataset
++        self.use_eager = use_eager
++        self.category_iden = "crossair"
++        self.bootstrap_elements()
++
++
++def create_crossair_dataloaders(cfg, batch_size=None, is_diffusion_dataset=False):
++    assert not cfg.im_configs.training.is_baseline, "路径 B 只跑 vessel_tok 臂，未准备 shape2vec 网格"
++    mk = lambda split: CrossAirCenterlineDataset(
++        cfg=cfg, split=split,
++        sampling_points=cfg.im_configs.dataset.sampling_points,
++        surface_band=cfg.im_configs.dataset.surface_band,
++        is_diffusion_dataset=is_diffusion_dataset,
++        use_eager=cfg.im_configs.training.use_eager)
++    nw = cfg.im_configs.training.num_workers
++    bs = cfg.im_configs.training.batch_size if batch_size is None else batch_size
++    kw = dict(num_workers=nw, collate_fn=custom_collate_function, batch_size=bs,
++              prefetch_factor=None if nw == 0 else 2, persistent_workers=nw > 0, pin_memory=True)
++    return (torch.utils.data.DataLoader(mk("train"), shuffle=True, **kw),
++            torch.utils.data.DataLoader(mk("val"), shuffle=False, **kw),
++            torch.utils.data.DataLoader(mk("test"), shuffle=False, **kw),
++            torch.utils.data.DataLoader(mk("all"), shuffle=False, **kw))
+diff --git a/implicit_fn_attempt/im_dataset/individual_datasets/mix8_dataset.py b/implicit_fn_attempt/im_dataset/individual_datasets/mix8_dataset.py
+new file mode 100644
+index 0000000..4da2697
+--- /dev/null
++++ b/implicit_fn_attempt/im_dataset/individual_datasets/mix8_dataset.py
+@@ -0,0 +1,49 @@
++"""混合八解剖语料数据集（本项目新增，加法式改动，见 `vessel_tok_MODIFICATIONS.md`）。
++
++与 `CombinedCenterlineDataset` 同构，只换划分文件名（`{split}_mix8_files.pkl`）与类别标识。
++占据真值仍由它自己从中心线图在线算（恒定半径管，`occupancy_radius=0.016`），
++与它训练另外七个解剖时一致——CrossAir 在这里不享受任何特殊待遇。
++"""
++import os
++
++import torch
++
++from environment_setup import PROJECT_ROOT_DIR
++from implicit_fn_attempt.im_dataset.individual_datasets.AbstractDataset import (
++    AbstractVesselDataset, custom_collate_function)
++from utils.file_utils import load_pickle
++
++
++class Mix8CenterlineDataset(AbstractVesselDataset):
++    def __init__(self, cfg, split, sampling_points, surface_band,
++                 is_diffusion_dataset=False, use_eager=False):
++        super(Mix8CenterlineDataset, self).__init__()
++        self.cfg = cfg
++        self.split = split
++        self.base_location = os.path.join(PROJECT_ROOT_DIR, "implicit_fn_attempt",
++                                          "im_dataset", "individual_datasets")
++        self.data = load_pickle(os.path.join(self.base_location, f"{split}_mix8_files.pkl"))
++        self.sampling_points = sampling_points
++        self.surface_band = surface_band
++        self.is_diffusion_dataset = is_diffusion_dataset
++        self.use_eager = use_eager
++        self.category_iden = "mix8"
++        self.bootstrap_elements()
++
++
++def create_mix8_dataloaders(cfg, batch_size=None, is_diffusion_dataset=False):
++    assert not cfg.im_configs.training.is_baseline, "mix8 只跑 vessel_tok 臂"
++    mk = lambda split: Mix8CenterlineDataset(
++        cfg=cfg, split=split,
++        sampling_points=cfg.im_configs.dataset.sampling_points,
++        surface_band=cfg.im_configs.dataset.surface_band,
++        is_diffusion_dataset=is_diffusion_dataset,
++        use_eager=cfg.im_configs.training.use_eager)
++    nw = cfg.im_configs.training.num_workers
++    bs = cfg.im_configs.training.batch_size if batch_size is None else batch_size
++    kw = dict(num_workers=nw, collate_fn=custom_collate_function, batch_size=bs,
++              prefetch_factor=None if nw == 0 else 2, persistent_workers=nw > 0, pin_memory=True)
++    return (torch.utils.data.DataLoader(mk("train"), shuffle=True, **kw),
++            torch.utils.data.DataLoader(mk("val"), shuffle=False, **kw),
++            torch.utils.data.DataLoader(mk("test"), shuffle=False, **kw),
++            torch.utils.data.DataLoader(mk("all"), shuffle=False, **kw))

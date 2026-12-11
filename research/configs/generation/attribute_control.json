@@ -1,0 +1,10 @@
+{
+  "guidance_strength": {
+    "size": 0.3,
+    "rootr": 1.0,
+    "length": 0.1,
+    "tort": 1.0,
+    "angle": 1.0
+  },
+  "candidates": 8
+}

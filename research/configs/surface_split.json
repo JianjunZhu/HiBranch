@@ -1,0 +1,14 @@
+{
+  "coronary": {
+    "d": 3,
+    "kappa": 20.0
+  },
+  "aorta": {
+    "d": 3,
+    "kappa": 20.0
+  },
+  "mesenteric": {
+    "d": 3,
+    "kappa": 15.0
+  }
+}

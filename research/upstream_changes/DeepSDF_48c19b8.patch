@@ -1,0 +1,30 @@
+diff --git a/reconstruct.py b/reconstruct.py
+index 19dd581..d895648 100755
+--- a/reconstruct.py
++++ b/reconstruct.py
+@@ -189,7 +189,7 @@ if __name__ == "__main__":
+ 
+     err_sum = 0.0
+     repeat = 1
+-    save_latvec_only = False
++    save_latvec_only = True  # HiBranch: skip the 256^3 mesh extraction; codes only (decoding is done on native voxel centers)
+     rerun = 0
+ 
+     reconstruction_dir = os.path.join(
+diff --git a/src/ShaderProgram.cpp b/src/ShaderProgram.cpp
+index 95f0412..b5fd006 100644
+--- a/src/ShaderProgram.cpp
++++ b/src/ShaderProgram.cpp
+@@ -94,10 +94,10 @@ in vec3 normal_world;
+ in vec3 normal_camera;
+ in vec4 xyz_world;
+ in vec4 xyz_camera;
+-in int gl_PrimitiveID ;
++// in int gl_PrimitiveID ;
+ 
+ uniform vec2 slant_thr;
+-varying vec4 ttt;
++uniform vec4 ttt;
+ uniform mat4 V;
+ uniform mat4 ToWorld;
+ 

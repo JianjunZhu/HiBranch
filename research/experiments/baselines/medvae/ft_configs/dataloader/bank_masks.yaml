@@ -1,0 +1,41 @@
+# §82.42.37 臂 2：官方 dataloader/mri_ct_3d.yaml 的对应物，数据换成本项目库掩膜（Train / Val；Test 不出现在 CSV 里）。
+# split_csv 与 num_workers 由实验配置或命令行给。
+defaults:
+  - default.yaml
+
+train:
+  num_workers: ${num_workers}
+  dataset:
+    _target_: medvae.dataloaders.ConcatDataset
+    datasets:
+      - _target_: medvae.dataloaders.GenericDataset
+        split_path: ${split_csv}
+        split_column: split
+        split_name: train
+        data_dir: data/mixed_bank_v1/
+        dataset_id: 0
+        img_column: image_uuid
+        img_suffix: .npz
+        img_transform:
+          _target_: torchvision.transforms.Compose
+          transforms:
+            - _partial_: true
+              _target_: mv_ft_data.load_bank_mask_3d_finetune
+valid:
+  num_workers: ${num_workers}
+  dataset:
+    _target_: medvae.dataloaders.ConcatDataset
+    datasets:
+      - _target_: medvae.dataloaders.GenericDataset
+        split_path: ${split_csv}
+        split_column: split
+        split_name: val
+        data_dir: data/mixed_bank_v1/
+        dataset_id: 0
+        img_column: image_uuid
+        img_suffix: .npz
+        img_transform:
+          _target_: torchvision.transforms.Compose
+          transforms:
+            - _partial_: true
+              _target_: mv_ft_data.load_bank_mask_3d_finetune

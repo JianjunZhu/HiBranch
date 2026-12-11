@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""E3 子树补全的评估（预登记 EXPERIMENT_LOG E3；定义沿用 experiments/mixed/metrics_full.py 与 ATM'22 移植 atm_metrics.py，只把区域限定到缺失区 / 观测区）。
+
+记号（原例裁剪框，体素）：L = 库中预处理后的完整真值掩膜；O = 残缺输入（e3_cut 预处理后）；H = 被删体素（V_H）；P = 某臂的预测掩膜。
+  O⁺ = O 的 26 邻接膨胀 2 次；H⁺ = H 的 26 邻接膨胀 2 次。
+  缺失区评估域：V = H \\ O⁺（去掉紧贴观测部分的 2 体素壳，避免观测管壁的粗细误差记进缺失区）；P_H = P \\ O⁺。
+  Dice_H = 2|P_H ∧ V| / (|P_H| + |V|)；precision_H = |P_H ∧ V| / |P_H|；recall_H = |P_H ∧ V| / |V|。
+  clDice_H：S_L = L 的 Lee 骨架（缓存），S_V = S_L ∧ V；S_P = P 的 Lee 骨架 \\ O⁺；tprec = |S_P ∧ V| / |S_P|，tsens = |S_V ∧ P| / |S_V|，
+            clDice = 2·tprec·tsens / (tprec + tsens)（P 的骨架在 V ∪ P_H 的外框 + 10 体素内计算）。
+  TD_H = |K ∧ S_V| / |S_V|，K = keep_components(P)（metrics_full 主口径）。
+  BD_H：S_L 按 ATM 规则分支解析（skeleton_parsing + tree_parsing）；骨架体素 ≥ 50 % 落在 V 内的分支为「缺失分支」；
+        BD_H = 缺失分支中骨架被 K 覆盖 ≥ 80 % 者的比例。
+  分支数（中心线）：真值缺失分支 = 原树（os2s2）中被删的分支（切断分支的后代）；n_pred = 该臂新增分支数（nn / ours / oracle / nopin 由渲染行给出；不补 = 0）。
+        分支数误差 = (n_pred − n_true) / n_true（另报绝对值）；分支召回 = 真值缺失分支中，其中点（r12n 曲线 t = 0.5）到该臂新分支锚点最近距离
+        ≤ max(2·s_b, 2 体素) 者的比例。
+  观测区：Dice_O = Dice(P \\ H⁺, O \\ H⁺)；与「直接重建」（残缺输入照常编码再解码，e3_encode 的 (c) 掩膜）的同一量比较。
+  多样性：同一输入 K 个补全的 P_H 两两 Dice 的均值。
+  补充次读数 Dice_Onb = Dice(P ∧ O⁺ \ H⁺, O \ H⁺)（预登记 §82.42.135 之后、看过小批量后加：Dice_O 把补到别处的分支也记成观测区假阳性，
+            与 precision_H 重复计罚；Dice_Onb 只看观测部分邻域，衡量观测部分本身是否被改坏。主读数与通过线仍用预登记的 Dice_O）。
+臂：none（P = O）、direct（直接重建）、ours / oracle / nopin（k = 0..3）、nn（k = 0）。
+输出 outputs/e3/eval/<split>/rows_*.jsonl（每 cid × 臂 × k 一行）、div_*.jsonl。解释器 baselines 或 nnunet_v4（只用 numpy / scipy / skimage）。
+"""
+import argparse, json, os, sys, time
+from pathlib import Path
+
+for _v in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
+    os.environ.setdefault(_v, "1")
+os.environ["ARBOR_BANK"] = str(Path(__file__).resolve().parents[2] / 'data' / 'e3_bank')
+ROOT = Path(__file__).resolve().parents[2]
+for _p in ("experiments/mixed/norad", "experiments/mixed", "experiments/spectral/scripts", "experiments/repr"):
+    sys.path.insert(0, str(ROOT / _p))
+import numpy as np                                                                   # noqa: E402
+from scipy import ndimage as ndi                                                     # noqa: E402
+
+OUT = ROOT / "outputs/e3"
+SHARED = Path(__file__).resolve().parents[2] / 'data' / 'mixed_bank_v1'
+S26 = np.ones((3, 3, 3), bool)
+ARMS_K = {"ours": 4, "oracle": 4, "nopin": 2, "nn": 1}                    # nopin K = 2（预登记 §82.42.135）
+
+
+def unpack(z, key, shape):
+    return np.unpackbits(z[key])[: int(np.prod(shape))].reshape(shape).astype(bool)
+
+
+def load_mask_npz(p, shape):
+    z = np.load(p); sh = tuple(int(x) for x in z["shape"]); assert sh == tuple(shape), (p, sh, shape)
+    return np.unpackbits(z["bits"])[: int(np.prod(sh))].reshape(sh).astype(bool)
+
+
+def refcache(uid, L):
+    from skimage.morphology import skeletonize
+    from atm_metrics import skeleton_parsing, tree_parsing
+    p = OUT / "eval" / "refcache" / f"{uid}.npz"
+    if p.exists():
+        z = np.load(p); S = unpack(z, "skel", L.shape); ids = np.zeros(L.shape, np.uint32); ids[S] = z["ids_on"]
+        return S, ids
+    S = skeletonize(L, method="lee").astype(bool); parse, cd, _ = skeleton_parsing(S.astype(np.uint8)); pars = tree_parsing(parse, L.astype(np.uint8), cd)
+    ids_on = pars[S].astype(np.uint32); p.parent.mkdir(parents=True, exist_ok=True); tmp = p.with_suffix(f".{os.getpid()}.tmp.npz")
+    np.savez_compressed(tmp, skel=np.packbits(S.ravel()), ids_on=ids_on); os.replace(tmp, p)
+    ids = np.zeros(L.shape, np.uint32); ids[S] = ids_on
+    return S, ids
+
+
+def true_removed(uid, cuts, an):
+    import e3_cut as EC
+    rep, _ = EC.shared_rep(uid); D, par, sb = EC.r12_curve(rep, an); rem = EC.descendants(par, cuts)
+    M = (D[:, 0] + 3 * D[:, 1] + 3 * D[:, 2] + D[:, 3]) / 8.0
+    return M[rem], sb[rem]
+
+
+def dice(a, b):
+    s = int(a.sum()) + int(b.sum())
+    return 100.0 * 2 * int((a & b).sum()) / s if s else float("nan")
+
+
+def score(P, ctx, newC=None, n_new=None):
+    from skimage.morphology import skeletonize
+    from tree_reconstruct import keep_components
+    V, Od, Hd, O, SV, S_L, bid, hid_br, box, sp, Mtrue, sbtrue = (ctx[k] for k in ("V", "Od", "Hd", "O", "SV", "S_L", "bid", "hid_br", "box", "sp", "Mtrue", "sbtrue"))
+    PH = P & ~Od; r = {}
+    inter = int((PH & V).sum()); r["Dice_H"] = dice(PH, V); r["precision_H"] = 100.0 * inter / max(int(PH.sum()), 1) if PH.any() else float("nan")
+    r["recall_H"] = 100.0 * inter / max(int(V.sum()), 1)
+    bx = box(PH)
+    SP = np.zeros_like(P)
+    if P[bx].any():
+        SP[bx] = skeletonize(P[bx], method="lee").astype(bool)
+    SP &= ~Od
+    tprec = float((SP & V).sum() / max(SP.sum(), 1)) if SP.any() else 0.0; tsens = float((SV & P).sum() / max(SV.sum(), 1))
+    r["clDice_H"] = 100.0 * (2 * tprec * tsens / (tprec + tsens) if tprec + tsens > 0 else 0.0); r["tprec_H"] = 100 * tprec; r["tsens_H"] = 100 * tsens
+    K = keep_components(P) if P.any() else P
+    r["TD_H"] = 100.0 * float((K & SV).sum()) / max(int(SV.sum()), 1)
+    if len(hid_br):
+        cov = np.array([float((K & (bid == b)).sum()) / max(int((bid == b).sum()), 1) for b in hid_br]); r["BD_H"] = 100.0 * float((cov >= 0.8).mean())
+    else:
+        r["BD_H"] = float("nan")
+    r["Dice_O"] = dice(P & ~Hd, O & ~Hd); r["vox_PH"] = int(PH.sum())
+    r["Dice_Onb"] = dice(P & Od & ~Hd, O & ~Hd)                                      # 补充次读数（预登记后、看过小批量后加）：只在观测部分邻域 O⁺ 内比，衡量观测部分本身是否被改坏
+    nt = len(Mtrue); r["n_true_branch"] = nt
+    if n_new is not None:
+        r["n_pred_branch"] = int(n_new); r["branch_count_err"] = (n_new - nt) / nt if nt else float("nan")
+        if newC is not None and len(newC) and nt:
+            from scipy.spatial import cKDTree
+            d, _ = cKDTree(newC).query(Mtrue); r["branch_recall"] = 100.0 * float((d <= np.maximum(2 * sbtrue, 2 * float(np.mean(sp)))).mean())
+        else:
+            r["branch_recall"] = 0.0
+    return r, PH
+
+
+def eval_cid(args):
+    split, c, arms = args
+    try:
+        from common import load_mask
+        cid, uid, an = c["cid"], c["uid"], c["an"]; t0 = time.monotonic()
+        d = np.load(SHARED / f"{uid}.npz"); L = load_mask(d); sp = d["spacing"].astype(np.float64)
+        z = np.load(OUT / "cut" / split / "cases" / f"{cid}.npz"); sh = tuple(int(x) for x in z["shape"]); assert sh == L.shape
+        O = unpack(z, "O", sh); H = unpack(z, "H", sh)
+        Od = ndi.binary_dilation(O, S26, iterations=2); Hd = ndi.binary_dilation(H, S26, iterations=2); V = H & ~Od
+        S_L, bid = refcache(uid, L); SV = S_L & V
+        ids_all = bid[S_L]; ids_v = bid[SV]
+        cnt_all = np.bincount(ids_all, minlength=1); cnt_v = np.bincount(ids_v, minlength=len(cnt_all))
+        hid_br = [b for b in range(1, len(cnt_all)) if cnt_all[b] > 0 and cnt_v[b] >= 0.5 * cnt_all[b]]
+        Mtrue, sbtrue = true_removed(uid, [int(x) for x in z["cuts"]], an)
+
+        def box(PH):
+            m = V | PH
+            if not m.any():
+                return tuple(slice(0, 1) for _ in sh)
+            idx = np.argwhere(m); lo = np.maximum(idx.min(0) - 10, 0); hi = np.minimum(idx.max(0) + 11, sh)
+            return tuple(slice(int(a), int(b)) for a, b in zip(lo, hi))
+        ctx = dict(V=V, Od=Od, Hd=Hd, O=O, SV=SV, S_L=S_L, bid=bid, hid_br=hid_br, box=box, sp=sp, Mtrue=Mtrue, sbtrue=sbtrue)
+        base = dict(cid=cid, uid=uid, an=an, tier=c["tier"], vox_V=int(V.sum()), vox_H=int(H.sum()), skel_V=int(SV.sum()), n_hid_br=len(hid_br),
+                    n_stub_fail=int((z["stubs"] < 0).sum()), n_cut=int(len(z["cuts"])))
+        rows = []; PHs = {}
+        r, _ = score(O, ctx, None, 0); rows.append(dict(base, arm="none", k=0, **r))
+        dp = OUT / "enc" / split / "sbneck_R12s_B4_c_nq" / "masks" / f"{cid}.npz"
+        if dp.exists():
+            r, _ = score(load_mask_npz(dp, sh), ctx, None, None); rows.append(dict(base, arm="direct", k=0, **r))
+        for arm in arms:
+            for k in range(ARMS_K.get(arm, ARMS_K.get(arm.split("_")[0], 4))):
+                mp = OUT / "runs" / split / arm / "masks" / f"{cid}_k{k}.npz"
+                if not mp.exists():
+                    continue
+                dg = np.load(OUT / "runs" / split / arm / "diag" / f"{cid}_k{k}.npz")
+                r, PH = score(load_mask_npz(mp, sh), ctx, dg["C_new"].astype(np.float64), int(len(dg["new_stream"])))
+                rows.append(dict(base, arm=arm, k=k, **r)); PHs.setdefault(arm, []).append(PH)
+        div = {}
+        for arm, L_ in PHs.items():
+            if len(L_) >= 2:
+                ds = [dice(L_[i], L_[j]) for i in range(len(L_)) for j in range(i + 1, len(L_))]; div[arm] = float(np.nanmean(ds))
+        return dict(rows=rows, div=dict(cid=cid, an=an, tier=c["tier"], **{f"div_{k}": v for k, v in div.items()}), sec=round(time.monotonic() - t0, 1))
+    except Exception as e:                                                           # noqa: BLE001
+        import traceback
+        return dict(error=f"{type(e).__name__}: {e}", cid=c.get("cid"), tb=traceback.format_exc()[-1500:])
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--split", default="sel_ref"); ap.add_argument("--workers", type=int, default=32); ap.add_argument("--only", default="")
+    ap.add_argument("--arms", default="ours,oracle,nopin,nn"); ap.add_argument("--tag", default="main")
+    a = ap.parse_args()
+    sys.argv = [sys.argv[0]]
+    import e3_complete as ECm
+    from multiprocessing import Pool
+    cs = ECm.cases(a.split, a.only); o = OUT / "eval" / a.split; o.mkdir(parents=True, exist_ok=True)
+    with Pool(a.workers) as p, open(o / f"rows_{a.tag}.jsonl", "w") as fr, open(o / f"div_{a.tag}.jsonl", "w") as fd, open(o / f"err_{a.tag}.jsonl", "w") as fe:
+        for r in p.imap_unordered(eval_cid, [(a.split, c, a.arms.split(",")) for c in cs], chunksize=1):
+            if "error" in r:
+                fe.write(json.dumps(r, ensure_ascii=False) + "\n"); print("ERR", r["cid"], r["error"], flush=True); continue
+            for x in r["rows"]:
+                fr.write(json.dumps(x, ensure_ascii=False) + "\n")
+            fd.write(json.dumps(r["div"], ensure_ascii=False) + "\n"); fr.flush(); fd.flush()
+    print("done", flush=True)
+
+
+if __name__ == "__main__":
+    main()

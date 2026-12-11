@@ -1,0 +1,46 @@
+{
+  "DeepSDF": {
+    "url": "https://github.com/facebookresearch/DeepSDF.git",
+    "commit": "48c19b8d49ed5293da4edd7da8c3941444bc5cd7"
+  },
+  "MedVAE": {
+    "url": "https://github.com/StanfordMIMI/MedVAE",
+    "commit": "4e89cadf4098a8b858cbd71c4ee29c510401f2ce"
+  },
+  "MinkowskiEngine": {
+    "url": "https://github.com/NVIDIA/MinkowskiEngine.git",
+    "commit": "02fc608bea4c0549b0a7b00ca1bf15dee4a0b228"
+  },
+  "coin": {
+    "url": "https://github.com/EmilienDupont/coin",
+    "commit": "a21e50746a9f46ac74e165cc77a68ebf5037c48a"
+  },
+  "ifnet": {
+    "url": "https://github.com/jchibane/if-net.git",
+    "commit": "81c3068a52c619cf6de800807226d3801cb4d057"
+  },
+  "occupancy_networks": {
+    "url": "https://github.com/autonomousvision/occupancy_networks.git",
+    "commit": "406f79468fb8b57b3e76816aaa73b1915c53ad22"
+  },
+  "pointr": {
+    "url": "https://github.com/yuxumin/PoinTr.git",
+    "commit": "4603257ed3db9e7dad349b712e1b2fe0da207015"
+  },
+  "trind": {
+    "url": "https://github.com/sinashish/TreeDiffusion.git",
+    "commit": "25651a39256024c5ff5064e8ece2e71544ee5994"
+  },
+  "vessel_tok": {
+    "url": "https://github.com/chinmay5/vessel_tok.git",
+    "commit": "d71397b378ed28db7941c1e126e564c4a9d37ab5"
+  },
+  "vesselgpt": {
+    "url": "https://github.com/LIA-DiTella/VesselGPT-MICCAI",
+    "commit": "aa379e906a4a3c0e235d41468b17f61bd7d99455"
+  },
+  "dgci": {
+    "url": "https://github.com/EndoluminalSurgicalVision-IMR/DGCI.git",
+    "commit": "f52149dffc8d09a08cee175ab14f71caf60df293"
+  }
+}

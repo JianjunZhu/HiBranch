@@ -1,0 +1,30 @@
+# @package _global_
+# §82.42.37 臂 2：官方 experiment/medvae_4x_1c_3d_finetuning.yaml 逐项照抄，只改数据（dataloader → bank_masks）、
+# 任务名、输出目录（官方配置里 output 为 null，训练结束保存时会报错）。批大小、轮数等在命令行覆盖并记录。
+
+defaults:
+  - override /dataloader: bank_masks.yaml
+  - override /metrics: reconstruction_minimal.yaml
+  - override /criterion: lpips_with_discriminator.yaml
+
+task_name: bank_mask_finetuning
+model_name: medvae_4_1_3d
+stage2: false
+device: cuda
+output: ${paths.output_dir}
+split_csv: ???
+num_workers: 10          # 官方 dataloader/default.yaml 的值
+
+# 以下与官方配置相同
+mixed_precision: "no"
+gradient_accumulation_steps: 1
+max_epoch: 6400
+batch_size: 4
+log_every_n_steps: 20
+base_learning_rate: 4.5e-6
+ema_decay: null
+fast_dev_run: false
+
+criterion:
+  num_channels: 1
+  disc_start: 3125

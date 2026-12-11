@@ -1,0 +1,4 @@
+NAME: PCN          # 实为 ptr_main.E3Pairs（以 PCN 之名注册，见 ptr_main.py）
+N_POINTS: 16384
+SPLIT_FILE: data/e3_ifnet/split.json
+CARS: FALSE        # = PCN.yaml（只在官方 runner 里判断是否 Cars 子集）

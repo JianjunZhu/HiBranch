@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""B8 OccNet 官方臂：编码器潜向量落盘 + 在各例原生体素中心解码落掩膜（须在官方仓库目录下、用其环境运行）。
+
+  1. 官方数据管线取 test 划分（= 本项目 Val）每例的输入点云（官方 transform：随机取 pointcloud_n 个表面点 + 高斯噪声
+     pointcloud_noise；随机数按 uid 定种子，只为可复现），官方 model.encode_inputs → c（c_dim 维），
+     连同该例归一化参数 loc（3）、scale（1）（官方 sample_mesh.py 算出并写在 points.npz 里）存 <arm>/codes/<uid>.npz。
+  2. 只凭 codes/<uid>.npz 与库网格元数据解码：体素中心（mm）→ (x − loc) / scale → 官方 model.decode(p, z, c)
+     （z 取先验均值，同 generate.py 的 use_sampling: false；z_dim = 0 时为空）→ 概率 ≥ cfg.test.threshold 为前景
+     （同官方 Trainer.eval_step / Generator3D 的阈值口径）。不做任何连通域处理。
+"""
+import argparse, hashlib, json, os, sys, time
+from pathlib import Path
+
+import numpy as np
+import torch
+
+sys.path.insert(0, os.getcwd())
+from im2mesh import config                                                   # noqa: E402  官方
+from im2mesh.checkpoints import CheckpointIO                                 # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from off_common import assert_not_test, load_mask, voxel_centers_mm         # noqa: E402
+
+
+def main():
+    ap = argparse.ArgumentParser(); ap.add_argument("config"); ap.add_argument("--model-file", default=None, help="缺省：cfg.test.model_file")
+    ap.add_argument("--arm-dir", required=True); a = ap.parse_args()
+    arm = Path(a.arm_dir); (arm / "codes").mkdir(parents=True, exist_ok=True); (arm / "masks").mkdir(exist_ok=True)
+    cfg = config.load_config(a.config, "configs/default.yaml"); device = torch.device("cuda")
+    dataset = config.get_dataset("test", cfg, return_idx=True)
+    model = config.get_model(cfg, device=device, dataset=dataset)
+    mf = a.model_file or cfg["test"]["model_file"]
+    scal = CheckpointIO(cfg["training"]["out_dir"], model=model).load(mf); model.eval()
+    thr = float(cfg["test"]["threshold"]); CH = int(cfg["generation"]["batch_size"]); C = int(cfg["model"]["c_dim"])
+    done = {json.loads(l)["uid"] for l in open(arm / "bytes.jsonl")} if (arm / "bytes.jsonl").exists() else set()
+    for i in range(len(dataset)):
+        uid = dataset.get_model_dict(i)["model"]; assert_not_test([uid])
+        if uid in done:
+            continue
+        np.random.seed(int(hashlib.sha1(f"onet-input:{uid}".encode()).hexdigest()[:8], 16))
+        data = dataset[i]
+        pts = np.load(os.path.join(cfg["data"]["path"], dataset.get_model_dict(i)["category"], uid, cfg["data"]["points_file"]))
+        with torch.no_grad():
+            c = model.encode_inputs(torch.from_numpy(data["inputs"])[None].to(device))
+        assert c.shape == (1, C)
+        np.savez(arm / "codes" / f"{uid}.npz", c=c[0].cpu().numpy().astype(np.float32),
+                 loc=pts["loc"].astype(np.float32), scale=np.float32(pts["scale"]))
+        # ---- 以下只用存盘的表示 ----
+        r = np.load(arm / "codes" / f"{uid}.npz"); t0 = time.monotonic()
+        c = torch.from_numpy(r["c"])[None].to(device); loc = r["loc"].astype(np.float64); scale = float(r["scale"])
+        m, sp = load_mask(uid); out = np.zeros(m.size, bool)
+        with torch.no_grad():
+            z = model.get_z_from_prior((1,), sample=cfg["generation"]["use_sampling"]).to(device)
+            for lo in range(0, m.size, CH):
+                hi = min(lo + CH, m.size)
+                p = torch.from_numpy(((voxel_centers_mm(m.shape, sp, lo, hi) - loc) / scale).astype(np.float32))[None].to(device)
+                out[lo:hi] = (model.decode(p, z, c).probs[0] >= thr).cpu().numpy()
+        P = out.reshape(m.shape)
+        np.savez(arm / "masks" / f"{uid}.npz", bits=np.packbits(P.ravel()), shape=np.asarray(m.shape, np.int64))
+        dice = 2.0 * (P & m).sum() / max(1, P.sum() + m.sum())
+        rec = dict(uid=uid, ds=uid.split("__")[0], n_scalars=C + 4, bytes=4 * (C + 4), latent_scalars=C, norm_scalars=4,
+                   model_file=str(mf), ckpt_it=int(scal.get("it", -1)), threshold=thr, decode_sec=round(time.monotonic() - t0, 2),
+                   n_vox=int(m.size), n_fg=int(P.sum()), n_fg_ref=int(m.sum()), dice=round(float(dice), 6), ok=True)
+        with open(arm / "bytes.jsonl", "a") as fh:
+            fh.write(json.dumps(rec) + "\n")
+        print(uid, rec["dice"], rec["decode_sec"], flush=True)
+    print("peak_mem_MiB", torch.cuda.max_memory_allocated() // 2**20)
+
+
+if __name__ == "__main__":
+    main()

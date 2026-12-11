@@ -1,0 +1,65 @@
+diff --git a/im2mesh/config.py b/im2mesh/config.py
+index 5288217..837326e 100644
+--- a/im2mesh/config.py
++++ b/im2mesh/config.py
+@@ -1,7 +1,7 @@
+ import yaml
+ from torchvision import transforms
+ from im2mesh import data
+-from im2mesh import onet, r2n2, psgn, pix2mesh, dmc
++from im2mesh import onet, r2n2, psgn, pix2mesh  # HiBranch: dmc not imported (extension not built)
+ from im2mesh import preprocess
+ 
+ 
+@@ -10,7 +10,7 @@ method_dict = {
+     'r2n2': r2n2,
+     'psgn': psgn,
+     'pix2mesh': pix2mesh,
+-    'dmc': dmc,
++    # 'dmc': dmc,
+ }
+ 
+ 
+diff --git a/setup.py b/setup.py
+index 28ef2a4..d7c79df 100644
+--- a/setup.py
++++ b/setup.py
+@@ -99,8 +99,8 @@ ext_modules = [
+     mise_module,
+     simplify_mesh_module,
+     voxelize_module,
+-    dmc_pred2mesh_module,
+-    dmc_cuda_module,
++    # dmc_pred2mesh_module,   # HiBranch: DMC (another baseline method) not built; its CUDA ext uses the removed TH API
++    # dmc_cuda_module,
+ ]
+ 
+ setup(
+diff --git a/train.py b/train.py
+index 7e51e90..3ce8ef8 100755
+--- a/train.py
++++ b/train.py
+@@ -16,6 +16,9 @@ parser = argparse.ArgumentParser(
+ )
+ parser.add_argument('config', type=str, help='Path to config file.')
+ parser.add_argument('--no-cuda', action='store_true', help='Do not use cuda.')
++parser.add_argument('--max-it', type=int, default=-1,
++                    help='HiBranch: checkpoint and exit after this many iterations '
++                         '(official loop has no end; -1 keeps the official behaviour).')
+ parser.add_argument('--exit-after', type=int, default=-1,
+                     help='Checkpoint and exit after specified number of seconds'
+                          'with exit code 2.')
+@@ -161,6 +164,13 @@ while True:
+                 checkpoint_io.save('model_best.pt', epoch_it=epoch_it, it=it,
+                                    loss_val_best=metric_val_best)
+ 
++        # HiBranch: stop after a fixed number of iterations (it is 0-based)
++        if args.max_it > 0 and (it + 1) >= args.max_it:
++            print('Iteration limit reached. Exiting.')
++            checkpoint_io.save('model.pt', epoch_it=epoch_it, it=it,
++                               loss_val_best=metric_val_best)
++            exit(0)
++
+         # Exit if necessary
+         if exit_after > 0 and (time.time() - t0) >= exit_after:
+             print('Time limit reached. Exiting.')
