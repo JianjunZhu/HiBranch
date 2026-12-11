@@ -1,0 +1,5 @@
+# Versions used for the CPU examples; see pyproject.toml for package requirements.
+numpy==1.26.4
+scipy==1.13.1
+scikit-image==0.24.0
+torch==2.5.1

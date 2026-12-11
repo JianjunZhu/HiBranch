@@ -1,0 +1,16 @@
+cohort,method,candidates,mild_F1_pct,moderate_F1_pct,severe_F1_pct,mean_F1_pct,observed_Dice_pct
+full,NN retrieval,1,7.26,7.76,10.49,8.50,82.80
+full,PoinTr,1,0.02,0.03,0.02,0.02,71.68
+full,AdaPoinTr,1,2.40,5.38,11.18,6.32,28.98
+full,IF-Net,1,2.31,3.68,5.75,3.91,90.38
+full,DeepSDF,1,1.07,1.91,3.37,2.12,53.64
+full,HiBranch,4,9.18,9.63,13.14,10.65,85.72
+full,GT topology,4,10.50,11.94,17.22,13.22,87.49
+DGCI-matched,NN retrieval,1,6.29,7.08,7.23,6.86,77.61
+DGCI-matched,PoinTr,1,0.02,0.04,0.03,0.03,70.94
+DGCI-matched,AdaPoinTr,1,2.34,5.24,7.57,5.05,30.63
+DGCI-matched,IF-Net,1,1.73,2.94,4.08,2.92,88.59
+DGCI-matched,DeepSDF,1,0.62,3.06,2.79,2.16,47.78
+DGCI-matched,DGCI,1,0.46,1.51,2.26,1.41,27.97
+DGCI-matched,HiBranch,4,7.69,7.53,7.78,7.67,83.34
+DGCI-matched,GT topology,4,9.76,9.92,10.51,10.06,86.33

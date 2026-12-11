@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hibranch-research"
+version = "0.1.0rc1"
+description = "Branch-aligned representations for anatomical trees"
+readme = "README.md"
+license = {file = "LICENSE"}
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24", "scipy>=1.10", "scikit-image>=0.20", "torch>=2.4"]
+
+[tool.setuptools]
+packages = ["hibranch"]

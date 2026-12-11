@@ -1,0 +1,86 @@
+{
+  "experiments/spectral/scripts/curve_basis.py": [
+    "design",
+    "elevate",
+    "fit"
+  ],
+  "experiments/spectral/scripts/tree_codec.py": [
+    "_frame0",
+    "_fit",
+    "_resample"
+  ],
+  "experiments/spectral/scripts/tree_reconstruct.py": [
+    "keep_components",
+    "_ordered"
+  ],
+  "experiments/spectral/scripts/tree_graph.py": [
+    "build_anchor_graph",
+    "query_patches"
+  ],
+  "experiments/spectral/scripts/graph_rep.py": [
+    "_adjacency",
+    "_entry_roots",
+    "branch_graph",
+    "orient",
+    "stitch_graph",
+    "encode_graph",
+    "decode_graph_meta",
+    "split_points",
+    "encode_anchor_graph"
+  ],
+  "experiments/mixed/common.py": [
+    "anchor_features_canon",
+    "junc_of"
+  ],
+  "experiments/mixed/norad/nr_common.py": [
+    "_t_dense",
+    "s_b_of",
+    "const_rprof"
+  ],
+  "experiments/mixed/norad/r12n_common.py": [
+    "encode",
+    "decode"
+  ],
+  "experiments/mixed/surf_enc/se_common.py": [
+    "frames",
+    "observe",
+    "knn",
+    "enc_inputs"
+  ],
+  "experiments/mixed/surf_enc/se_model.py": [
+    "to_dev",
+    "mlp",
+    "MP",
+    "blend_sel",
+    "latent"
+  ],
+  "experiments/mixed/shape_readout.py": [
+    "bern"
+  ],
+  "experiments/mixed/encode_shape.py": [
+    "cap_basis"
+  ],
+  "experiments/mixed/surf_enc/sb_model.py": [
+    "geo_feats",
+    "edges",
+    "Trunk",
+    "Expand",
+    "BNeck"
+  ],
+  "experiments/spectral/scripts/generalize_b1.py": [
+    "Gen"
+  ],
+  "experiments/spectral/scripts/learned_local.py": [
+    "Decoder"
+  ],
+  "experiments/repr/g1_common.py": [
+    "bfs_order",
+    "stream_to_gen"
+  ],
+  "experiments/repr/g5_topo_subtree.py": [
+    "merge"
+  ],
+  "experiments/repr/e3_complete.py": [
+    "remap_junc"
+  ]
+}

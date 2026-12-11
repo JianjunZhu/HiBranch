@@ -1,0 +1,59 @@
+{
+  "source_symbols": {
+    "experiments/repr/g12_common.py": [
+      "bucket_of"
+    ],
+    "experiments/repr/g5_topo_prior.py": [
+      "tree_struct",
+      "lbb",
+      "bb_sample"
+    ],
+    "experiments/repr/g5_topo_prior_v2.py": [
+      "tree_struct2",
+      "tree_events2",
+      "bits_L",
+      "featurize2",
+      "mlp"
+    ],
+    "experiments/repr/g5_topo_prior_v3.py": [
+      "logsig",
+      "lbb_np",
+      "add_groups",
+      "PriorV3",
+      "model_out3",
+      "event_terms3",
+      "sample_once3",
+      "sample_all3"
+    ],
+    "experiments/repr/g5_topo_subtree.py": [
+      "struct",
+      "subtree_local",
+      "events_nodes",
+      "teacher_logp",
+      "posterior_m",
+      "check_posterior",
+      "caterpillar",
+      "sample_once",
+      "sample_subtrees",
+      "stub_state",
+      "complete"
+    ],
+    "experiments/repr/e4_attr.py": [
+      "main_bif",
+      "attrs_geom",
+      "attr_step"
+    ],
+    "experiments/repr/e3_topo_fix.py": [
+      "tree_feats",
+      "bin_of",
+      "TopoFix.logw",
+      "TopoFix.logw_m"
+    ]
+  },
+  "adaptations": [
+    "Extracted the runtime kernels and removed global experiment paths, process setup and logging.",
+    "The prior receives weights and training statistics explicitly.",
+    "The attribute step receives attribute names and tuning parameters as arguments.",
+    "Inline cubic Bernstein sampling replaces the original curve_basis helper."
+  ]
+}

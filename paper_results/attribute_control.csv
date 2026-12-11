@@ -1,0 +1,11 @@
+split,method_and_protocol,size_error,root_radius_error,length_error,tortuosity_error,angle_error,finite_n
+Val,HiBranch: unguided,1.411,1.141,1.172,1.003,0.986,607--608
+Val,HiBranch: guided,0.764,1.080,0.591,0.980,0.987,515--613
+Val,HiBranch: select (8),0.448,0.303,0.795,0.327,0.252,612--613
+Val,VesselTok: unguided,1.462,1.760,1.185,1.834,1.168,610
+Val,VesselTok: select (8),0.315,1.409,0.402,0.580,0.313,613
+Test,HiBranch: unguided,1.353,1.207,1.061,1.056,1.080,1162--1168
+Test,HiBranch: guided,0.697,1.092,0.564,1.023,1.077,1033--1176
+Test,HiBranch: select (8),0.455,0.362,0.709,0.318,0.290,1177
+Test,VesselTok: unguided,1.451,1.693,1.077,1.868,1.138,1172
+Test,VesselTok: select (8),0.292,1.333,0.311,0.629,0.298,1177

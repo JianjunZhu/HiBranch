@@ -1,0 +1,12 @@
+# Published-table companion for the HiBranch preprint candidate
+
+These six CSV files export the frozen manuscript's aggregate values. They allow readers to compare settings without access to clinical images. They do not contain individual records. Decimal values in the reconstruction table retain the precision of the source summary. Values in the other experiment tables retain the printed precision.
+
+| File | How to read it |
+| --- | --- |
+| dataset_counts.csv | Table 1. Counts of segmented structure records. Several sources contribute more than one target or modality. A record count is different from a patient count. |
+| reconstruction_test.csv | Full 44-configuration Test summary underlying the supplementary capacity table. DSC, clDice, tree-length detection and branch detection are percentages, averaged equally over source–target entry medians. The primary flag denotes the reference setting within a method. B4 supplies the generative representation. B16 was selected on validation for the reconstruction illustrations. Instance scalars exclude shared network weights. |
+| attribute_control.csv | Table 2a. Rendered-mask errors normalized by training-set standard deviation and averaged equally over four anatomies. Lower is better. The finite count can vary across attributes. “select (8)” ranks eight rendered masks, whereas “guided” applies a code-space objective. |
+| hierarchical_control.csv | Table 2b. L0 retains all codes, L1 resamples the surface codes with geometry fixed, and L2 resamples geometry and surface codes with topology fixed. L1 and L2 retain root pose. Percentages measure alignment with the source. Quantitative scope covers airway, pulmonary, coronary and hepatic structures. |
+| subtree_completion_test.csv | Table 3. Missing-centerline F1 uses a 2 mm tolerance. All three tiers contribute equally to the reported mean. The full cohort has 2,840 finite of 2,841 inputs, and the DGCI-matched cohort has 209 of 210. Four HiBranch candidate scores are averaged per input. GT topology is a diagnostic that has extra information. |
+| class_conditioned_generation.csv | Supplementary generation comparisons. The four-anatomy rows average airway, pulmonary, coronary and hepatic results. The separate coronary/aorta rows include the root-conditioned VesselGPT comparison. MMD is minimum matching distance in mm, COV is coverage in percent, and delta P1a is mean absolute deviation from 50% one-nearest-neighbor accuracy in percentage points. Counts indicate measurable/planned outputs. |

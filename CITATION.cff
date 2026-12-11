@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+message: "If you use HiBranch, please cite the accompanying paper."
+type: software
+license: Apache-2.0
+title: HiBranch
+repository-code: "https://github.com/JianjunZhu/HiBranch"
+authors:
+  - family-names: Lin
+    given-names: Ruochong
+  - family-names: Liu
+    given-names: Ruizhi
+  - family-names: Qiu
+    given-names: Yihao
+  - family-names: Peng
+    given-names: JiaMing
+  - family-names: Han
+    given-names: Tao
+  - family-names: Cai
+    given-names: Zhanchuan
+  - family-names: Zhu
+    given-names: Jianjun

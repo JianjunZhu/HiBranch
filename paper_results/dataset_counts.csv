@@ -1,0 +1,8 @@
+anatomy,modality,total,train,validation,test
+Airway,CT,1287,900,179,208
+Cerebral,CTA / TOF-MRA,403,290,40,73
+Pulmonary,CT / NCCT / CTPA,2706,1894,270,542
+Coronary,CCTA,971,683,96,192
+Hepatic,CECT,683,380,68,235
+Aortic,CT / CTA,399,279,40,80
+Mesenteric,CECT,109,79,11,19
