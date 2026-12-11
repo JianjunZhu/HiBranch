@@ -2,7 +2,90 @@
 
 **Hierarchical Implicit Representations for Anatomical Tree Modeling**
 
-HiBranch assigns a common branch index to tree connectivity, centerline geometry and a short surface code. A learned decoder expands the branch codes and blends local implicit fields into a continuous surface. This release candidate includes a CPU example that starts from a binary mask and saves the fitted branch geometry, surface codes and reconstructed mask.
+HiBranch assigns a common branch index to tree connectivity, centerline geometry and a short surface code. A learned decoder expands the branch codes and blends local implicit fields into a continuous surface. The same branch representation supports reconstruction, conditional generation and completion from known cut interfaces.
+
+**Paper:** Submitted to arXiv.
+
+**Authors:** Ruochong Lin, Ruizhi Liu, Yihao Qiu, Jiaming Peng, Tao Han, Zhanchuan Cai, and Jianjun Zhu.
+
+![Three rows of HiBranch reconstructions, controlled samples and subtree completions across seven anatomies](docs/figures/teaser.png)
+
+**Figure 1.** Each column follows one anatomy across all three tasks. In reconstruction, gray shows agreement, red false positives and blue false negatives. In generation, fixing topology, endpoints and scales allows local geometry and surface variation. In completion, orange marks the predicted additions.
+
+[Run the CPU example](#run-a-reconstruction) · [Data sources](#data-used-in-the-paper) · [Comparison methods](#comparison-methods) · [Paper figures](#paper-figures) · [Results as CSV](paper_results/README.md)
+
+## Data used in the paper
+
+HiBranch was evaluated on **6,558 segmented structure records from 14 sources** across seven anatomy types. The frozen split contains **4,505 training, 704 validation and 1,349 test records**. Counts refer to curated structures. A subject can contribute more than one record, for example an artery and a vein. Paired structures and paired imaging modalities from one subject share a partition.
+
+| Anatomy | Records | Sources used in HiBranch |
+| --- | ---: | --- |
+| Airway | 1,287 | CrossAir-1K (988 records), [ATM′22](https://atm22.grand-challenge.org/homepage/) |
+| Pulmonary vessels | 2,706 | [Lung3D](https://github.com/HINTLab/ImPulSe), [AirRC](https://doi.org/10.6084/m9.figshare.26878867), [HiPaS](https://zenodo.org/records/14879605), [PARSE 2022](https://parse2022.grand-challenge.org/Dataset/) |
+| Coronary arteries | 971 | [ImageCAS](https://github.com/XiaoweiXu/ImageCAS-A-Large-Scale-Dataset-and-Benchmark-for-Coronary-Artery-Segmentation-based-on-CT) |
+| Hepatic vessels | 683 | [HVM](https://zenodo.org/records/19885789), [HVA-CT](https://zenodo.org/records/19850108) |
+| Cerebral vessels | 403 | [COSTA](https://zenodo.org/records/11025761), [TopBrain](https://zenodo.org/records/21972006) |
+| Aorta | 399 | [TotalSegmentator](https://zenodo.org/records/22688904), [AVT](https://doi.org/10.6084/m9.figshare.14806362.v1) |
+| Mesenteric vessels | 109 | [ColonVessels](https://zenodo.org/records/17407158) |
+
+The links lead to the original providers, who specify the access terms for each dataset. The [cohort counts](paper_results/dataset_counts.csv) give the split for each anatomy. See also the [source publications and records](paper_results/DATA_SOURCES.md).
+
+## Comparison methods
+
+| Experiment | Methods evaluated alongside HiBranch |
+| --- | --- |
+| Reconstruction | [VAEsselSparse](https://arxiv.org/abs/2605.01382), [COIN](https://github.com/EmilienDupont/coin), [TrIND](https://github.com/sinashish/TreeDiffusion), [DeepSDF](https://github.com/facebookresearch/DeepSDF), [Occupancy Networks (OccNet)](https://github.com/autonomousvision/occupancy_networks), [VesselTok](https://github.com/chinmay5/vessel_tok), [DGCI](https://github.com/EndoluminalSurgicalVision-IMR/DGCI), and [MedVAE](https://github.com/StanfordMIMI/MedVAE). Two project references fit a separate implicit network to each case or reconstruct tubes directly from centerlines and radii. |
+| Anatomy-class-conditioned generation | OccNet, TrIND, and VesselTok on airway, pulmonary, coronary, and hepatic trees. [VesselGPT](https://github.com/LIA-DiTella/VesselGPT-MICCAI) uses a supplied root and is compared separately on coronary and aortic trees. |
+| Attribute control | VesselTok and HiBranch each produce eight candidates per target. Both are scored on the selected rendered mask. The paper separately evaluates direct guidance in HiBranch's code space. |
+| Subtree completion | Nearest-neighbor retrieval, [PoinTr and AdaPoinTr](https://github.com/yuxumin/PoinTr), [IF-Net](https://github.com/jchibane/if-net), and DeepSDF on the full completion cohort. DGCI is compared on a matched subset of 210 test inputs. |
+
+The reconstruction experiments distinguish official and project implementations of DeepSDF and OccNet. VAEsselSparse was reimplemented for this study. The VesselTok capacity curve uses its pseudo-radius representation, while the qualitative reconstruction comparison uses the true-radius adaptation.
+
+## Paper figures
+
+![HiBranch model diagram showing branch-indexed topology, geometry and surface codes](docs/figures/method.png)
+
+**Figure 2.** A common branch index ties each surface code to its centerline and its place in the tree. The decoder evaluates local fields along those branches and blends them into one continuous surface.
+
+![Four reconstruction accuracy curves plotted against the number of scalars stored per instance](docs/figures/accuracy.png)
+
+**Figure 3.** Reconstruction accuracy on 1,349 test structures. The horizontal axis counts the scalars stored for each instance and excludes shared model weights. B4 is the generation setting. B16 was selected on validation for reconstruction. [Full reconstruction results](paper_results/reconstruction_test.csv)
+
+<details>
+<summary>Figure 4 · Where do the reconstruction methods disagree with the reference?</summary>
+
+![Reference and method reconstructions with color-coded errors for one validation case per anatomy](docs/figures/reconstruction.png)
+
+One selected validation case per anatomy. Red marks extra surface regions and blue marks missed regions. Each method uses its setting selected by validation Dice.
+
+</details>
+
+<details>
+<summary>Figure 5 · Which properties can be varied while keeping the rest of the tree fixed?</summary>
+
+![Hierarchical controls, paired local views and target-versus-attained attribute plots](docs/figures/control.png)
+
+Fixing geometry isolates surface variation. Fixing topology allows geometry and surface to vary together. The attribute panels show code-space responses, and the [attribute results](paper_results/attribute_control.csv) score the rendered masks.
+
+</details>
+
+<details>
+<summary>Figure 6 · How well are missing branches recovered at known cut interfaces?</summary>
+
+![Test subtree completions and matching close-ups of the missing regions](docs/figures/completion.png)
+
+Gray identifies observed neighborhoods. Orange shows the removed branches in the reference or the branches added by a method. The [completion results](paper_results/subtree_completion_test.csv) report missing-centerline recovery and overlap in the observed region.
+
+</details>
+
+<details>
+<summary>Supplementary figure · Anatomy-class-conditioned generation</summary>
+
+![Real references, independent generated trees and morphology distributions](docs/figures/generation.png)
+
+The real trees are unpaired references. The distributions compare branch count, total centerline length and median branch radius in real and generated trees. [Generation results](paper_results/class_conditioned_generation.csv)
+
+</details>
 
 ## Run a reconstruction
 
@@ -55,4 +138,4 @@ See `configs/surface.json` for shared-network training settings extracted from t
 - `SOURCE_MAP.json` identifies the originating research files and symbols for the surface and geometry modules. The public adapter and synthetic data are contained in `hibranch/reconstruct.py` and `examples/`.
 - `tools/export_surface_weights.py` reads a **trusted** original training directory containing the matching `final.pt` and `shape_joint.pt` and exports a tensor-only inference bundle. Run `python tools/export_surface_weights.py --trusted-training-dir TRAIN_DIR --out surface_b4.pt`. The loader used by the example uses restricted weight-only deserialization. Keep original training states private because they can contain training arguments and other internal metadata.
 
-Clinical images, per-patient masks, subject splits, third-party implementations and trained paper weights are outside this candidate. Dataset access and checkpoint distribution terms require separate author approval. The original HiBranch software is licensed under [Apache-2.0](LICENSE). The paper and its supplementary material are licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The synthetic example and parameter documentation are sufficient for exercising the included reconstruction path; reproducing the full tables also requires the authorized data, model states and study evaluation pipeline.
+Clinical images, per-patient masks, subject splits, third-party implementations and trained paper weights are outside this release. Dataset access and checkpoint distribution terms require separate author approval. The original HiBranch software is licensed under [Apache-2.0](LICENSE). The paper, its figures and its supplementary material are licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The synthetic example and parameter documentation are sufficient for exercising the included reconstruction path; reproducing the full tables also requires the authorized data, model states and study evaluation pipeline.
