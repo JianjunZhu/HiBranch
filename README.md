@@ -2,7 +2,7 @@
 
 **Hierarchical Implicit Representations for Anatomical Tree Modeling**
 
-HiBranch assigns a common branch index to tree connectivity, centerline geometry and a short surface code. A learned decoder expands the branch codes and blends local implicit fields into a continuous surface. The same branch representation supports reconstruction, conditional generation and completion from known cut interfaces.
+A thin side branch can occupy few voxels yet determine which parts of an anatomical tree are connected. HiBranch represents each branch by its parent, a fitted centerline and a short surface code. All three share the same branch index within a tree. This lets the decoder place surface detail along the corresponding centerline and lets a user specify which parts of a tree to preserve when sampling the rest.
 
 **Paper:** Submitted to arXiv.
 
@@ -13,6 +13,12 @@ HiBranch assigns a common branch index to tree connectivity, centerline geometry
 **Figure 1.** Each column follows one anatomy across all three tasks. In reconstruction, gray shows agreement, red false positives and blue false negatives. In generation, fixing topology, endpoints and scales allows local geometry and surface variation. In completion, orange marks the predicted additions.
 
 [Run the CPU example](#run-a-reconstruction) · [Data sources](#data-used-in-the-paper) · [Comparison methods](#comparison-methods) · [Paper figures](#paper-figures) · [Results as CSV](paper_results/README.md)
+
+## Research highlights
+
+- **Preserving thin branches with short codes.** With four surface scalars per branch (B4, the generation setting), HiBranch reaches 98.64% centerline Dice on 1,349 test structures. Increasing the code width to 16 in the validation-selected reconstruction setting raises volumetric Dice from 90.20% to 93.13%, with 98.98% centerline Dice. [Reconstruction results](paper_results/reconstruction_test.csv)
+- **Choosing what varies in a generated tree.** Keeping centerline geometry fixed lets HiBranch sample different surfaces on the same branches. Keeping only the branching topology fixed lets both branch geometry and surface vary. Figure 1 illustrates locally constrained generation across all seven anatomies. The quantitative control experiment covers airway, pulmonary, coronary and hepatic trees. [Hierarchical control results](paper_results/hierarchical_control.csv)
+- **Growing a missing subtree from a known cut.** Given the observed branches and the cut interface, HiBranch samples continuations whose missing topology is unknown. On the full test completion cohort, HiBranch improves mean missing-centerline F1 from 8.50% for nearest-neighbor retrieval to 10.65%, while observed-region Dice rises from 82.80% to 85.72%. The HiBranch scores average four candidates per input. [Completion results](paper_results/subtree_completion_test.csv)
 
 ## Data used in the paper
 
