@@ -12,7 +12,7 @@ A thin side branch can occupy few voxels yet determine which parts of an anatomi
 
 **Figure 1.** Each column follows one anatomy across all three tasks. In reconstruction, gray shows agreement, red false positives and blue false negatives. In generation, fixing topology, endpoints and scales allows local geometry and surface variation. In completion, orange marks the predicted additions.
 
-[Run the CPU example](#run-a-reconstruction) · [Data sources](#data-used-in-the-paper) · [Comparison methods](#comparison-methods) · [Paper figures](#paper-figures) · [Results as CSV](paper_results/README.md)
+[Model code and weights](#model-code-and-weights) · [Run the CPU example](#run-a-reconstruction) · [Data sources](#data-used-in-the-paper) · [Comparison methods](#comparison-methods) · [Paper figures](#paper-figures) · [Results as CSV](paper_results/README.md)
 
 ## Research highlights
 
@@ -36,6 +36,20 @@ HiBranch was evaluated on **6,558 segmented structure records from 14 sources** 
 
 The links lead to the original providers, who specify the access terms for each dataset. The [cohort counts](paper_results/dataset_counts.csv) give the split for each anatomy. See also the [source publications and records](paper_results/DATA_SOURCES.md).
 
+## Model code and weights
+
+**Release scope.** The public [HiBranch package](hibranch/) contains the model components below, runnable synthetic examples and reconstruction metrics. The full study training and evaluation pipeline, cohort preprocessing, baseline adaptations and experiment drivers remain unreleased. The [published tables](paper_results/README.md) contain aggregate results.
+
+**Trained weights.** The HiBranch checkpoints used for the paper are **unreleased**, including the B2/B4/B8/B16 surface models, the topology prior and the content diffusion model. The fitted completion classifier and cohort normalization statistics are also unreleased. The [CPU fitting example](examples/fit_synthetic.py) creates a B4 checkpoint locally on a synthetic Y-shaped tube. The [weight exporter](tools/export_surface_weights.py) requires an existing trained model. Neither supplies the paper weights.
+
+| HiBranch component | Model source | Entry point or documentation |
+| --- | --- | --- |
+| Mask to branch geometry and surface | [Curve fitting and supports](hibranch/geometry.py), [radial observations](hibranch/observations.py), [surface encoder and implicit decoder](hibranch/surface.py) | [Reconstruction](examples/reconstruct.py) and [B2/B4/B8/B16 settings](configs/surface.json) |
+| Anatomy-conditioned tree and branch content sampling | [Topology prior](hibranch/topology.py), [content diffusion network and sampler](hibranch/content_diffusion.py) | [Topology example](examples/condition_tree.py), [content sampling example](examples/sample_content.py) |
+| Hierarchical and attribute control | [Content denoising](hibranch/content_diffusion.py), [geometric attributes and guidance](hibranch/attributes.py) | [Conditioning protocol](docs/conditioning.md) |
+| Known-interface subtree completion | [Conditional topology sampler](hibranch/topology.py), [interface features and subtree attachment](hibranch/conditioning.py) | [Completion inputs and fitted components](docs/conditioning.md#known-interface-subtree-completion) |
+| Reconstruction scoring | [DSC, clDice, tree-length and branch detection](hibranch/metrics.py) | [Score a reconstruction](examples/score_reconstruction.py) |
+
 ## Comparison methods
 
 | Experiment | Methods evaluated alongside HiBranch |
@@ -46,6 +60,25 @@ The links lead to the original providers, who specify the access terms for each 
 | Subtree completion | Nearest-neighbor retrieval, [PoinTr and AdaPoinTr](https://github.com/yuxumin/PoinTr), [IF-Net](https://github.com/jchibane/if-net), and DeepSDF on the full completion cohort. DGCI is compared on a matched subset of 210 test inputs. |
 
 The reconstruction experiments distinguish official and project implementations of DeepSDF and OccNet. VAEsselSparse was reimplemented for this study. The VesselTok capacity curve uses its pseudo-radius representation, while the qualitative reconstruction comparison uses the true-radius adaptation.
+
+### Baseline model code and checkpoints
+
+The links below identify the upstream implementations. HiBranch does not distribute the baseline checkpoints used in its experiments. Upstream checkpoints, where available, follow the original authors’ terms and training protocols.
+
+| Method in the paper | Where to find the model code |
+| --- | --- |
+| VAEsselSparse | [Original paper](https://arxiv.org/abs/2605.01382). The study used an in-house reimplementation. That implementation and its adapted variant are unreleased. |
+| COIN | [Author repository](https://github.com/EmilienDupont/coin). The representation is fitted per instance. |
+| TrIND | [TreeDiffusion](https://github.com/sinashish/TreeDiffusion). The results distinguish the paper setting and the project adaptation. |
+| DeepSDF | [DeepSDF](https://github.com/facebookresearch/DeepSDF). The project-specific implementation reported separately in the results is unreleased. |
+| Occupancy Networks | [Occupancy Networks](https://github.com/autonomousvision/occupancy_networks). The project-specific implementation reported separately in the results is unreleased. |
+| VesselTok | [VesselTok](https://github.com/chinmay5/vessel_tok). The project’s radius adaptations are unreleased. |
+| DGCI | [DGCI](https://github.com/EndoluminalSurgicalVision-IMR/DGCI). |
+| MedVAE | [MedVAE code](https://github.com/StanfordMIMI/MedVAE) and [upstream model weights](https://huggingface.co/stanfordmimi/MedVAE). |
+| VesselGPT | [VesselGPT](https://github.com/LIA-DiTella/VesselGPT-MICCAI). |
+| PoinTr and AdaPoinTr | Both architectures are in the [PoinTr repository](https://github.com/yuxumin/PoinTr). |
+| IF-Net | [Implicit Feature Networks](https://github.com/jchibane/if-net). |
+| Per-case INR, centerline + radius, nearest-neighbor retrieval | These are study-specific references. Their experiment scripts are unreleased. The INR is fitted per case. The geometric and retrieval references have no trained network weights. |
 
 ## Paper figures
 
