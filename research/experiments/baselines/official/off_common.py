@@ -1,7 +1,7 @@
 """§82.42.39 B4 DeepSDF / B8 OccNet 官方仓库正式臂的公用部分：划分、Test 硬拦截、读库掩膜、掩膜 → 网格。
 
 路径由环境变量给出（本机与 a6000 共用同一份脚本）：
-  OFF_BANK    混合库目录（只读）               缺省 data/mixed_bank_v1
+  OFF_BANK    混合库目录（只读）               缺省 ARBOR_BANK 或 work/mixed_bank_v1
   OFF_SPLITS  划分文件 splits_v2.json          缺省 <仓库>/configs/experiments/splits_v2.json
   OFF_WORK    工作目录（网格、官方格式数据、实验目录）
 名单只从划分文件取；任何入口拿到 uid 先过 assert_not_test()。
@@ -12,9 +12,9 @@ from pathlib import Path
 import numpy as np
 
 HERE = Path(__file__).resolve().parent
-BANK = Path(os.environ.get("OFF_BANK", "data/mixed_bank_v1"))
-SPLITS = Path(os.environ.get("OFF_SPLITS", HERE.parents[2] / "configs/experiments/splits_v2.json"))
-WORK = Path(os.environ.get("OFF_WORK", "outputs/official/work"))
+BANK = Path(os.environ.get("OFF_BANK", os.environ.get("ARBOR_BANK", "work/mixed_bank_v1")))
+SPLITS = Path(os.environ.get("OFF_SPLITS", os.environ.get("HIBRANCH_SPLITS", HERE.parents[2] / "configs/experiments/splits_v2.json")))
+WORK = Path(os.environ.get("OFF_WORK", "outputs/official/work")).resolve()
 
 
 def split_pairs(split):

@@ -2,9 +2,11 @@
 
 The [research directory](../research/) contains the adapters used to fit, sample and score the comparison methods. Start each workflow in `research/`. The [upstream manifest](../research/upstream.json) pins third-party source revisions. For example, `python prepare_upstream.py trind` prepares the TrIND checkout under `research/third_party/`. Install each model in its own environment using its upstream requirements. Some models require CUDA, compiled extensions or a headless OpenGL context.
 
+For cohort preparation and checkpoint paths, see [DeepSDF, OccNet and DGCI](implicit_portable.md), [TrIND, VesselTok and VesselGPT](vessel_portable.md) and [completion scoring and matched cohorts](completion_portable.md).
+
 ## Inputs
 
-Provide the authorized case bank at `data/mixed_bank_v1/` and a split file at `configs/experiments/splits_v2.json` under `research/`. Reconstruction adapters read `<uid>.npz` records (including packed `mask_bits`, `crop_shape` and `spacing`) from the case bank; use the same preprocessing and voxel spacing for all methods. The split JSON contains a `datasets` object with `Train`, `Val` and `Test` lists per dataset. Models that consume cut masks, centerline graphs, signed-distance fields, or fitted branch representations require the corresponding preparation step. Exact clinical inputs, manifests and model checkpoints are distributed separately from the code.
+Provide the authorized case bank at `data/mixed_bank_v1/` and a split file at `configs/experiments/splits_v2.json` under `research/`. Reconstruction adapters read `<uid>.npz` records (including packed `mask_bits`, `crop_shape` and `spacing`) from the case bank; use the same preprocessing and voxel spacing for all methods. The split JSON contains a `datasets` object with `Train`, `Val` and `Test` lists per dataset. Models that consume cut masks, centerline graphs, signed-distance fields, or fitted branch representations require the corresponding preparation step. The repository excludes private case records and study weights. Follow the [surface workflow](surface_workflow.md) to create local links and set `ARBOR_BANK="$PWD/data/mixed_bank_v1"` for native baseline inputs. Keep `HIBRANCH_SPLITS` consistent with the linked split file.
 
 ## Reconstruction
 

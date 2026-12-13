@@ -16,7 +16,7 @@ def main():
     ap.add_argument("--test-split", required=True); ap.add_argument("--epochs", type=int, default=None)
     a = ap.parse_args(); s = json.load(open(a.official)); ref = json.loads(json.dumps(s))
     s["Description"] = "ArborCode B4: official DeepSDF (48c19b8), default specs, mixed_bank_v1 Train."
-    s["DataSource"] = a.data; s["TrainSplit"] = a.train_split; s["TestSplit"] = a.test_split
+    s["DataSource"], s["TrainSplit"], s["TestSplit"] = (str(Path(v).resolve()) for v in (a.data, a.train_split, a.test_split))
     if a.epochs is not None:
         s["NumEpochs"] = a.epochs
     Path(a.exp).mkdir(parents=True, exist_ok=True)

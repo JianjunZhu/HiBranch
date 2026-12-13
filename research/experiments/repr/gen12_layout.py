@@ -87,8 +87,8 @@ def real_q(an, split="Train"):
         if u in sel:
             continue
         f = ROOT / "outputs/gen4/bank_R12s_B4" / split / f"{u}.npz"
-        if not f.exists():
-            continue
+        if not f.is_file():
+            raise FileNotFoundError(f"Missing layout training code {f}")
         b = np.load(f); par = b["par"].astype(np.int64)
         tok = np.concatenate([b["z"], b["logsb"][:, None], b["u"]], 1).astype(np.float64)
         z, sb, _ = G4.split_tok(tok, par); out[u] = q_np(decode_np(z, par, sb, an), par)
@@ -98,8 +98,13 @@ def real_q(an, split="Train"):
 def cmd_stats(a):
     rep = {}
     for an in a.anat.split(","):
-        R = real_q(an); L = np.concatenate([v["L"] for v in R.values()])
+        R = real_q(an)
+        if not R:
+            raise ValueError(f"No eligible training cases for {an}")
+        L = np.concatenate([v["L"] for v in R.values()])
         Rm = np.array([v["R_main"] for v in R.values()]); d = np.array([v["d_cc"] for v in R.values()]); d = d[np.isfinite(d)]
+        if not len(d):
+            raise ValueError(f"Layout statistics need a multi-root training case for {an}")
         rep[an] = dict(n=len(R), L_hi=float(np.quantile(L, Q["L_hi"])), R_hi=float(np.quantile(Rm, Q["R_hi"])),
                        d_lo=float(np.quantile(d, Q["d_lo"])), d_hi=float(np.quantile(d, Q["d_hi"])),
                        desc=dict(L_p50_p99_max=np.percentile(L, [50, 99, 100]).tolist(), R_p5_50_95_99=np.percentile(Rm, [5, 50, 95, 99]).tolist(),

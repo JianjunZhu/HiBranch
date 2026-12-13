@@ -6,7 +6,7 @@
   表征（私有库 data/e3_bank 的 os2s2：位姿、补边、间距、裁剪框）。
 臂（--arm）：
   ours    拓扑 = g5_topo_subtree.complete（v3 后验 + sample_subtree，3 遍）；几何 / 表面 = G9-1a 生成器（TA03 + vmf 无关：位姿 = 本例自己的量化位姿，
-          与 condT 相同），观测分支的 token 作为已知元素整行钉住（替换法），只对新分支去噪；挤引导 / 罚项按冻结 knobs（outputs/gen10/knobs_G10.json），
+          与 condT 相同），观测分支的 token 作为已知元素整行钉住（替换法），只对新分支去噪；挤引导 / 罚项按冻结 knobs（configs/generation/sampling.json），
           η 1、DDIM 50；渲染 R12s_B4 + keep_components + clean6（同 G9-1a 链）。每输入 K = 4 个（k = 0..3）。
   oracle  拓扑 = 观测树 + 真值子树（原树中切断分支的后代结构，按原兄弟次序）；其余同 ours。
   nopin   拓扑同 ours 第 k 个；不钉观测码（全部元素去噪；位姿仍为本例自己的）。消融。
@@ -47,7 +47,7 @@ TOPO_SEED = 20261029
 TIER_ID = {"t10": 0, "t25": 1, "t50": 2}
 BANK_B4 = {"sel_ref": ROOT / "outputs/gen4/bank_R12s_B4/Train", "val": ROOT / "outputs/gen4/bank_R12s_B4/Val"}
 GEN_CKPT = "outputs/gen7/train/TA03/best.pt"
-KNOBS = ROOT / "outputs/gen10/knobs_G10.json"
+KNOBS = ROOT / "configs/generation/sampling.json"
 DEF_KNOBS = {"eta": 1, "guide_w": 12}
 ARM_SURF = "R12s_B4"
 

@@ -52,7 +52,7 @@ class G12Adapt:
     def info(self):
         inf = dict(self.base.info()); inf.update(kind=self.kind, g12=dict(module="experiments/repr/gen12_gen.py", sha256=_sha(__file__),
                                                                           layout_module_sha256=_sha(ROOT / "experiments/repr/gen12_layout.py"),
-                                                                          stats_sha256=_sha(LY.STATS), last=self.last))
+                                                                          stats_sha256=_sha(LY.STATS) if LY.STATS.exists() else None, last=self.last))
         return inf
 
     def sample(self, items, seed=None, knobs=None):
@@ -62,6 +62,8 @@ class G12Adapt:
         if not on:
             out = self.base.sample(items, seed, k); self.steps = self.base.steps; return out
         if LAY["thr"] is None or LAY.get("an") != an:
+            if not LY.STATS.is_file():
+                raise FileNotFoundError(f"Missing {LY.STATS}. Run rf_layout.py stats --anat {an} for corrected banks or gen12_layout.py stats --anat {an} for original banks.")
             LAY["thr"] = json.loads(LY.STATS.read_text())[an]; LAY["an"] = an
         LAY["w"] = w; orig = G5G.penalty; G5G.penalty = make_penalty(orig); REC.clear()
         try:

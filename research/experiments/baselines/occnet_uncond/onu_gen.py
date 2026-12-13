@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""§82.42.86 / §82.42.88 OccNet 无条件生成：全量采样 + 供体约定出掩膜（须在官方仓库目录下、用其环境运行；运行机 A100）。
+"""§82.42.86 / §82.42.88 OccNet 无条件生成：全量采样 + 供体约定出掩膜（使用官方环境）。
 
 约定（EXPERIMENT_LOG §82.42.88，用户 2026-10-26 同意）：
   - 每解剖样本数 = sel_ref 的该解剖例数（--counts），样本名 tau_<解剖>_t1_<i:04d>（与本方法 Train 读数同口径），种子 s = 100。
@@ -19,9 +19,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
-sys.path.insert(0, os.getcwd())
-from im2mesh import config                                                   # noqa: E402  官方
-from im2mesh.checkpoints import CheckpointIO                                 # noqa: E402
+UPSTREAM = Path(os.environ.get("HIBRANCH_OFFICIAL_ROOT", Path(__file__).resolve().parents[3] / "third_party")).resolve() / "occupancy_networks"
+sys.path.insert(0, str(UPSTREAM))
 
 MARGIN = 8; PAD = 0.1
 
@@ -36,18 +35,20 @@ def save_mask(path, P, **extra):
 
 
 def main():
-    ap = argparse.ArgumentParser(); ap.add_argument("--cfg-dir", default="configs/arbor_uncond"); ap.add_argument("--model-file", default="model.pt")
+    ap = argparse.ArgumentParser(); ap.add_argument("--cfg-dir", default=str(UPSTREAM / "configs/arbor_uncond")); ap.add_argument("--model-file", default="model.pt")
     ap.add_argument("--counts", required=True, help='JSON {解剖: 样本数}'); ap.add_argument("--s", type=int, default=100)
-    ap.add_argument("--out", type=Path, required=True); ap.add_argument("--bank", type=Path, default=(Path(__file__).resolve().parents[3] / "data/mixed_bank_v1"))
+    ap.add_argument("--out", type=Path, required=True); ap.add_argument("--bank", type=Path, default=Path(os.environ.get("ARBOR_BANK", Path(__file__).resolve().parents[3] / "work/mixed_bank_v1")))
     ap.add_argument("--chunk", type=int, default=1_000_000, help="每次送进解码器的点数（只影响速度，不影响结果）"); ap.add_argument("--cfg-prefix", default="")
     ap.add_argument("--shard", type=int, default=0, help="记录文件 samples_s<shard>.jsonl（各解剖分进程并行时各写各的）")
     ap.add_argument("--expect-it", default="", help='JSON {解剖: 终点迭代数}；给了就核对 model.pt 的 it = 迭代数 − 1')
     ap.add_argument("--stage", default="tau", choices=["tau", "val", "test"] if os.environ.get("HIBRANCH_FROZEN_GENERATION") == "occnet" else ["tau", "val"], help="样本名前缀（10-28 §82.42.127 加：val = Val 一次，样本名 val_<解剖>_t1_<i>；缺省 tau 行为不变）"); a = ap.parse_args()
+    from im2mesh import config
+    from im2mesh.checkpoints import CheckpointIO
     counts = json.loads(a.counts); expect = json.loads(a.expect_it) if a.expect_it else {}
     (a.out / "u_sample" / "masks").mkdir(parents=True, exist_ok=True); (a.out / "z").mkdir(exist_ok=True); device = torch.device("cuda")
     logf = a.out / f"samples_s{a.shard:02d}.jsonl"; done = {json.loads(l)["sid"] for l in open(logf)} if logf.exists() else set()
     for an, n in counts.items():
-        cfg = config.load_config(f"{a.cfg_dir}/{a.cfg_prefix}{an}.yaml", "configs/default.yaml")
+        cfg = config.load_config(f"{a.cfg_dir}/{a.cfg_prefix}{an}.yaml", str(UPSTREAM / "configs/default.yaml"))
         assert cfg["data"]["input_type"] is None and cfg["model"]["c_dim"] == 0 and cfg["generation"]["use_sampling"] and cfg["data"]["classes"] == [an]
         model = config.get_model(cfg, device=device, dataset=None)
         scal = CheckpointIO(cfg["training"]["out_dir"], model=model).load(a.model_file); model.eval(); it = int(scal.get("it", -1))

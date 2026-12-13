@@ -78,21 +78,23 @@ def cmd_eval(a):
 
 
 def subset(split):
-    n = {"sel_ref": 105, "val": 210}[split]
-    return set((OUT / "runs" / split / "dgci_order.txt").read_text().split()[:n])
+    n = {"sel_ref": 105, "val": 210, "test": 210}[split]
+    return set((OUT / "runs" / split / "dgci_order.txt").read_text().splitlines()[:n])
 
 
 def cmd_merge(a):
     """rows_adall = 现行主表行 + deepsdf（全部输入；不含 dgci）；rows_adsub = 预登记 DGCI 子集内的全部臂（含 dgci）。div 同理复制。"""
     o = OUT / "eval" / a.split; keep = {"none", "direct", "nn", "ours_tf", "oracle"} | ({"ours"} if a.split == "sel_ref" else set())
-    sub = subset(a.split); base = [l for l in open(o / f"{MAIN_ROWS[a.split]}.jsonl") if json.loads(l)["arm"] in keep]
+    main = ROOT / "outputs/repfix/e3/eval/test" if a.split == "test" else o
+    sub = subset(a.split); base = [l for l in open(main / f"{MAIN_ROWS.get(a.split, 'rows_main')}.jsonl") if json.loads(l)["arm"] in keep]
     new = list(open(o / f"rows_{a.tag}.jsonl"))
     with open(o / f"rows_{a.tag}all.jsonl", "w") as fh:
         fh.writelines(base + [l for l in new if json.loads(l)["arm"] != "dgci"])
     with open(o / f"rows_{a.tag}sub.jsonl", "w") as fh:
         fh.writelines([l for l in base + new if json.loads(l)["cid"] in sub])
     for t in ("all", "sub"):
-        shutil.copyfile(o / f"{MAIN_DIV[a.split]}.jsonl", o / f"div_{a.tag}{t}.jsonl")
+        with open(main / f"{MAIN_DIV.get(a.split, 'div_main')}.jsonl") as src, open(o / f"div_{a.tag}{t}.jsonl", "w") as dst:
+            dst.writelines(line for line in src if t == "all" or json.loads(line)["cid"] in sub)
     print("merged", a.split)
 
 

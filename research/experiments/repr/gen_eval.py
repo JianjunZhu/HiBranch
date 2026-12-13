@@ -242,19 +242,14 @@ def watertight(mask):
 
 VOX_GUARD = 2.0                                                              # CMP 计算保护：掩膜体素数 > 2 × 该解剖 Train 最大前景体素数
 GRID_FACTOR = 2.0                                                            # 与 gen_g0.GRID_FACTOR 同：网格 > 2 × Train 最大裁剪框体素数判 V3 无效
-_CROP = {}
-
-
 def crop_max(an):
-    if not _CROP:
-        f = G.OUT / "train_crop.json"
-        _CROP.update({a: v["max"] for a, v in json.loads(f.read_text())["by_anat"].items()} if f.exists() else {})
-    return _CROP.get(an, np.inf)
+    from train_limits import load
+    return load("crop")[an]["max"]
 
 
 def vox_limit(an):
-    f = G.OUT / "train_vox.json"
-    return VOX_GUARD * json.loads(f.read_text())["by_anat"][an]["max"] if f.exists() else np.inf
+    from train_limits import load
+    return VOX_GUARD * load("vox")[an]["max"]
 
 
 def anat_of_key(kind, key):
@@ -313,6 +308,7 @@ def _measure_job(job):
     f = meas_path(kind, key)
     if f.exists():
         return key, "已有"
+    limit = vox_limit(anat_of_key(kind, key))
     try:
         if src.startswith("bank:"):
             P, sp = G.bank_mask(src[5:])
@@ -320,7 +316,7 @@ def _measure_job(job):
             u = src[3:]; P, z = G.read_mask(G.OUT / "r1" / "masks" / f"{u}.npz"); sp = np.load(G.BANK / f"{u}.npz")["spacing"].astype(np.float64)
         else:
             P, z = G.read_mask(src); sp = z["spacing"].astype(np.float64)
-        rec = measure_mask(P, sp, key if kind != "r1" else f"r1__{key}", limit=vox_limit(anat_of_key(kind, key)))
+        rec = measure_mask(P, sp, key if kind != "r1" else f"r1__{key}", limit=limit)
     except Exception as ex:
         import traceback
         rec = dict(sid=key, ok=False, nonempty=False, reason="异常 " + repr(ex)[:200], tb=traceback.format_exc()[-600:])
@@ -343,24 +339,9 @@ def gen_jobs(gen_dir, variant):
     return jobs, skipped
 
 
-def _bbox_ext(u):
-    P, sp = G.bank_mask(u); idx = np.argwhere(P)
-    return u, ((idx.max(0) - idx.min(0) + 1) * sp).tolist()
-
-
 def train_max_ext(workers=12):
-    """每解剖 Train 掩膜（库中预处理后）包围盒（mm）逐轴最大值（V3 用），缓存到 train_ext.json。"""
-    f = G.OUT / "train_ext.json"
-    if f.exists():
-        return json.loads(f.read_text())
-    from multiprocessing import Pool
-    tr = G.by_anat("Train"); ext = {}
-    with Pool(workers) as pool:
-        for u, e in pool.imap_unordered(_bbox_ext, [u for a in G.AN_ORDER for u in tr[a]], chunksize=8):
-            ext[u] = e
-    out = {a: np.max([ext[u] for u in tr[a]], 0).tolist() for a in G.AN_ORDER}
-    f.write_text(json.dumps(dict(rule="Train 全部病例（库中预处理后掩膜）包围盒逐轴（z, y, x）mm 的最大值", by_anat=out), indent=1))
-    return json.loads(f.read_text())
+    from train_limits import load
+    return {"by_anat": load("ext")}
 
 
 def validity_pre(r, lim, variant="pv1"):

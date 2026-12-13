@@ -26,10 +26,18 @@ for _p in ("experiments/mixed", "experiments/spectral/scripts"):
     sys.path.insert(0, str(ROOT / _p))
 import e3_ad_common as A                                                      # noqa: E402
 
-PY = "envs/nnunet_v4/bin/python3.10"
-DATA = Path("data/e3_ad_dgci")
+PY = os.environ.get("HIBRANCH_DGCI_PYTHON", sys.executable)
+DATA = ROOT / "data/e3_ad_dgci"
 NORM_FACTOR = 0.95; N_SURF = 80_000; N_BOX = 20_000; D = 128
-NI = {"airway": 900, "pulmonary": 1894, "coronary": 683, "liver": 380, "cerebral": 290, "aorta": 279, "mesenteric": 79}
+
+
+def num_instances(an):
+    import yaml
+    name = f"configs_anat_{an}{D}.yml"
+    local = ROOT / "data/dgci_mix/configs" / name
+    with (local if local.is_file() else DG / name).open() as f:
+        return int(yaml.safe_load(f)["num_instances"])
+
 FIT_ARGS = ["--steps", "5000", "--lr", "1e-4", "--batch_size", "32", "--num_workers", "0", "--seed", "0", "--init", "randn",
             "--amp", "bf16", "--no-final-decode"]
 
@@ -106,11 +114,12 @@ def prep(split, c):
 def fit(split, c, log):
     cid = c["cid"]; out = A.OUT / "runs" / split / "dgci" / "latents" / cid
     cmd = [PY, "-u", str(DG / "scripts" / "heldout_latent.py"), "--ckpt", str(ckpt(c["an"])), "--case", cid, "--data", str(DATA / split),
-           "--out", str(out), "--num_instances", str(NI[c["an"]]), "--latent_dim", str(D)] + FIT_ARGS
+           "--out", str(out), "--num_instances", str(num_instances(c["an"])), "--latent_dim", str(D)] + FIT_ARGS
     with open(log, "w") as fh:
         fh.write(" ".join(cmd) + "\n"); fh.flush()
         r = subprocess.run(cmd, stdout=fh, stderr=subprocess.STDOUT, cwd=str(DG), env=dict(os.environ, OMP_NUM_THREADS="1"))
-    assert r.returncode == 0, f"heldout_latent 退出码 {r.returncode}（见 {log}）"
+    if r.returncode:
+        raise RuntimeError(f"DGCI fit exited with {r.returncode}. See {log}")
     return out / f"{cid}_latent.json"
 
 
@@ -128,12 +137,13 @@ def decode(split, c, lj):
             with open(tmp, "wb") as fh:
                 np.savez_compressed(fh, bits=np.packbits(np.asarray(P, bool).ravel()), shape=np.array(P.shape))
             tmp.replace(d / f"{u}.npz")
+        T.BANK = A.SHARED
         T.save_mask = save_mask_compressed; _T = T
     T = _T; uid, an, cid = c["uid"], c["an"], c["cid"]
     tmp = A.OUT / "runs" / split / "dgci" / "tmp" / str(os.getpid()); lat = tmp / "lat"; (lat / uid).mkdir(parents=True, exist_ok=True)
     (tmp / "masks").mkdir(parents=True, exist_ok=True)
     shutil.copyfile(lj, lat / uid / f"{uid}_latent.json")
-    ns = SimpleNamespace(ckpt=str(ckpt(an)), latent_dim=D, num_instances=NI[an], latents=str(lat), no_kc=True, voxel_offset=0.0)
+    ns = SimpleNamespace(ckpt=str(ckpt(an)), latent_dim=D, num_instances=num_instances(an), latents=str(lat), no_kc=True, voxel_offset=0.0)
     if an not in _MODELS:
         _MODELS.clear(); import torch; torch.cuda.empty_cache(); _MODELS[an] = T.load_model(ns)
     T.OUT_DIR = tmp
@@ -161,7 +171,7 @@ def cmd_order(a):
     assert len(order) == len(cs) == len(set(order))
     f = A.OUT / "runs" / a.split / "dgci_order.txt"; f.parent.mkdir(parents=True, exist_ok=True)
     if f.exists():
-        assert f.read_text().split() == order, "已有次序文件与重算不一致"
+        assert f.read_text().splitlines() == order, "已有次序文件与重算不一致"
     f.write_text("\n".join(order) + "\n"); print(f, len(order), order[:3])
 
 
@@ -171,7 +181,7 @@ def cmd_run(a):
     done = {json.loads(l)["cid"] for l in open(arm / "meta.jsonl") if json.loads(l).get("ok")} if (arm / "meta.jsonl").exists() else set()
     cs = A.cases(a.split, a.only)
     if a.limit:
-        order = (A.OUT / "runs" / a.split / "dgci_order.txt").read_text().split()[: a.limit]
+        order = (A.OUT / "runs" / a.split / "dgci_order.txt").read_text().splitlines()[: a.limit]
         by = {c["cid"]: c for c in cs}; cs = [by[x] for x in order if x in by]
     for c in cs:
         if c["cid"] in done or not A.claim(arm / "claims", c["cid"]):

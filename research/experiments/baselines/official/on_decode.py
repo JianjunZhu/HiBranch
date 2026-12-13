@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""B8 OccNet 官方臂：编码器潜向量落盘 + 在各例原生体素中心解码落掩膜（须在官方仓库目录下、用其环境运行）。
+"""B8 OccNet 官方臂：编码器潜向量落盘 + 在各例原生体素中心解码落掩膜（使用官方环境）。
 
   1. 官方数据管线取 test 划分（= 本项目 Val）每例的输入点云（官方 transform：随机取 pointcloud_n 个表面点 + 高斯噪声
      pointcloud_noise；随机数按 uid 定种子，只为可复现），官方 model.encode_inputs → c（c_dim 维），
@@ -14,9 +14,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
-sys.path.insert(0, os.getcwd())
-from im2mesh import config                                                   # noqa: E402  官方
-from im2mesh.checkpoints import CheckpointIO                                 # noqa: E402
+UPSTREAM = Path(os.environ.get("HIBRANCH_OFFICIAL_ROOT", Path(__file__).resolve().parents[3] / "third_party")).resolve() / "occupancy_networks"
+sys.path.insert(0, str(UPSTREAM))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from off_common import assert_not_test, load_mask, voxel_centers_mm         # noqa: E402
 
@@ -24,8 +23,10 @@ from off_common import assert_not_test, load_mask, voxel_centers_mm         # no
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("config"); ap.add_argument("--model-file", default=None, help="缺省：cfg.test.model_file")
     ap.add_argument("--arm-dir", required=True); a = ap.parse_args()
+    from im2mesh import config
+    from im2mesh.checkpoints import CheckpointIO
     arm = Path(a.arm_dir); (arm / "codes").mkdir(parents=True, exist_ok=True); (arm / "masks").mkdir(exist_ok=True)
-    cfg = config.load_config(a.config, "configs/default.yaml"); device = torch.device("cuda")
+    cfg = config.load_config(a.config, str(UPSTREAM / "configs/default.yaml")); device = torch.device("cuda")
     dataset = config.get_dataset("test", cfg, return_idx=True)
     model = config.get_model(cfg, device=device, dataset=dataset)
     mf = a.model_file or cfg["test"]["model_file"]

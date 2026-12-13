@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""§82.42.86 OccNet 无条件生成：从先验采样 → 官方 Generator3D 提网格（须在官方仓库目录下、用其环境运行）。
+"""§82.42.86 OccNet 无条件生成：从先验采样 → 官方 Generator3D 提网格（使用官方环境）。
 
 与官方 generate.py 的关系：generate.py 逐条遍历 test 划分，每条调 Generator3D.generate_mesh —— 它对无条件模型就是
   c = encode_inputs(空) ；z = p0_z.sample()（use_sampling: true）；mesh = generate_from_latent(z, c)。
@@ -17,9 +17,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
-sys.path.insert(0, os.getcwd())
-from im2mesh import config                                                   # noqa: E402  官方
-from im2mesh.checkpoints import CheckpointIO                                 # noqa: E402
+UPSTREAM = Path(os.environ.get("HIBRANCH_OFFICIAL_ROOT", Path(__file__).resolve().parents[3] / "third_party")).resolve() / "occupancy_networks"
+sys.path.insert(0, str(UPSTREAM))
 
 
 def seed_of(*parts):
@@ -35,8 +34,10 @@ def main():
     ap = argparse.ArgumentParser(); ap.add_argument("config"); ap.add_argument("--model-file", default="model.pt")
     ap.add_argument("--anat", required=True); ap.add_argument("--n", type=int, required=True); ap.add_argument("--seed", type=int, default=100)
     ap.add_argument("--out", type=Path, required=True); ap.add_argument("--donor-demo", type=int, default=0)
-    ap.add_argument("--bank", type=Path, default=(Path(__file__).resolve().parents[3] / "data/mixed_bank_v1")); a = ap.parse_args()
-    cfg = config.load_config(a.config, "configs/default.yaml"); device = torch.device("cuda")
+    ap.add_argument("--bank", type=Path, default=Path(os.environ.get("ARBOR_BANK", Path(__file__).resolve().parents[3] / "work/mixed_bank_v1"))); a = ap.parse_args()
+    from im2mesh import config
+    from im2mesh.checkpoints import CheckpointIO
+    cfg = config.load_config(a.config, str(UPSTREAM / "configs/default.yaml")); device = torch.device("cuda")
     assert cfg["data"]["input_type"] is None and cfg["model"]["c_dim"] == 0 and cfg["generation"]["use_sampling"]
     model = config.get_model(cfg, device=device, dataset=None)
     scal = CheckpointIO(cfg["training"]["out_dir"], model=model).load(a.model_file); model.eval()

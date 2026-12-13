@@ -20,19 +20,13 @@
      （wandb 已关，原本是空操作），每 --resume-every 个 epoch 原子地写 resume_latest.pth：格式与其 save_im_model_and_optimizer
      相同（model / optimizer / scheduler state_dict、epoch、best_cl_dice），写的位置也与其自身存检查点相同（scheduler.step 之前），
      故其 resume_ckpt 机制可直接续训；best_cl_dice 取本脚本在其重评估里记下的最大值（与其局部变量同值）。不改训练数学。
-  6. 选卡与显存先占：共享卡上显存随时被别的任务吃满（本任务第一次正式启动在载完数据 20 分钟后 model.to(cuda) 即 OOM）。
-     **import torch 之前**在 --gpus（缺省 4–7）里选卡、设 CUDA_VISIBLE_DEVICES（先挑本任务 vt_train 进程少的，再挑空闲多的）；
-     CUDA 初始化后断言只见 1 张卡且 uuid 就是选定的那张，再用一次 torch.empty 占住 --reserve-gib（缓存分配器保留，不还给驱动）；
-     被别人抢先就 60 s 后原地重新执行（同一 PID）重新选卡。（第一版在 import 之后才设环境变量，实际落在物理 0 号卡，已停、已改。）
-     重评估里不再调 torch.cuda.empty_cache()（只影响显存是否还给驱动，不影响计算）。
-     载数据：每个 vtp 只读一次（其 bootstrap 读三次，对象相同），占据缓存用 4 线程读（逐文件做法与其相同）。
+  6. 单卡运行。--gpu 可覆盖 CUDA_VISIBLE_DEVICES。
   7. 可选「输入加半径通道」敏感性（--radius-channel）：点云第 4 列放归一化管腔半径（r / 尺度，与 load_scaled_vtp
      缩放 avg_radius 同口径），模型见 vt_model_r.py（其 PointEmbed 之外加零初始化的半径傅立叶嵌入，解码端不变）。默认关。
 
   8. 容量档（§82.42.59，2026-10-15）：--model-type 选其仓库自带的 kl_d256_m512_l{1,2,4,8,16}（缺省 l4 = 原行为）。
 
-用法：python vt_train.py --arm main_b02 --band b02 --epochs 3000 [--mini N_TRAIN] [--resume resume_latest.pth] [--gpus 4,5,6,7] [--model-type kl_d256_m512_l4]
-须在 conda 环境 vesseltok 中运行；卡由本脚本自己选（见第 6 条；调用方设的 CUDA_VISIBLE_DEVICES 会被覆盖，要限定用 --gpus）。单卡；其仓库没有多卡训练。
+用法：python vt_train.py --arm main_b02 --band b02 --epochs 3000 [--mini N_TRAIN] [--resume resume_latest.pth] [--gpu 0] [--model-type kl_d256_m512_l4]
 """
 from __future__ import annotations
 
@@ -40,9 +34,9 @@ import argparse, json, os, sys, time
 from pathlib import Path
 
 # 路径缺省值不变；另一台机器上用环境变量 ARBOR_ROOT / VT_DATA 指到同步过去的副本（§82.42.38 整改二，a6000）
-ROOT = Path(os.environ.get("ARBOR_ROOT", Path(__file__).resolve().parents[3]))
+ROOT = Path(os.environ.get("ARBOR_ROOT", Path(__file__).resolve().parents[3])).resolve()
 VT = ROOT / "third_party" / "vessel_tok"
-DATA = Path(os.environ.get("VT_DATA", "data/vesseltok_mix"))
+DATA = Path(os.environ.get("VT_DATA", ROOT / "data/vesseltok_mix")).resolve()
 ANAT_ORDER = ["airway", "pulmonary", "cerebral", "coronary", "liver", "aorta", "mesenteric"]
 MODEL_TYPES = [f"kl_d256_m512_l{c}" for c in (1, 2, 4, 8, 16)]     # §82.42.59：只换 latent_dim，均为其仓库已注册的模型名
 
@@ -54,8 +48,8 @@ def parse():
     p.add_argument("--target", choices=["real", "paper"], default="real",
                    help="real（缺省，原行为）：路径 B，真实管腔预计算缓存；paper（§82.42.38 整改二）：论文 / 官方缺省——"
                         "use_precomputed_gt_distance=false，监督与采样全部由其 AbstractVesselDataset.__getitem__ 在线调 "
-                        "sampling_utils.surface_occupancy_sampling 给出（中心线点 25% + 中心线点加 N(0, surface_band²) 25% + "
-                        "均匀 50%；标签 = 到中心线图距离 ≤ occupancy_radius 0.016），不读任何缓存；挑检查点的真值由其 "
+                        "sampling_utils.surface_occupancy_sampling 给出（中心线点 25%% + 中心线点加 N(0, surface_band²) 25%% + "
+                        "均匀 50%%；标签 = 到中心线图距离 ≤ occupancy_radius 0.016），不读任何缓存；挑检查点的真值由其 "
                         "ReconstructionMetricMediator._build_ground_truth_field 自建（512³、d ≤ 0.016 的伪半径管）")
     p.add_argument("--epochs", type=int, default=3000)
     p.add_argument("--save-every", type=int, default=500, help="其配置缺省 500：每 500 epoch 存检查点并做 512³ 重评估")
@@ -295,8 +289,11 @@ def main():
         # 小批量：清单按数据集分组，等距取 N−1 例跨各数据集，外加锚点最多的一例（测最坏情况的显存）
         na = json.loads((DATA / "lists/n_anchor.json").read_text())
         big = max(tr, key=lambda u: na[u])
-        step = max(1, len(tr) // (A.mini - 1))
-        tr = sorted(set(tr[::step][:A.mini - 1]) | {big})
+        if not 1 <= A.mini <= len(tr):
+            raise ValueError("--mini must be between 1 and the training cohort size")
+        step = max(1, len(tr) // max(1, A.mini - 1))
+        others = [u for u in tr if u != big]
+        tr = sorted([big] + others[::step][:A.mini - 1])
         print(f"小批量 train {len(tr)} 例（含锚点最多的 {big}，{na[big]} 个）", flush=True)
     if PAPER:
         # 论文 / 官方缺省：配置文件里的值原样使用，这里只核对没被改动；真值由其 mediator 自建，不需要缓存

@@ -29,16 +29,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import vg_common as G                                         # noqa: E402
 
-G.pin_gpu()
-import numpy as np                                            # noqa: E402
-import torch                                                  # noqa: E402
-from transformers import GPT2LMHeadModel                      # noqa: E402
-from Stage1.modelsMultitalk.stage1_vocaset import VQAutoEncoder   # noqa: E402
-from tree_functions import tokens_to_data, deserialize_pre_order_k   # noqa: E402
-
-sys.path.insert(0, str(G.ROOT / "experiments/data_prep"))
-import probe_datasets as PD                                   # noqa: E402
-import vg_tomask as TM                                        # noqa: E402
+import numpy as np
 
 BANK = Path(os.environ.get("ARBOR_BANK", Path(__file__).resolve().parents[3] / "data/mixed_bank_v1"))
 MARGIN = 8
@@ -90,6 +81,17 @@ def main():
     ap.add_argument("--stage", default="tau", choices=["tau", "val", "test"] if os.environ.get("HIBRANCH_FROZEN_GENERATION") == "vesselgpt" else ["tau", "val"], help="10-28 §82.42.127 加：val = Val 一次，样本名 val_<解剖>_t1_<i>，例槽按 --ref-list 的 Val 名单（同 Train 时按 sel_ref）；缺省 tau 行为不变")
     ap.add_argument("--ref-list", default="", help="--stage val 时的 Val 名单 JSON {解剖: [uid…]}（g0_common.by_anat('Val') 顺序）")
     a = ap.parse_args()
+    sys.path.insert(0, str(G.ROOT / "experiments/repr"))
+    from train_limits import load
+    crop_max = load("crop")[a.anat]["max"]
+    G.pin_gpu()
+    import torch
+    from transformers import GPT2LMHeadModel
+    from Stage1.modelsMultitalk.stage1_vocaset import VQAutoEncoder
+    from tree_functions import tokens_to_data, deserialize_pre_order_k
+    sys.path.insert(0, str(G.ROOT / "experiments/data_prep"))
+    import probe_datasets as PD
+    import vg_tomask as TM
     an = a.anat; run = Path(a.run); out = Path(a.out)
     (out / "u_sample" / "masks").mkdir(parents=True, exist_ok=True); (out / "tok").mkdir(exist_ok=True); (out / "npy").mkdir(exist_ok=True)
     sp_json = json.loads((G.ROOT / "outputs/repr/g1/split.json").read_text())
@@ -99,7 +101,6 @@ def main():
         sel = list(json.loads((G.ROOT / "outputs/repr/g0/subsets.json").read_text())["sel_ref"][an])
         assert sel == list(sp_json["sel_ref"][an]), "sel_ref 顺序不一致"
     train = list(sp_json["train"][an])
-    crop_max = json.loads((G.ROOT / "outputs/repr/g0/train_crop.json").read_text())["by_anat"][an]["max"]
     if an == "aorta":
         slots = [dict(j=i, k=0) for i in range(len(sel))]
     else:

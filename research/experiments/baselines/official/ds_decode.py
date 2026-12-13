@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""B4 DeepSDF 官方臂：整理潜码并在各例原生体素中心解码落掩膜（须在官方仓库目录下、用其环境运行）。
+"""B4 DeepSDF 官方臂：整理潜码并在各例原生体素中心解码落掩膜（使用官方环境）。
 
   1. 读官方 reconstruct.py 写出的潜码 <exp>/Reconstructions/<epoch>/Codes/<源>/<数据集>/<uid>.pth，
      连同该例的归一化参数（中心 3 + 尺度 1）存成 <arm>/codes/<uid>.npz —— 每例表示 = 256 + 4 个 fp32。
@@ -15,8 +15,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
-sys.path.insert(0, os.getcwd())
-import deep_sdf, deep_sdf.workspace as ws                                   # noqa: E402  官方
+UPSTREAM = Path(os.environ.get("HIBRANCH_OFFICIAL_ROOT", Path(__file__).resolve().parents[3] / "third_party")).resolve() / "DeepSDF"
+sys.path.insert(0, str(UPSTREAM))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from off_common import WORK, read_uids, load_mask, voxel_centers_mm       # noqa: E402
 
@@ -40,7 +40,9 @@ def official_norm(uid):
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("--experiment", "-e", required=True); ap.add_argument("--checkpoint", "-c", default="latest")
     ap.add_argument("--uids-file", required=True); ap.add_argument("--arm-dir", required=True)
-    a = ap.parse_args(); arm = Path(a.arm_dir); (arm / "codes").mkdir(parents=True, exist_ok=True); (arm / "masks").mkdir(exist_ok=True)
+    a = ap.parse_args()
+    import deep_sdf, deep_sdf.workspace as ws
+    arm = Path(a.arm_dir); (arm / "codes").mkdir(parents=True, exist_ok=True); (arm / "masks").mkdir(exist_ok=True)
     specs = ws.load_experiment_specifications(a.experiment)
     decoder, epoch = ws.load_decoder(a.experiment, specs, a.checkpoint)        # DataParallel 包着的官方解码器
     decoder = decoder.module.cuda().eval()                                      # 同 reconstruct.py

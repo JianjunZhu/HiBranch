@@ -26,7 +26,11 @@ import e3_ad_common as A                                                      # 
 from off_common import mask_to_mesh, voxel_centers_mm                         # noqa: E402
 
 EXP = ROOT / "outputs/baselines/deepsdf_official/resume_pack_e2000"
+SPECS = EXP / "config/specs.json"
 CKPT = EXP / "state/ModelParameters/latest.pth"
+if os.environ.get("HIBRANCH_DEEPSDF_EXP"):
+    EXP = Path(os.environ["HIBRANCH_DEEPSDF_EXP"]).resolve()
+    SPECS, CKPT = EXP / "specs.json", EXP / "ModelParameters/latest.pth"
 N_SURF = 62_500; N_VOL = 125_000; N_DENSE = 2_000_000; CHUNK = 1 << 20
 N_FREE = 250_000                                                               # 自由空间点位置 = 官方 PreprocessMesh -t 的分布（§82.42.156 追加 A1）
 ITERS, STAT, CLAMP, NUM_SAMPLES, LR, L2REG = 800, 0.01, 0.1, 8000, 5e-3, True   # 官方 reconstruct.py __main__ 原值
@@ -170,7 +174,7 @@ def official_t_samples(case, cid, cc, ss):
 def load_decoder():
     import torch
     import deep_sdf.workspace as ws
-    specs = json.load(open(EXP / "config/specs.json"))
+    specs = json.load(open(SPECS))
     arch = __import__("networks." + specs["NetworkArch"], fromlist=["Decoder"])
     dec = torch.nn.DataParallel(arch.Decoder(specs["CodeLength"], **specs["NetworkSpecs"]))
     st = torch.load(CKPT, map_location="cpu")

@@ -62,6 +62,7 @@ def main():
     ap.add_argument("--batch", type=int, default=16); ap.add_argument("--bank", type=Path, default=Path(os.environ.get("ARBOR_BANK", "data/mixed_bank_v1")))
     ap.add_argument("--shard", type=int, default=0); ap.add_argument("--test", action="store_true", help="只用于链路核对：不要求训满 6000 epoch")
     ap.add_argument("--stage", default="tau", choices=["tau", "val", "test"] if os.environ.get("HIBRANCH_FROZEN_GENERATION") == "trind" else ["tau", "val"], help="样本名前缀（10-28 §82.42.127 加：val = Val 一次，须同时给 --n = Val 该解剖例数；缺省 tau 行为不变）")
+    ap.add_argument("--stage1", type=Path, help="Override the stage-one directory after moving a run")
     a = ap.parse_args()
     an = a.anat; run = a.run
     assert a.stage == "tau" or a.n > 0, "--stage val 须显式给 --n（Val 该解剖例数）"
@@ -70,7 +71,7 @@ def main():
     done = json.loads(done_f.read_text()); assert a.test or int(done["epoch"]) == 6000, done          # 只用训完的最终模型
     diffuser, meta, args, gstep, ep = S2.load_diffuser(run, run / a.ckpt)
     assert meta["anat"] == an
-    st1 = Path(meta["stage1"]); donors = [l.strip() for l in (run / "uids.txt").read_text().splitlines() if l.strip()]   # 10-27 修：uid 可含空格，不能按空白切
+    st1 = a.stage1 or Path(meta["stage1"]); donors = [l.strip() for l in (run / "uids.txt").read_text().splitlines() if l.strip()]   # 10-27 修：uid 可含空格，不能按空白切
     for sub in ("u_sample/masks", "x0", "xT"):
         (a.out / sub).mkdir(parents=True, exist_ok=True)
     logf = a.out / f"samples_s{a.shard:02d}.jsonl"

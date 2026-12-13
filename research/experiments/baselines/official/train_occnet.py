@@ -18,7 +18,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     config = out / "training.yaml"
     config.write_text(yaml.safe_dump({
-        "inherit_from": "configs/pointcloud/onet.yaml",
+        "inherit_from": str(upstream / "configs/pointcloud/onet.yaml"),
         "data": {"path": str(args.data.resolve()), "voxels_file": None},
         "training": {"out_dir": str(out)},
     }))

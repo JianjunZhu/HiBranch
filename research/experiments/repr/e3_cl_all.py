@@ -35,6 +35,7 @@ def one(args):
         d = np.load(VT.SHARED / f"{uid}.npz"); L = load_mask(d); sp = d["spacing"].astype(np.float64)
         z = np.load(OUT / "cut" / split / "cases" / f"{cid}.npz"); sh = L.shape; O = EV.unpack(z, "O", sh); H = EV.unpack(z, "H", sh)
         Od = ndi.binary_dilation(O, EV.S26, iterations=2); V = H & ~Od; S_L, _ = EV.refcache(uid, L); T = np.argwhere(S_L & V) * sp
+        Hd = ndi.binary_dilation(H, EV.S26, iterations=2)
         rows = [dict(arm="none", k=0, **VT.cl_metrics(np.zeros((0, 3)), T))]
         dp = OUT / "enc" / split / "sbneck_R12s_B4_c_nq" / "masks" / f"{cid}.npz"
         if dp.exists():
@@ -43,7 +44,9 @@ def one(args):
             for k in range(K):
                 mp = OUT / "runs" / split / arm / "masks" / f"{cid}_k{k}.npz"
                 if mp.exists():
-                    rows.append(dict(arm=arm, k=k, **VT.cl_metrics(VT.skel_mm(EV.load_mask_npz(mp, sh), sp, Od), T)))
+                    pred = EV.load_mask_npz(mp, sh)
+                    rows.append(dict(arm=arm, k=k, Dice_O=EV.dice(pred & ~Hd, O & ~Hd),
+                                     **VT.cl_metrics(VT.skel_mm(pred, sp, Od), T)))
         return [dict(r, cid=cid, uid=uid, an=c["an"], tier=c["tier"], n_true_cl=int(len(T)), sec=round(time.monotonic() - t0, 1)) for r in rows]
     except Exception as e:                                                           # noqa: BLE001
         import traceback
@@ -55,22 +58,53 @@ def cmd_run(a):
     import e3_complete as ECm
     from multiprocessing import Pool
     cs = ECm.cases(a.split, a.only); o = DST / a.split; o.mkdir(parents=True, exist_ok=True)
-    done = set()
+    # Resume by (input, method, candidate). Missing masks can arrive between runs.
     fp = o / "rows.jsonl"
+    rows = {}
     if fp.exists():
-        done = {json.loads(l)["cid"] for l in open(fp) if l.strip() and "error" not in l}
-    todo = [c for c in cs if c["cid"] not in done]
-    print(f"{a.split}：共 {len(cs)} 个输入，已有 {len(done)}，待算 {len(todo)}", flush=True)
-    n = 0; t0 = time.monotonic()
-    with Pool(a.workers) as p, open(fp, "a") as fh:
+        for line in fp.read_text().splitlines():
+            if line.strip():
+                r = json.loads(line)
+                rows[r["cid"], r.get("arm"), r.get("k")] = r
+    required = {(arm, k) for arm, count in ARMS[a.split] for k in range(count)}
+    todo = []
+    for c in cs:
+        cid = c["cid"]
+        stale = False
+        for arm, k in required:
+            mp = OUT / "runs" / a.split / arm / "masks" / f"{cid}_k{k}.npz"
+            key = (cid, arm, k)
+            if not mp.exists():
+                rows.pop(key, None)
+            elif "Dice_O" not in rows.get(key, {}) or mp.stat().st_mtime_ns > fp.stat().st_mtime_ns:
+                stale = True
+        if stale or (cid, "none", 0) not in rows or (cid, None, None) in rows:
+            todo.append(c)
+    print(f"{a.split}: {len(cs)} inputs, updating {len(todo)}", flush=True)
+    with Pool(a.workers) as p:
         for rs in p.imap_unordered(one, [(a.split, c) for c in todo], chunksize=1):
+            cid = rs[0]["cid"]
+            for arm, k in required | {(None, None), ("none", 0), ("direct", 0)}:
+                rows.pop((cid, arm, k), None)
             for r in rs:
-                fh.write(json.dumps(r) + "\n")
-            fh.flush(); n += 1
+                rows[cid, r.get("arm"), r.get("k")] = r
             if "error" in rs[0]:
-                print("ERR", rs[0]["cid"], rs[0]["error"], flush=True)
-            if n % 100 == 0:
-                print(f"{n}/{len(todo)} {time.monotonic() - t0:.0f}s", flush=True)
+                print("ERR", cid, rs[0]["error"], flush=True)
+    tmp = fp.with_suffix(f".{os.getpid()}.tmp")
+    with tmp.open("w") as fh:
+        for r in rows.values():
+            fh.write(json.dumps(r) + "\n")
+    tmp.replace(fp)
+    coverage = {}
+    for arm, count in ARMS[a.split]:
+        missing = [[c["cid"], k] for c in cs for k in range(count)
+                   if (c["cid"], arm, k) not in rows]
+        coverage[arm] = dict(inputs=len(cs), expected=len(cs)*count,
+                             scored=len(cs)*count-len(missing), missing=missing)
+        print(f"{arm}: {coverage[arm]['scored']}/{coverage[arm]['expected']} candidate scores")
+    (o / "coverage.json").write_text(json.dumps(coverage, indent=2))
+    if not cs or any((c["cid"], None, None) in rows for c in cs):
+        raise RuntimeError(f"No inputs or scoring errors. Inspect {fp}")
     print("done", flush=True)
 
 

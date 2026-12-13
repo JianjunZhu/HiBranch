@@ -2,3 +2,18 @@ __pycache__/
 *.py[cod]
 /.venv/
 /demo/
+
+# Local rosters, subject records, third-party checkouts and trained models
+/research/data/
+/research/work/
+/research/outputs/
+/research/third_party/
+/research/configs/experiments/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.onnx
+*.npz
+*.nii
+*.nii.gz

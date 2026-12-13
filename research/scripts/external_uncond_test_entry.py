@@ -32,6 +32,9 @@ def main():
     for name, expected in hashes.items():
         if digest(ROOT / name) != expected:
             parser.error(f"Frozen input has changed: {name}")
+    split = ROOT / "configs/experiments/splits_v2.json"
+    if digest(Path(os.environ.get("HIBRANCH_SPLITS", split))) != hashes["configs/experiments/splits_v2.json"]:
+        parser.error("HIBRANCH_SPLITS differs from the frozen split.")
     os.environ["HIBRANCH_FROZEN_GENERATION"] = args.method
     path = ROOT / source
     sys.path.insert(0, str(path.parent))

@@ -142,7 +142,7 @@ def main():
         for u in ids:
             by.setdefault(u.split("__")[0], []).append(u)
         ids, k = [], 0
-        while len(ids) < a.limit:
+        while len(ids) < a.limit and k < max(map(len, by.values()), default=0):
             for ds in sorted(by):
                 if k < len(by[ds]) and len(ids) < a.limit:
                     ids.append(by[ds][k])

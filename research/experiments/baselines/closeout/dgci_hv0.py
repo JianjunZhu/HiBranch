@@ -19,15 +19,15 @@ from types import SimpleNamespace
 
 import numpy as np
 
-assert os.environ.get("CUDA_VISIBLE_DEVICES", "") != "", "先设 CUDA_VISIBLE_DEVICES"
+
 ROOT = Path(__file__).resolve().parents[3]
 DG = ROOT / "experiments/dgci"
 BL = ROOT / "outputs/baselines"
 sys.path.insert(0, str(DG / "scripts"))
+from fit_anat_orchestrator import instances
 import dgci_to_masks as T                                                       # noqa: E402
 
 CLS = ("airway", "cerebral", "pulmonary", "coronary", "liver", "aorta", "mesenteric")
-NI = {"airway": 900, "pulmonary": 1894, "coronary": 683, "liver": 380, "cerebral": 290, "aorta": 279, "mesenteric": 79}
 OFFSET = 0.0
 
 
@@ -50,10 +50,6 @@ def latents(cls, D):
     return DG / "recon" / f"dgci_anat_{cls}{D}_valfit"
 
 
-def old_arm(D):
-    return BL / ("dgci_anat128" if D == 128 else f"dgci_anat{D}")
-
-
 def out_arm(D):
     return BL / f"dgci_anat{D}_hv0"
 
@@ -66,7 +62,7 @@ def val_and_test():
     sys.path.insert(0, str(ROOT / "experiments/mixed"))
     from common import uids
     val = [u for _, u in uids("Val")]; test = {u for _, u in uids("Test")}
-    assert len(val) == 704 and not (set(val) & test)
+    assert val and len(set(val)) == len(val) and not (set(val) & test)
     return val, test
 
 
@@ -91,9 +87,13 @@ def claim(arm, uid):
 
 
 def jobs_for(D, val, limit):
-    """(解剖, uid) 按合并臂 bytes.jsonl 的 anat 字段分组，顺序同 Val 名单。"""
-    anat = {r["uid"]: r["anat"] for r in map(json.loads, open(old_arm(D) / "bytes.jsonl"))}
-    assert set(anat) == set(val), (D, len(anat))
+    """Read validation anatomy directly from the native bank."""
+    anat = {}
+    for uid in val:
+        with np.load(T.BANK / f"{uid}.npz") as case:
+            anat[uid] = str(case["anatomy"])
+    if not set(anat.values()) <= set(CLS):
+        raise ValueError("Unknown anatomy in validation bank")
     out = []
     for c in CLS:
         us = [u for u in val if anat[u] == c]
@@ -117,12 +117,12 @@ def run(a):
                 continue
             if cur != (c, D):
                 del model; torch.cuda.empty_cache()
-                ns = SimpleNamespace(ckpt=str(ckpt(c, D)), latent_dim=D, num_instances=NI[c], latents=str(latents(c, D)),
+                ns = SimpleNamespace(ckpt=str(ckpt(c, D)), latent_dim=D, num_instances=instances(ckpt(c, D), D), latents=str(latents(c, D)),
                                      no_kc=True, voxel_offset=OFFSET)
                 model = T.load_model(ns); cur = (c, D)
             lj = latents(c, D) / u / f"{u}_latent.json"
             r = T.one(u, model, ns)
-            r.update(anat=c, fit_steps=int(json.load(open(lj))["steps"]), latent_sha256=sha(lj), gpu=os.environ["CUDA_VISIBLE_DEVICES"],
+            r.update(anat=c, fit_steps=int(json.load(open(lj))["steps"]), latent_sha256=sha(lj), gpu=os.getenv("CUDA_VISIBLE_DEVICES", "default"),
                      peak_mem_gb=round(torch.cuda.max_memory_allocated() / 2 ** 30, 2))
             if r.get("ok"):
                 assert r["kc"] is False and r["vox"] == r["vox_raw"] and r["voxel_offset"] == OFFSET, r
@@ -141,17 +141,19 @@ def manifest(a):
         assert set(rows) == set(val), (D, len(rows))
         masks = {p.stem for p in (arm / "masks").glob("*.npz")}
         assert masks == set(val), (D, len(masks))
-        old = {r["uid"]: r for r in map(json.loads, open(old_arm(D) / "bytes.jsonl"))}
-        assert all(old[u]["fit_steps"] == rows[u]["fit_steps"] and old[u]["anat"] == rows[u]["anat"] for u in val), D
+        classes = sorted({r["anat"] for r in rows.values()})
+        for c, u in jobs_for(D, val, 0):
+            lj = latents(c, D) / u / f"{u}_latent.json"
+            assert rows[u]["anat"] == c and rows[u]["latent_sha256"] == sha(lj), u
         fs = {}
         for r in rows.values():
             fs[str(r["fit_steps"])] = fs.get(str(r["fit_steps"]), 0) + 1
         man = dict(dim=D, n=len(rows), kc=False, voxel_offset=OFFSET, bytes_per_tree=4 * D,
                    note="§82.42.55 收尾 1：半体素改正后的重解码（体素 i 的中心在 i × 间距，§82.42.47）；只重解码、不重拟合；"
-                        "潜码与模型同旧合并臂；不做任何连通域处理；评估用 eval_masks.py --no-inner-kc。",
-                   old_arm=str(old_arm(D).relative_to(ROOT)), fit_steps=dict(sorted(fs.items())),
-                   ckpt={c: dict(path=str(ckpt(c, D).relative_to(ROOT)), sha256=sha(ckpt(c, D))) for c in CLS},
-                   latents={c: str(latents(c, D).relative_to(ROOT)) for c in CLS},
+                        "不做任何连通域处理；评估用 eval_masks.py --no-inner-kc。",
+                   fit_steps=dict(sorted(fs.items())),
+                   ckpt={c: dict(path=str(ckpt(c, D).relative_to(ROOT)), sha256=sha(ckpt(c, D))) for c in classes},
+                   latents={c: str(latents(c, D).relative_to(ROOT)) for c in classes},
                    code={str(p.relative_to(ROOT)): sha(p) for p in (Path(__file__).resolve(), DG / "scripts/dgci_to_masks.py")},
                    written=time.strftime("%F %T"))
         (arm / "MANIFEST.json").write_text(json.dumps(man, ensure_ascii=False, indent=1))

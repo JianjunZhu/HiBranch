@@ -60,7 +60,7 @@ def _save_cache():
 def _item(uid):
     global _manifest
     if _manifest is None:
-        man = json.load(open(ROOT / "configs/experiments/data_probe_2026-09-24/manifest.json"))
+        man = json.load(open(os.environ.get("HIBRANCH_MANIFEST", ROOT / "configs/experiments/data_probe_2026-09-24/manifest.json")))
         _manifest = {f"{it['ds']}__{it['case'].replace('/', '~')}": it for it in man}
     return _manifest[uid]
 

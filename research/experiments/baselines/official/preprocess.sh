@@ -4,7 +4,9 @@ set -euo pipefail
 root=$(pwd -P)
 adapter="$root/experiments/baselines/official"
 export OFF_WORK=${OFF_WORK:-"$root/outputs/official/work"}
-export OFF_BANK=${OFF_BANK:-"$root/data/mixed_bank_v1"}
+export OFF_BANK=${OFF_BANK:-"${ARBOR_BANK:-$root/work/mixed_bank_v1}"}
+OFF_WORK=$(realpath -m "$OFF_WORK")
+OFF_BANK=$(realpath "$OFF_BANK")
 tag=${1:?supply a tag passed to off_lists.py}
 jobs=${JOBS:-8}
 ds_python=${DEEPSDF_PYTHON:-python}

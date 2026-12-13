@@ -32,9 +32,9 @@ from __future__ import annotations
 import argparse, json, os, sys, time, traceback
 from pathlib import Path
 
-ROOT = Path(os.environ.get("ARBOR_ROOT", Path(__file__).resolve().parents[3]))   # 缺省值不变
+ROOT = Path(os.environ.get("ARBOR_ROOT", Path(__file__).resolve().parents[3])).resolve()   # 缺省值不变
 VT = ROOT / "third_party" / "vessel_tok"
-DATA = Path(os.environ.get("VT_DATA", "data/vesseltok_mix"))
+DATA = Path(os.environ.get("VT_DATA", ROOT / "data/vesseltok_mix")).resolve()
 PSEUDO_R = 0.016               # 其 occupancy_radius（configs/base_config.yaml），论文的固定伪半径
 
 

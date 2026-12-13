@@ -104,9 +104,9 @@ class Surf:
 # ------------------------------------------------------------------------------------------------
 class Guards:
     def __init__(self):
-        te = G.OUT / "train_ext.json"; tc = G.OUT / "train_crop.json"
-        self.lim = json.loads(te.read_text())["by_anat"] if te.exists() else {a: [np.inf] * 3 for a in G.AN_ORDER}
-        self.crop_max = {a: v["max"] for a, v in json.loads(tc.read_text())["by_anat"].items()} if tc.exists() else {a: np.inf for a in G.AN_ORDER}
+        from train_limits import load
+        self.lim = load("ext")
+        self.crop_max = {a: v["max"] for a, v in load("crop").items()}
 
 
 def decode_case(S, GD, sid, an, par, toks, base_rep, real, sp, uid, donor, out, workers, keep=True, clean=False):

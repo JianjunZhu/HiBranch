@@ -30,7 +30,7 @@
 """
 from __future__ import annotations
 
-import argparse, hashlib, json, re, sys, time, traceback
+import argparse, hashlib, json, os, re, sys, time, traceback
 from pathlib import Path
 
 import numpy as np
@@ -40,7 +40,7 @@ sys.path.insert(0, str(ROOT / "experiments/mixed"))
 from common import BANK, load_mask, uids as split_uids        # noqa: E402
 from build_bank import ANATOMY                                  # noqa: E402
 
-OUT = (Path(__file__).resolve().parents[3] / "data/vesseltok_mix")
+OUT = Path(os.environ.get("VT_DATA", ROOT / "data/vesseltok_mix")).resolve()
 N_PT = 500_000
 N_SURF_KEEP = 20_000
 DCAP = 0.25            # |sdf| 截断（归一化单位）；VesselTok 只用 sdf ≤ 0 的符号，截断只为省 KD 树查询时间
@@ -69,10 +69,14 @@ def sha16(lines):
 
 def largest_remainder(weights, total, floor_one=False):
     w = np.asarray(weights, np.float64)
+    if not 0 <= total <= w.sum():
+        raise ValueError(f"Invalid sample count {total}")
+    if not total:
+        return np.zeros(len(w), dtype=int)
     q = w / w.sum() * total
     n = np.floor(q).astype(int)
     if floor_one:
-        n = np.maximum(n, 1)
+        n = np.maximum(n, (w > 0).astype(int))
     rem = q - np.floor(q)
     while n.sum() < total:
         i = int(np.argmax(np.where(n < w, rem, -1)))   # 不超过该层病例数
@@ -82,16 +86,34 @@ def largest_remainder(weights, total, floor_one=False):
     return n
 
 
+def check_counts(a, tr, va):
+    if not tr or not va or len(set(tr + va)) != len(tr) + len(va):
+        raise ValueError("Train and Val must be nonempty with unique, disjoint UIDs")
+    if a.paper_counts and (len(tr), len(va)) != (4505, 704):
+        raise ValueError(f"Expected paper counts 4505/704, got {len(tr)}/{len(va)}")
+
+
+def cmd_anchors(a):
+    """Collect undensified point counts for the optional --mini sampler."""
+    tr, _, _, _ = load_lists()
+    counts = {}
+    for uid in tr:
+        with np.load(BANK / f"{uid}.npz") as record:
+            counts[uid] = len(record["C"])
+    (OUT / "lists/n_anchor.json").write_text(json.dumps(counts))
+
+
 def cmd_lists(a):
     tr = [u for _, u in split_uids("Train")]
     va = [u for _, u in split_uids("Val")]
-    assert len(tr) == 4505 and len(va) == 704, (len(tr), len(va))
+    check_counts(a, tr, va)
     stems = {u: stem_of(u) for u in tr + va}
     assert len(set(stems.values())) == len(stems), "主干冲突"
     # val32：解剖层按比例（最大余数，每层至少 1），层内再按数据集比例（最大余数），数据集内随机（固定种子）
     rng = np.random.RandomState(VAL_SEED)
     by_an = {an: [u for u in va if ANATOMY[u.split("__")[0]] == an] for an in ANAT_ORDER}
-    n_an = largest_remainder([len(by_an[an]) for an in ANAT_ORDER], 32, floor_one=True)
+    target = min(32, len(va))
+    n_an = largest_remainder([len(by_an[an]) for an in ANAT_ORDER], target, floor_one=True)
     val32, alloc = [], {}
     for an, k in zip(ANAT_ORDER, n_an):
         dss = sorted({u.split("__")[0] for u in by_an[an]})
@@ -101,7 +123,7 @@ def cmd_lists(a):
             pool = sorted(u for u in by_an[an] if u.split("__")[0] == ds)
             pick = sorted(rng.choice(pool, size=int(m), replace=False).tolist()) if m else []
             val32 += pick; alloc[ds] = int(m)
-    assert len(val32) == 32 and len(set(val32)) == 32
+    assert len(val32) == target and len(set(val32)) == target
     d = OUT / "lists"; d.mkdir(parents=True, exist_ok=True)
     for name, L in (("train", tr), ("val32", val32), ("val704", va)):
         (d / f"{name}.txt").write_text("\n".join(L) + "\n")
@@ -302,10 +324,11 @@ def cmd_lists_paper(a):
     取法写死：与 val32 同一规则（解剖层按占比最大余数、每层至少 1；层内按数据集占比最大余数；数据集内无放回），
     只是池子换成 lists/train.txt、种子换成 PAPER_SEL_SEED。只读已有清单，只新写 train32_paper.txt 与其 meta，不动其他文件。"""
     tr, v32, va, stems = load_lists()
-    assert len(tr) == 4505
+    check_counts(a, tr, va)
     rng = np.random.RandomState(PAPER_SEL_SEED)
     by_an = {an: [u for u in tr if ANATOMY[u.split("__")[0]] == an] for an in ANAT_ORDER}
-    n_an = largest_remainder([len(by_an[an]) for an in ANAT_ORDER], 32, floor_one=True)
+    target = min(32, len(tr))
+    n_an = largest_remainder([len(by_an[an]) for an in ANAT_ORDER], target, floor_one=True)
     sel, alloc = [], {}
     for an, k in zip(ANAT_ORDER, n_an):
         dss = sorted({u.split("__")[0] for u in by_an[an]})
@@ -315,15 +338,15 @@ def cmd_lists_paper(a):
             pool = sorted(u for u in by_an[an] if u.split("__")[0] == ds)
             pick = sorted(rng.choice(pool, size=int(m), replace=False).tolist()) if m else []
             sel += pick; alloc[ds] = int(m)
-    assert len(sel) == 32 and len(set(sel)) == 32 and set(sel) <= set(tr) and not (set(sel) & set(va))
+    assert len(sel) == target and len(set(sel)) == target and set(sel) <= set(tr) and not (set(sel) & set(va))
     d = OUT / "lists"
     f = d / "train32_paper.txt"
     assert not f.exists(), f"{f} 已存在，不覆盖"
     f.write_text("\n".join(sel) + "\n")
-    meta = dict(seed=PAPER_SEL_SEED, pool="lists/train.txt（Train 4505）", n=len(sel), sha_train32_paper=sha16(sel),
+    meta = dict(seed=PAPER_SEL_SEED, pool="lists/train.txt", n=len(sel), sha_train32_paper=sha16(sel),
                 sha_train=sha16(tr), by_anatomy={an: int(k) for an, k in zip(ANAT_ORDER, n_an)}, by_dataset=alloc,
                 rule="解剖层按 Train 占比最大余数分配（每层至少 1）；层内按数据集占比最大余数；数据集内 "
-                     f"RandomState({PAPER_SEL_SEED}) 无放回；这 32 例仍留在训练集里（Train 4505 不变）",
+                     f"RandomState({PAPER_SEL_SEED}) 无放回；这 {target} 例仍留在训练集里",
                 written=time.strftime("%Y-%m-%d %H:%M:%S"))
     (d / "train32_paper_meta.json").write_text(json.dumps(meta, indent=1, ensure_ascii=False))
     print(json.dumps(meta, indent=1, ensure_ascii=False))
@@ -331,13 +354,14 @@ def cmd_lists_paper(a):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("cmd", choices=["lists", "vtp", "cache", "gt", "pc", "lists_paper"])
+    p.add_argument("cmd", choices=["anchors", "lists", "vtp", "cache", "gt", "pc", "lists_paper"])
+    p.add_argument("--paper-counts", action="store_true", help="Require paper cohort sizes for lists and lists_paper")
     p.add_argument("--num-shards", type=int, default=1)
     p.add_argument("--shard-index", type=int, default=0)
     p.add_argument("--workers", type=int, default=2, help="cKDTree 查询线程数")
     p.add_argument("--redo-sparse", action="store_true", help="vtp：锚点 < N_MIN_PTS 的例即使已有文件也重写（加密）")
     a = p.parse_args()
-    dict(lists=cmd_lists, vtp=cmd_vtp, cache=cmd_cache, gt=cmd_gt, pc=cmd_pc, lists_paper=cmd_lists_paper)[a.cmd](a)
+    dict(anchors=cmd_anchors, lists=cmd_lists, vtp=cmd_vtp, cache=cmd_cache, gt=cmd_gt, pc=cmd_pc, lists_paper=cmd_lists_paper)[a.cmd](a)
 
 
 if __name__ == "__main__":

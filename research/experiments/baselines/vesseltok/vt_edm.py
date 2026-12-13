@@ -42,9 +42,9 @@ from __future__ import annotations
 import argparse, json, os, sys, time, zlib
 from pathlib import Path
 
-ROOT = Path(os.environ.get("ARBOR_ROOT", Path(__file__).resolve().parents[3]))
+ROOT = Path(os.environ.get("ARBOR_ROOT", Path(__file__).resolve().parents[3])).resolve()
 VT = ROOT / "third_party" / "vessel_tok"
-DATA = Path(os.environ.get("VT_DATA", "data/vesseltok_mix"))
+DATA = Path(os.environ.get("VT_DATA", ROOT / "data/vesseltok_mix")).resolve()
 SPLIT = ROOT / "outputs/repr/g1/split.json"
 AN_ORDER = ["airway", "cerebral", "pulmonary", "coronary", "liver", "aorta", "mesenteric"]   # = g1_common.AN_ORDER
 OUT = ROOT / "outputs/gen6/ext/vesseltok_edm"
@@ -55,6 +55,7 @@ AE_SHA256 = os.environ.get("VT_AE_SHA256", "8a81557c37f3e4bee02cc9da6d8f6b23164b
 def parse():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("cmd", choices=["train", "export", "sample"])
+    p.add_argument("--paper-counts", action="store_true", help="Require 3561 training and 704 selection cases")
     p.add_argument("--gpu", required=True, help="物理卡号（import torch 之前设 CUDA_VISIBLE_DEVICES）")
     p.add_argument("--arm", default="full", help="运行名：outputs/gen6/ext/vesseltok_edm/<arm>/")
     p.add_argument("--mini", type=int, default=0, help="小批量：训练只取 N 例（各解剖按序等距），sel_ref 只取 N 例")
@@ -137,9 +138,18 @@ STEMS = json.loads((DATA / "lists/stems.json").read_text())
 
 def split_lists():
     sp = json.loads(SPLIT.read_text())
-    tr = [(u, an) for an in AN_ORDER for u in sp["train"][an]]
-    ref = [(u, an) for an in AN_ORDER for u in sp["sel_ref"][an]]
-    assert len(tr) == 3561 and len(ref) == 704 and not ({u for u, _ in tr} & {u for u, _ in ref}), (len(tr), len(ref))
+    def pairs(key):
+        groups = sp[key]
+        if set(groups) - set(AN_ORDER):
+            raise ValueError(f"Unknown anatomy in {key}")
+        return [(uid, an) for an in AN_ORDER for uid in groups.get(an, [])]
+
+    tr, ref = pairs("train"), pairs("sel_ref")
+    ids = [u for u, _ in tr + ref]
+    if not tr or not ref or len(set(ids)) != len(ids):
+        raise ValueError("Expected nonempty train and sel_ref with unique, disjoint IDs")
+    if A.paper_counts and (len(tr), len(ref)) != (3561, 704):
+        raise ValueError(f"Expected paper counts 3561/704, got {len(tr)}/{len(ref)}")
     return tr, ref
 
 
@@ -355,7 +365,7 @@ def cmd_export():
         if (i + 1) % 500 == 0:
             print(f"[导出] {i + 1}/{len(ds)}，{time.time() - t0:.0f}s", flush=True)
     X, M, LV = np.stack(X), np.stack(M), np.stack(LV)
-    name = "train3561" if not A.mini else f"mini{A.mini}"
+    name = f"train{len(U)}" if not A.mini else f"mini{A.mini}"
     np.savez(od / f"{name}_latents.npz", uid=np.array(U), category=np.array(C, np.int64), x=X, mean=M, logvar=LV)
     st = dict(n=len(U), shape=list(X.shape), finite=bool(np.isfinite(X).all() and np.isfinite(M).all() and np.isfinite(LV).all()),
               x_mean=float(X.mean()), x_std=float(X.std()), x_std_per_channel=X.reshape(-1, X.shape[-1]).std(0).tolist(),

@@ -47,6 +47,17 @@ The [portable package](hibranch/) provides the model components and CPU examples
 | Subtree completion | [Train the conditional components and sample from known cut interfaces](docs/generative_workflows.md) | [Completion protocol](docs/generative_workflows.md) |
 | Comparison methods | [Study implementations, upstream models and task-specific adapters](docs/baseline_workflows.md) | [Baseline model index](#baseline-model-code-and-checkpoints) and [reported results](paper_results/README.md) |
 
+### Reproduce a workflow on your data
+
+Start with the [CPU example](#run-a-reconstruction) for a synthetic input. For a cohort study, prepare your own masks and subject splits with the [surface workflow](docs/surface_workflow.md). Run the research commands from `research/`. The [input linker](research/scripts/link_inputs.py) maps your native bank, corrected bank and split file to the paths used by the study scripts. Keep outputs separate for each cohort.
+
+| Task | Preparation and checks |
+| --- | --- |
+| Generation and control | [Compute Train-only limits](docs/generative_workflows.md#inputs-and-model-training) before sampling or scoring. Only guided coronary sampling requires the extra layout statistics. |
+| DeepSDF, OccNet and DGCI | [Use local training outputs and freeze the selected inputs](docs/implicit_portable.md). |
+| TrIND, VesselTok and VesselGPT | [Build training lists and configure the local cohort](docs/vessel_portable.md). |
+| Subtree completion | [Prepare both branch orders and check matched coverage](docs/completion_portable.md). Missing candidates prevent the comparison table from being written. |
+
 **Model weights.** We plan to release the trained HiBranch models in stages, together with the configuration and normalization files needed for inference. The B2/B4/B8/B16 surface models, topology prior, content diffusion model and fitted completion classifier are currently unpublished. We will add download links here as each checkpoint becomes available. The [CPU fitting example](examples/fit_synthetic.py) produces a demonstration checkpoint on one synthetic tube. The providers listed below manage access to the clinical data. The public repository includes the study’s split code and aggregate counts; subject-level rosters remain with the data.
 
 | HiBranch component | Model source | Entry point or documentation |

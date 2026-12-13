@@ -1,59 +1,56 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""按 7 类解剖把 Train 4505 例软链成类子目录（§82.42.24.10 分解剖重训的数据组织）。
-
-- ANATOMY 映射逐字照抄 experiments/mixed/build_bank.py:28（uid->类的权威定义）。
-- 不动原数据：data/dgci_mix/train/{surface_pts_n_normal,free_space_pts} 原地保留，
-  仅在其旁建 train_anat/{cls}/ 软链树；dataset.PointCloudMultitrain 零修改。
-- 幂等：已存在的软链跳过；free_space_pts 缺配对的 uid 报错退出（不静默）。
-- 最后打印各类例数，须与 §82.42.24.10 预登记表一致，否则非零退出。
-"""
-import sys
+"""Group DGCI training pairs by the anatomy recorded in the native case bank."""
+import argparse
+from collections import Counter
+import os
 from pathlib import Path
+import sys
 
-ANATOMY = {"CrossAir": "airway", "ATM22": "airway",
-           "COSTA": "cerebral", "TopBrain-CT-A": "cerebral", "TopBrain-MR-A": "cerebral",
-           "Lung3D-A": "pulmonary", "Lung3D-V": "pulmonary", "AirRC-A": "pulmonary", "AirRC-V": "pulmonary",
-           "HiPaS-A": "pulmonary", "HiPaS-V": "pulmonary", "PARSE2022": "pulmonary",
-           "ImageCAS": "coronary",
-           "HVM-PV": "liver", "HVM-HV": "liver", "HVA-CT-PV": "liver", "HVA-CT-HV": "liver",
-           "TS-Aorta": "aorta", "AVT": "aorta",
-           "ColonVessels-A": "mesenteric", "ColonVessels-V": "mesenteric"}
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "experiments/mixed"))
+from common import uids
 
 EXPECT = {"airway": 900, "pulmonary": 1894, "coronary": 683, "liver": 380,
           "cerebral": 290, "aorta": 279, "mesenteric": 79}
-EXPECT_TOTAL = 4505
-
-SRC = (Path(__file__).resolve().parents[3] / "data/dgci_mix/train")
-DST = (Path(__file__).resolve().parents[3] / "data/dgci_mix/train_anat")
 KINDS = ("surface_pts_n_normal", "free_space_pts")
 
-counts = {c: 0 for c in EXPECT}
-unmapped = []
-for mat in sorted((SRC / KINDS[0]).glob("*.mat")):
-    uid = mat.stem
-    cls = ANATOMY.get(uid.split("__")[0])
-    if cls is None:
-        unmapped.append(uid)
-        continue
-    counts[cls] += 1
-    for kind in KINDS:
-        d = DST / cls / kind
-        d.mkdir(parents=True, exist_ok=True)
-        tgt = d / (uid + ".mat")
-        if tgt.exists():
-            continue
-        src = SRC / kind / (uid + ".mat")
-        if not src.exists():
-            print("MISSING PAIR: %s has no %s" % (uid, kind))
-            sys.exit(1)
-        tgt.symlink_to(src)
 
-total = sum(counts.values())
-print("class counts:", counts, "total", total)
-if unmapped:
-    print("UNMAPPED uids (%d): %s" % (len(unmapped), unmapped[:10]))
-    sys.exit(1)
-ok = counts == EXPECT and total == EXPECT_TOTAL
-print("MATCH PRE-REGISTERED TABLE" if ok else "MISMATCH vs pre-registered %s/%d" % (EXPECT, EXPECT_TOTAL))
-sys.exit(0 if ok else 1)
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--data", type=Path, default=ROOT / "data/dgci_mix")
+    ap.add_argument("--bank", type=Path, default=os.environ.get("ARBOR_BANK", ROOT / "data/mixed_bank_v1"))
+    ap.add_argument("--paper-cohort", action="store_true")
+    a = ap.parse_args()
+    src, dst = a.data.resolve() / "train", a.data.resolve() / "train_anat"
+    train = [u for _, u in uids("Train")]
+    if not train or len(set(train)) != len(train) or set(train) & {u for s in ("Val", "Test") for _, u in uids(s)}:
+        ap.error("Train must be nonempty, unique and disjoint from held-out data")
+    counts = Counter()
+    links = {}
+    for uid in train:
+        with np.load(a.bank / (uid + ".npz")) as case:
+            cls = str(case["anatomy"])
+        if cls not in EXPECT:
+            ap.error(f"Unknown anatomy {cls}")
+        counts[cls] += 1
+        for kind in KINDS:
+            target = dst / cls / kind / (uid + ".mat")
+            source = (src / kind / target.name).resolve(strict=True)
+            if source.stat().st_size == 0:
+                ap.error(f"Empty training file {source}")
+            links[target] = source
+    if a.paper_cohort and counts != EXPECT:
+        ap.error(f"Expected {EXPECT}, got {dict(counts)}")
+    for target in dst.glob("*/*/*.mat"):
+        if target not in links or target.resolve() != links[target]:
+            ap.error(f"Unrelated data in {target}. Use a fresh directory.")
+    for target, source in links.items():
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.exists():
+            target.symlink_to(source)
+    print(dict(counts))
+
+
+if __name__ == "__main__":
+    main()

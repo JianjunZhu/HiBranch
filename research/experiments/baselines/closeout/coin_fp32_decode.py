@@ -69,7 +69,7 @@ def manifest(a):
     arm = BL / f"coin_{a.tier}_fp32"; val = [u for _, u in F.uids("Val")]
     rows = {r["uid"]: r for r in map(json.loads, open(arm / "bytes.jsonl")) if r.get("ok")}
     assert set(rows) == set(val), len(rows)
-    man = dict(tier=a.tier, n=len(rows), precision="fp32", kc=False, source_weights="a6000:data/coin/out/coin_%s/weights_fp32/ 的 best_model" % a.tier,
+    man = dict(tier=a.tier, n=len(rows), precision="fp32", kc=False, source_weights=str(arm / "weights_fp32"),
                n_dice_match_fit=sum(r["dice_match_fit"] for r in rows.values()), n_hp_from_fp32_ok=sum(r["hp_from_fp32_ok"] for r in rows.values()),
                code={str(p.relative_to(ROOT)): sha(p) for p in (Path(__file__).resolve(), ROOT / "experiments/baselines/coin/coin_fit.py",
                                                                ROOT / "third_party/coin/siren.py")},

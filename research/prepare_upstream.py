@@ -45,6 +45,9 @@ def main():
     args.directory.mkdir(exist_ok=True, parents=True)
     for name in args.projects:
         checkout(name, args.directory)
+        if name == "trind":
+            from upstream_changes.prepare_trind import prepare
+            prepare(args.directory / name)
         if name == "dgci":
             from upstream_changes.prepare_dgci import prepare
             prepare(args.directory / name, ROOT / "experiments/dgci/patched")

@@ -62,9 +62,11 @@ Readout pretraining optimizes shared weights and training-instance coefficients.
 For the corrected evaluation view, rebuild the branch ordering for your evaluation records and then construct the view. Use separate source and destination directories. The commands below illustrate validation. Test records also need the surface observation targets, because the evaluation encodes each input mask before decoding it.
 
 ```bash
+python "$M/rebuild_anchor_fix.py" --split Train
 python "$M/rebuild_anchor_fix.py" --split Val
 python "$M/rebuild_anchor_fix.py" --split Test
 python "$M/make_bank_view_fix.py" --src "$ARBOR_BANK" --out work/mixed_bank_v1_fix
+python scripts/link_inputs.py --splits "$HIBRANCH_SPLITS" --native "$ARBOR_BANK" --corrected work/mixed_bank_v1_fix
 export ARBOR_BANK="$PWD/work/mixed_bank_v1_fix"
 
 python "$S/r12_encode.py" --sb-ckpts "$TRAIN" --sb-arms R12s_B2,R12s_B4,R12s_B8,R12s_B16 \
@@ -77,6 +79,8 @@ for k in 2 4 8 16; do
   python experiments/baselines/eval_masks.py --arm-dir "work/val/arms/sbneck_R12s_B${k}_c_nq" --no-inner-kc
 done
 ```
+
+Check `view_manifest.json` for any uncorrected records before encoding. The [input linker](../research/scripts/link_inputs.py) makes the local banks and split accessible under the relative paths used by the baseline and freeze scripts. It rejects duplicate case keys and refuses to replace a different cohort. Keep the linked inputs in place. Use a fresh checkout if you change cohorts.
 
 The `b_nq` directories contain the encoder predictions. The `c_nq` directories contain the reconstructions after two rounds of 275 Adam steps optimizing only the instance code. The reported B2/B4/B8/B16 reconstructions use the latter. Batched fitting splits groups on out-of-memory errors. Inspect the JSONL for individual failures and verify cohort coverage.
 

@@ -24,6 +24,8 @@ def pin_gpu():
     assert "torch" not in sys.modules
     gpu = None
     for i, a in enumerate(sys.argv):
+        if a.startswith("--gpu="):
+            gpu = a.split("=", 1)[1]
         if a == "--gpu" and i + 1 < len(sys.argv):
             gpu = sys.argv[i + 1]
     if gpu is None:

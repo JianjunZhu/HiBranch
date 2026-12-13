@@ -12,7 +12,7 @@
     每体素取最近 8 个分支锚点比较；拼接锚点不参与），归属于被删分支的体素删去 → 残缺掩膜 Oraw；V_H = L ∧ 被删体素。
     残缺掩膜随后经与建库相同的预处理（keep_components → binary_fill_holes）得 O（实际输入）；预处理删掉的体素数单独记录。
   残缺例写入私有库（环境变量 ARBOR_BANK = data/e3_bank，不碰共享库）：<uid>~e3t<档>.npz（同 build_bank.one 的字段，
-    裁剪框 = 原例的裁剪框，不重新裁剪）与 .rep_os2s2.npz（同 reencode_rep.one_os2s 的分解参数：choice.json 里的解剖按 (d, κ)，
+    裁剪框 = 原例的裁剪框，不重新裁剪）与 .rep_os2s2.npz（同 reencode_rep.one_os2s 的分解参数：configs/surface_split*.json 里的解剖按 (d, κ)，
     其余按 build_bank 的 DEG / KAPPA；oversample 2）。
   截桩在新分解里的识别：新树的叶分支中，远端点（r12n 曲线 D[b, 0]，病人系 = 裁剪框 mm）到原截桩中心线（三次 Bézier，64 点）距离最近者
     （同一叶不重复使用）；距离 ≤ 2·s_b(原截桩) + 1 体素才算识别成功，否则记 stub_fail（该截桩丢失：截桩在残缺掩膜的分解里消失，
@@ -28,7 +28,7 @@ import argparse, json, os, sys, time
 from pathlib import Path
 
 E3_BANK = str(Path(__file__).resolve().parents[2] / 'data' / 'e3_bank')
-os.environ.setdefault("ARBOR_BANK", E3_BANK)                                         # 必须在 import nr_common / common 之前
+os.environ["ARBOR_BANK"] = E3_BANK                                         # 必须在 import nr_common / common 之前
 for _v in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
     os.environ.setdefault(_v, "1")
 import numpy as np                                                                   # noqa: E402
@@ -45,7 +45,7 @@ E3_SEED = 20261029
 TIERS = {"t10": (0.05, 0.15), "t25": (0.15, 0.35), "t50": (0.35, 0.65)}
 TIER_ID = {"t10": 0, "t25": 1, "t50": 2}
 BANK_B4 = {"sel_ref": ROOT / "outputs/gen4/bank_R12s_B4/Train", "val": ROOT / "outputs/gen4/bank_R12s_B4/Val"}
-CHOICE = [ROOT / "outputs/split_sweep_2026-09-26/choice.json", ROOT / "outputs/split_sweep_airway_2026-09-26/choice.json"]
+CHOICE = [ROOT / "configs/surface_split.json", ROOT / "configs/surface_split_airway.json"]
 GROUP_OF = {"coronary": "coronary", "aorta": "aorta", "mesenteric": "mesenteric", "airway": "airway"}   # = reencode_rep.GROUP_OF
 
 
@@ -199,6 +199,8 @@ def shared_rep(uid):
     """共享库的 os2s2 表征（不经 common.load_rep：本进程的 ARBOR_BANK 指向私有库）。"""
     from common import REP_KEYS
     d = np.load(SHARED / f"{uid}.npz"); r = {k: d[k] for k in REP_KEYS}; s = np.load(SHARED / f"{uid}.rep_os2s2.npz")
+    if "order_fix" in s and bool(s["order_fix"]):
+        raise ValueError(f"Expected native branch order for {uid}. Check the mixed_bank_v1 path.")
     for k in REP_KEYS:
         if k in s.files:
             r[k] = s[k]

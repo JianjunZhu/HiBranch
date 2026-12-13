@@ -13,11 +13,20 @@ export CUDA_VISIBLE_DEVICES=0
 N=outputs/repfix/gen
 R=experiments/repfix
 mkdir -p outputs/repr/g0 "$N"
+python experiments/repr/train_limits.py
 python experiments/repr/gen_eval.py subsets
 python experiments/repr/g1_symbols.py split
 python experiments/repr/gen_eval.py blocks
+# Use the same TRAIN, SH, MC, G and S as in the surface workflow.
+# Val was encoded there. Produce the corresponding Train codes with the same model.
+python "$S/r12_encode.py" --sb-ckpts "$TRAIN" --sb-arms R12s_B4 \
+  --arm-root "$N/bank_arms_B4" --sb-skip-R --sb-skip-S --arms shape_codec --q 0 \
+  --shape "$SH" --codec "$MC/ckpt_300000.pt" --geo-cfg "$G/geo_cfg.json" \
+  --fit-steps 1500 --sched cos --dense-band 400000 --dense-far 200000 --mine 2 \
+  --support-cache --workers 2 --batch 4 --deg-cap --deg-code 3 \
+  --split Train --out "$N/train_rows.jsonl" --device cuda:0
 python "$R/g4_bank_nog1.py" --arm R12s_B4 --split Train --code-root "$N/bank_arms_B4" --out "$N" --stats
-python "$R/g4_bank_nog1.py" --arm R12s_B4 --split Val --code-root "$N/val_arms_B4" --out "$N"
+python "$R/g4_bank_nog1.py" --arm R12s_B4 --split Val --code-root work/val/arms --out "$N"
 python "$R/rf_cap.py"
 python experiments/repr/g5_pose_bank.py --out "$N/pose"
 python experiments/repr/g5_pose_model.py fit
@@ -28,6 +37,8 @@ python "$R/rf_diff.py" train --gpu 0 --run "$N/train/TA03" \
   --max-steps 40000 --max-tokens 24000 --eval-every 2000 --patience 5
 ```
 
+[Training limits](../research/experiments/repr/train_limits.py) uses only Train masks. It writes per-anatomy crop volumes, foreground counts and axis-wise physical extents under `outputs/repr/g0/`. Rendering uses twice the maximum crop volume and 1.5 times the maximum extents. Morphology measurement uses twice the maximum foreground count. Recompute these files after changing preprocessing. The base sampler needs no coronary layout file. For guided coronary sampling, calculate layout statistics before freezing and include the resulting file in the freeze.
+
 The availability of validation cases determines the size of the training-internal selection pool. The split builder excludes other records from a selected subject from the fitting pool. The topology model learns branch events on the fitting pool. The pose model fits source-specific root positions and orientations. The diffusion model learns a velocity objective over the geometric offsets, log scale and four surface coefficients of each branch. The paper selected the EMA checkpoint at step 10,000. For a new cohort, use the matching fitted statistics and checkpoint selected on its internal holdout. [Content training parameters](../research/configs/generation/content_training.json)
 
 ## Class-conditioned generation
@@ -35,6 +46,9 @@ The availability of validation cases determines the size of the training-interna
 A validation draw first samples tree topology for the anatomy and source, then draws root pose and branch content. The `--K 1` below produces one candidate stream.
 
 ```bash
+python scripts/freeze_generation.py generation-val "$N/topo_prior_v3/best.pt" \
+  "$N/train/TA03/best.pt" "$N/pose_model/pose_model.pkl" "$N/bank_R12s_B4/stats.json" \
+  "$N/cap.json" "$HIBRANCH_SPLITS" outputs/repr/g0/train_{crop,vox,ext}.json
 V="$N/val"
 python "$R/rf_topo.py" val --s 200 --out "$V/topo/s200"
 python "$R/rf_run.py" g10_val chain --gpu 0 --stage val --s 200 \
@@ -58,7 +72,7 @@ python "$R/rf_e4c_val_ladder.py" --gpu 0 --known geo --out outputs/repfix/e4/val
 
 ## Known-interface subtree completion
 
-[Generate cuts](../research/experiments/repr/e3_cut.py) on a designated split to produce the observation, removed-region target and observed truncation interfaces. The [sidecar builder](../research/experiments/repfix/rf_e3_side.py) and [surface encoder](../research/experiments/repfix/rf_e3_encode.py) encode the resulting observations in the corrected branch order. Preserve the study directory convention: `data/mixed_bank_v1` and `data/mixed_bank_v1_fix` contain full trees, and `data/e3_bank` and `data/e3_bank_fix` hold the observed structures and their corrected view. The validation workflow requires the prepared cut plan and the matching full-tree training and validation banks.
+First [prepare native-order metadata and the completion inputs](completion_portable.md). [Generate cuts](../research/experiments/repr/e3_cut.py) on a designated split to produce the observation, removed-region target and observed truncation interfaces. The [sidecar builder](../research/experiments/repfix/rf_e3_side.py) and [surface encoder](../research/experiments/repfix/rf_e3_encode.py) encode the resulting observations in the corrected branch order. Preserve the study directory convention: `data/mixed_bank_v1` and `data/mixed_bank_v1_fix` contain full trees, and `data/e3_bank` and `data/e3_bank_fix` hold the observed structures and their corrected view. The validation workflow requires the prepared cut plan and the matching full-tree training and validation banks.
 
 ```bash
 python "$R/rf_e3.py" topo_fix fit

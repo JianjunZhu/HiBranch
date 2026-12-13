@@ -80,23 +80,36 @@ def only_test(ids):
     return ids
 
 
-def recorded_custom(method, tier):
+def recorded_custom(method, tier, validation_arm=None):
     family = method.split("_")[0]
     allowed = {"deepsdf": ("z64", "z256", "z1024", "z2048", "z4096_refit"),
                "occnet": ("z64", "z256", "z1024")}[family]
     assert tier in allowed, (family, tier, allowed)
     arm = family + "_" + tier
-    configs = sorted((BASE / arm).glob("fit_config_*.json"))
+    configs = sorted((validation_arm or BASE / arm).glob("fit_config_*.json"))
     assert configs, "Missing recorded Val fit configuration: " + arm
     cfg = json.loads(configs[0].read_text())
     for p in configs[1:]:
         other = json.loads(p.read_text())
         assert cfg == other, "Recorded shard recipes disagree: " + str(p)
+    if int(cfg["dim"]) != int(tier[1:].split("_")[0]):
+        raise ValueError(f"Validation code dimension disagrees with {tier}")
     ckpt = Path(cfg["ckpt"])
     if not ckpt.is_absolute():
         ckpt = ROOT / ckpt
     assert ckpt.is_file(), str(ckpt)
     return arm + "_nokc", cfg, configs[0], ckpt
+
+
+def ds_sources(a):
+    if a.experiment_dir:
+        return a.experiment_dir / "specs.json", a.experiment_dir / "ModelParameters"
+    pack = BASE / "deepsdf_official/resume_pack_e2000"
+    return pack / "config/specs.json", pack / "state/ModelParameters"
+
+
+def occnet_state(a):
+    return a.experiment_dir or BASE / "occnet_official/resume_pack_it426923/state"
 
 
 def dependencies(a):
@@ -105,7 +118,7 @@ def dependencies(a):
              ROOT / "experiments/mixed/build_bank.py",
              ROOT / "experiments/spectral/scripts/tree_graph.py"]
     if a.method.endswith("_custom"):
-        _, _, config, ckpt = recorded_custom(a.method, a.tier)
+        _, _, config, ckpt = recorded_custom(a.method, a.tier, a.validation_arm)
         paths += [config, ckpt, ROOT / "experiments/baselines/deepsdf_global.py",
                   ROOT / "experiments/baselines/occnet_global.py",
                   ROOT / "experiments/mixed/build_far.py",
@@ -118,15 +131,14 @@ def dependencies(a):
                   ROOT / ("experiments/baselines/official/ds_decode.py" if family == "deepsdf"
                           else "experiments/baselines/official/on_decode.py")]
         if family == "deepsdf":
-            pack = BASE / "deepsdf_official/resume_pack_e2000"
-            paths += [pack / "config/specs.json", pack / "state/ModelParameters/latest.pth",
+            specs, params = ds_sources(a)
+            paths += [specs, params / "latest.pth",
                       repo / "reconstruct.py", repo / "bin/PreprocessMesh",
                       a.official_root / "shim/egl_device_shim.so"]
             paths += sorted((repo / "deep_sdf").glob("*.py"))
             paths += sorted((repo / "networks").glob("*.py"))
         else:
-            pack = BASE / "occnet_official/resume_pack_it426923"
-            paths += [pack / "state/model.pt", repo / "scripts/sample_mesh.py",
+            paths += [occnet_state(a) / "model.pt", repo / "scripts/sample_mesh.py",
                       repo / "configs/pointcloud/onet.yaml", repo / "configs/default.yaml"]
             paths += sorted((repo / "im2mesh").rglob("*.py"))
             paths += sorted((repo / "im2mesh/utils/libmesh").glob("*.so"))
@@ -224,7 +236,7 @@ def prepare_custom(a, ids):
 
 def custom(a, ids):
     global RAW_BANK
-    arm_name, cfg, _, ckpt = recorded_custom(a.method, a.tier)
+    arm_name, cfg, _, ckpt = recorded_custom(a.method, a.tier, a.validation_arm)
     RAW_BANK, boxes = prepare_custom(a, ids)
     if a.prepare_only:
         return
@@ -310,13 +322,15 @@ def official(a, ids):
     uidfile.write_text("\n".join(ids) + "\n")
     os.chdir(repo)
     if family == "deepsdf":
-        pack = BASE / "deepsdf_official/resume_pack_e2000"
+        specs, params = ds_sources(a)
         exp = work / "deepsdf_exp"
         exp.mkdir(parents=True, exist_ok=True)
-        for link, source in ((exp / "specs.json", pack / "config/specs.json"),
-                             (exp / "ModelParameters", pack / "state/ModelParameters")):
-            if not link.exists():
-                link.symlink_to(source.resolve())
+        with locked(work / "locks/deepsdf_exp.lock"):
+            for link, source in ((exp / "specs.json", specs), (exp / "ModelParameters", params)):
+                if not link.exists() and not link.is_symlink():
+                    link.symlink_to(source.resolve())
+                if link.resolve() != source.resolve():
+                    raise ValueError(f"Different checkpoint already linked at {link}. Use a fresh --output-root.")
         split = {"mixed": {}}
         for uid in ids:
             split["mixed"].setdefault(uid.split("__")[0], []).append(uid)
@@ -344,7 +358,7 @@ def official(a, ids):
                 if not dest.exists():
                     dest.symlink_to((work / "onet_build" / kind / (uid + ".npz")).resolve())
         (cat / "test.lst").write_text("\n".join(ids))
-        state = BASE / "occnet_official/resume_pack_it426923/state"
+        state = occnet_state(a)
         cfg = lists / "onet_test.yaml"
         cfg.write_text("inherit_from: " + str(repo / "configs/pointcloud/onet.yaml") + "\n"
                        "data:\n  path: " + str(cat.parent) + "\n  voxels_file: null\n"
@@ -366,6 +380,8 @@ def main():
     parser.add_argument("--native-bank", type=Path, default=Path(os.environ.get("ARBOR_BANK", ROOT / "work/mixed_bank_v1")))
     parser.add_argument("--official-root", type=Path,
                         default=ROOT / "third_party")
+    parser.add_argument("--experiment-dir", type=Path, help="Upstream experiment with specs.json and ModelParameters/latest.pth (DeepSDF), or model.pt (OccNet)")
+    parser.add_argument("--validation-arm", type=Path, help="Directory of custom fit_config_*.json files")
     parser.add_argument("--batch", type=int, default=32)
     parser.add_argument("--micro", type=int)
     parser.add_argument("--threads", type=int, default=2)
@@ -375,13 +391,27 @@ def main():
     a = parser.parse_args()
     for key in ("output_root", "official_root", "supervised_bank", "native_bank"):
         setattr(a, key, getattr(a, key).resolve())
+    if a.method.endswith("_custom") and a.experiment_dir:
+        parser.error("Use --validation-arm with custom models")
+    if a.method.endswith("_official") and a.validation_arm:
+        parser.error("Use --experiment-dir with official models")
+    for key in ("experiment_dir", "validation_arm", "uids_file", "freeze"):
+        if getattr(a, key):
+            setattr(a, key, getattr(a, key).resolve())
+    os.environ["HIBRANCH_OFFICIAL_ROOT"] = str(a.official_root)
     if a.dependencies:
         print(json.dumps([str(p) for p in dependencies(a)], indent=2))
         return
     os.chdir(ROOT)
-    assert a.output_root == (ROOT / "outputs/e1_test_resume_20261112").resolve(), \
-        "Refusing writes outside this resumed Test run"
     freeze_hash = verify_freeze(a)
+    # Isolate cached meshes, codes and masks across different freezes.
+    marker = a.output_root / "freezes" / (a.method + "_" + a.tier + ".sha256")
+    if Path(a.tier).name != a.tier:
+        parser.error("Invalid tier")
+    with locked(marker.with_suffix(".lock")):
+        if marker.exists() and marker.read_text() != freeze_hash:
+            raise ValueError("Changed freeze. Use a fresh --output-root.")
+        marker.write_text(freeze_hash)
     assert a.uids_file and a.uids_file.is_file(), "--uids-file required"
     ids = only_test([x.strip() for x in a.uids_file.read_text().splitlines() if x.strip()])
     assert ids, "Empty requested cohort"

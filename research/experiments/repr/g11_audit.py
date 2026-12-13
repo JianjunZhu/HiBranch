@@ -36,6 +36,8 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "experiments/repr")); sys.path.insert(0, str(ROOT / "scripts"))
 OUT = ROOT / "outputs/gen11/audit"
+CODE_BANK = ROOT / "outputs/gen4/bank_R12s_B4"
+POSE_FILE = ROOT / "outputs/gen5/pose_model/pose_model.pkl"
 AN4 = ("airway", "pulmonary", "coronary", "liver")
 LS_L = dict(airway=40.0, pulmonary=60.0, coronary=40.0, liver=60.0, cerebral=40.0, aorta=80.0, mesenteric=60.0)
 LS_S = 0.99
@@ -168,7 +170,7 @@ def gen_fixed(an, rec, par, tok, K, fix):
         sys.argv += ["--gpu", "cpu"]
     import g5_sample as S5, g4_common as G4, g5_pose_model as PMm
     if _PM is None:
-        _PM = PMm.PoseModel.load(ROOT / "outputs/gen5/pose_model/pose_model.pkl")
+        _PM = PMm.PoseModel.load(POSE_FILE)
     ai = S5.C1.AN_ORDER.index(an); pose = _PM.sample(an, rec["stratum"], S5.rng_of(rec["seed"], ai, S5.TAG_P))
     base = S5.rep_with_pose(G4.load_rep(rec["donor"], "os2s2"), pose)
     z, sb, _ = G4.split_tok(tok, par); rr = G4.build_rr(par, z, sb, an, base, False)
@@ -266,9 +268,9 @@ def jobs_of(spec, layer):
     for an, us in U.items():
         for u in us:
             if layer == "code":
-                f = ROOT / "outputs/gen4/bank_R12s_B4" / ("Train" if split == "Train" else "Val") / f"{u}.npz"
-                if not f.exists():
-                    continue
+                f = CODE_BANK / split / f"{u}.npz"
+                if not f.is_file():
+                    raise FileNotFoundError(f"Missing reference code {f}")
                 J.append(("real", an, u, str(f), u, None))
             else:
                 J.append(("real", an, u, "bank", u, None))

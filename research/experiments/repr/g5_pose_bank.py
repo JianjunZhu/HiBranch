@@ -90,7 +90,7 @@ def main():
     for r in rows:
         by.setdefault(r["anatomy"], {}).setdefault(r["ds"], []).append(r)
     out = dict(section="G5 设计稿 v1 §1.2 / §6 B0：姿态库（Train = G1 训练集 + sel_ref；不读 Val / Test）", script=str(Path(__file__).relative_to(ROOT)),
-               script_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), npz=str((a.out / "Train.npz").relative_to(ROOT)),
+               script_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), npz=str(a.out / "Train.npz"),
                npz_sha256=hashlib.sha256((a.out / "Train.npz").read_bytes()).hexdigest(), n=len(rows),
                n_by_split={s: sum(r["split"] == s for r in rows) for s in ("train", "sel_ref")}, frame_assert="Fr、o 与 g4_common.quant_pose 逐位相同：全部通过",
                quant_err_deg_max=round(float(max(np.degrees(np.arccos(np.clip(r["t"] @ (r["t_raw"] / np.linalg.norm(r["t_raw"])), -1, 1))) for r in rows)), 4),

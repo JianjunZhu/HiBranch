@@ -15,6 +15,8 @@ def main():
     bank = run / "bank_R12s_B4/Train"
     result = {"rule": "1.5 times the 99th percentile of Train branch counts", "by_anat": {}}
     for anatomy, uids in cohort.by_anat("Train").items():
+        if not uids:
+            continue
         counts = []
         for uid in uids:
             with np.load(bank / f"{uid}.npz") as tree:

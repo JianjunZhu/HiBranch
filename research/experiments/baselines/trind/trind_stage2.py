@@ -51,7 +51,7 @@ from src.trainer import DiffusionTrainer                          # noqa: E402
 from src.transformer import Transformer                           # noqa: E402（官方 stage2.py 漏了这行导入，适配 2）
 from src.utils import flatten_mlp_params, get_mlp_params_as_matrix, generate_mlp_from_weights   # noqa: E402
 
-SPLIT_JSON = ROOT / "outputs/gen6/ext/trind/train_uids.json"
+from train_lists import SPLIT_JSON, train_lists
 # 官方 stage2.py argparse 缺省（逐项抄录；行尾注明论文改值）
 DEFAULTS = dict(
     batch_size=8, dset_name="vasc", epochs=6000, accum_iter=1, ckpt_path=None, weight_decay=5e-5, lr=1e-3, nsample=10000,
@@ -71,10 +71,6 @@ CHUNK = 1 << 18
 def make_args(**over):
     d = dict(DEFAULTS); d.update(over)
     return Namespace(**d)
-
-
-def train_uids(anat):
-    return list(json.loads(SPLIT_JSON.read_text())["train"][anat])
 
 
 # ------------------------------------------------------------------------------------------------ 适配 1：数据
@@ -201,11 +197,13 @@ def cmd_train(a):
     run = Path(a.run); run.mkdir(parents=True, exist_ok=True)
     args = make_args(epochs=a.epochs, output_dir=run, seed=a.seed)
     pl.seed_everything(args.seed)                                 # 适配 7
-    uids = train_uids(a.anat)
+    uids = train_lists(a.split)[a.anat]
     if a.exclude_file:                                             # Stage 1 重试后仍失败的病例（逐例记入 EXPERIMENT_LOG）
-        bad = set(Path(a.exclude_file).read_text().split()); uids = [u for u in uids if u not in bad]
+        bad = set(Path(a.exclude_file).read_text().splitlines()); uids = [u for u in uids if u not in bad]
     if a.limit:
         uids = uids[: a.limit]
+    if not uids:
+        raise ValueError(f"No training examples for {a.anat}")
     t0 = time.time()
     ds = ArborWeightDataset(a.anat, a.stage1, uids)
     print(f"{a.anat}：{len(ds)} 例 Stage 1 权重读入 {time.time() - t0:.1f} s", flush=True)
@@ -275,8 +273,9 @@ def decode_grid(weights, args, N):
 def cmd_sample(a):
     run = Path(a.run); out = Path(a.out); (out / "masks").mkdir(parents=True, exist_ok=True)
     diffuser, meta, args, gstep, ep = load_diffuser(run, a.ckpt)
-    anat = meta["anat"]; uids = (run / "uids.txt").read_text().split()
-    lengths = np.array([2.0 / float(torch.load(Path(meta["stage1"]) / "weights" / f"{u}.pth", map_location="cpu")["scale"]) for u in uids])
+    anat = meta["anat"]; uids = (run / "uids.txt").read_text().splitlines()
+    stage1 = a.stage1 or Path(meta["stage1"])
+    lengths = np.array([2.0 / float(torch.load(stage1 / "weights" / f"{u}.pth", map_location="cpu")["scale"]) for u in uids])
     sp = EXPORT_SPACING[anat]
     torch.manual_seed(a.seed); np.random.seed(a.seed)
     xs = []
@@ -316,6 +315,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sp = ap.add_subparsers(dest="cmd", required=True)
     p = sp.add_parser("train")
+    p.add_argument("--split", type=Path, default=SPLIT_JSON)
     p.add_argument("--anat", required=True, choices=list(EXPORT_SPACING)); p.add_argument("--stage1", required=True)
     p.add_argument("--run", required=True); p.add_argument("--epochs", type=int, default=DEFAULTS["epochs"])
     p.add_argument("--limit", type=int, default=0, help="只用前 N 例（小批量）"); p.add_argument("--resume", action="store_true")
@@ -324,6 +324,7 @@ def main():
     p.add_argument("--log-every", type=int, default=50); p.add_argument("--exclude-file", default=None)
     p.add_argument("--pace-every", type=int, default=1000)
     p = sp.add_parser("sample")
+    p.add_argument("--stage1", type=Path, help="Override the stage-one directory after moving a run")
     p.add_argument("--run", required=True); p.add_argument("--ckpt", required=True); p.add_argument("--n", type=int, required=True)
     p.add_argument("--out", required=True); p.add_argument("--seed", type=int, default=0); p.add_argument("--batch", type=int, default=8)
     a = ap.parse_args()

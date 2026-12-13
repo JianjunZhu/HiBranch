@@ -15,7 +15,7 @@
   e3_nn.BANK_TR / SHARED            → 修正 Train 码库 / 修正视图 data/mixed_bank_v1_fix（模板位姿）
   oracle（true_subtrees）           原切断分支按两端点几何匹配到修正 Val 全树（同 e3_nn 截桩对应规则，只在有后代的分支里找），取其后代结构；匹配不上记 oracle_fail、按不补
   crossref 的 orig 一侧             修正 Val 全树（修正码库 + 修正视图旁路）
-不变（真值侧 / 输入定义）：e3_cut.SHARED（原库：H / O / 原截桩曲线 / 真值缺失分支）、e3_eval / e3_vt.SHARED（真值掩膜 L）、refcache（真值骨架，链到原目录）、
+不变（真值侧 / 输入定义）：e3_cut.SHARED（原库：H / O / 原截桩曲线 / 真值缺失分支）、e3_eval / e3_vt.SHARED（真值掩膜 L）、refcache（真值骨架，按需构建）、
   KNOBS（G10 旋钮）、表面网络 R12s_B4、拓扑变体 tf、K、种子规则。
 """
 import os, sys
@@ -147,7 +147,7 @@ def patch_eval():
     ECt = patch_cut(); ECt.OUT = OLDE3 / "cut"                                 # e3_eval.true_removed 只用 e3_cut.shared_rep / r12_curve（原库，真值侧）
     _fix_env(); EV.OUT = NEW; REPORT.update({"e3_eval.OUT": EV.OUT, "e3_eval.SHARED(不变)": EV.SHARED})
     rc = NEW / "eval" / "refcache"
-    assert rc.is_symlink() and os.path.realpath(rc) == str(OLDE3 / "eval" / "refcache"), "refcache 须链到原目录（真值骨架）"
+    rc.mkdir(parents=True, exist_ok=True)
     return EV
 
 

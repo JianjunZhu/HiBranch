@@ -38,8 +38,8 @@ SOURCES = {
 SOURCES["dgci-prep"] = SOURCES["dgci"]
 ENVIRONMENTS = {"coin": "nnunet_v4", "trind": "trind", "inr": "nnunet_v4",
                 "explicit": "nnunet_v4", "dgci": "nnunet_v4", "dgci-prep": "nnunet_v4"}
-CLS_NI = {"airway": 900, "pulmonary": 1894, "coronary": 683, "liver": 380,
-          "cerebral": 290, "aorta": 279, "mesenteric": 79}
+DGCI_CLASSES = ("airway", "pulmonary", "coronary", "liver", "cerebral", "aorta", "mesenteric")
+DGCI_SELECTED = os.getenv("HIBRANCH_DGCI_ANATOMIES", ",".join(DGCI_CLASSES)).split(",")
 _MODULES = {}
 
 
@@ -50,8 +50,10 @@ def sha(path):
 def source_paths(method, tier):
     paths = SHARED + SOURCES[method]
     if method == "dgci":
+        if not set(DGCI_SELECTED) <= set(DGCI_CLASSES):
+            raise ValueError("Invalid HIBRANCH_DGCI_ANATOMIES")
         paths += ["experiments/dgci/logs/anat_{}{}/checkpoints/model_final.pth".format(c, tier)
-                  for c in CLS_NI]
+                  for c in DGCI_SELECTED]
     return paths
 
 
@@ -215,7 +217,9 @@ def dgci_prep(uid, tier, arm, a):
     assert src.is_file(), "missing frozen Test supervision: " + str(src)
     dst = bank / (uid + ".npz")
     if not dst.exists():
-        dst.symlink_to(src)
+        dst.symlink_to(src.resolve())
+    if dst.resolve() != src.resolve():
+        raise ValueError(f"Different cached supervision for {uid}")
     far = module("e1_dgci_far", "experiments/mixed/build_far.py")
     far.BANK = bank
     farfile = bank / (uid + ".far.npz")
@@ -253,6 +257,9 @@ def dgci(uid, tier, arm, a):
         prep_rec = dgci_prep(uid, tier, arm, a)
     d = np.load(Path(os.environ.get("HIBRANCH_TEST_BANK", ROOT / "data/test_bank")) / (uid + ".npz"))
     cls = str(d["anatomy"])
+    if cls not in DGCI_SELECTED:
+        raise ValueError(f"Anatomy {cls} not covered by frozen checkpoints")
+    recipe = module("dgci_recipe", "experiments/dgci/scripts/fit_anat_orchestrator.py")
     ckpt = ROOT / "experiments/dgci/logs" / ("anat_{}{}".format(cls, D)) / "checkpoints/model_final.pth"
     latents = a.output_root / "work/dgci/latents" / ("anat_{}{}".format(cls, D))
     out = latents / uid
@@ -261,11 +268,7 @@ def dgci(uid, tier, arm, a):
     if not lj.exists():
         fit = module("e1_dgci_fit", "experiments/dgci/scripts/heldout_latent.py")
         args0 = sys.argv[:]
-        sys.argv = [str(ROOT / "experiments/dgci/scripts/heldout_latent.py"),
-                    "--ckpt", str(ckpt), "--case", uid, "--data", prep_rec["data_path"],
-                    "--out", str(out), "--num_instances", str(CLS_NI[cls]), "--latent_dim", str(D),
-                    "--steps", "5000", "--lr", "1e-4", "--batch_size", "32",
-                    "--num_workers", "0", "--seed", "0", "--init", "randn", "--amp", "bf16", "--no-final-decode"]
+        sys.argv = recipe.fit_args(ckpt, D, uid, prep_rec["data_path"], out)
         try:
             with (out / ("fit_{}.log".format(time.time_ns()))).open("w") as log:
                 with contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
@@ -275,8 +278,9 @@ def dgci(uid, tier, arm, a):
     latent = json.loads(lj.read_text())
     assert latent["steps"] == 5000 and latent["frozen_max_delta"] == 0.0
     dec = module("e1_dgci_decode", "experiments/dgci/scripts/dgci_to_masks.py")
-    ns = SimpleNamespace(ckpt=str(ckpt), latent_dim=D, num_instances=CLS_NI[cls], latents=str(latents),
+    ns = SimpleNamespace(ckpt=str(ckpt), latent_dim=D, num_instances=recipe.instances(ckpt, D), latents=str(latents),
                          no_kc=True, voxel_offset=0.0)
+    dec.BANK = Path(os.environ.get("HIBRANCH_TEST_BANK", ROOT / "data/test_bank"))
     dec.OUT_DIR = arm
     (arm / "masks").mkdir(parents=True, exist_ok=True)
     model = dec.load_model(ns)

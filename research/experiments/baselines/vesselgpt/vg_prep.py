@@ -38,7 +38,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[3]
 VG = ROOT / "third_party/vesselgpt"
 sys.path.insert(0, str(VG / "Preprocessing"))
-BANK = (Path(__file__).resolve().parents[3] / "data/mixed_bank_v1")
+BANK = Path(os.environ.get("ARBOR_BANK", ROOT / "data/mixed_bank_v1")).resolve()
 OUT = ROOT / "outputs/gen6/ext/vesselgpt/prep"
 EPS = 0.02
 MAX_SLOTS = 199
@@ -338,9 +338,13 @@ def one(job):
             st = dict(degenerate_rows=0, splprep_fail=0)
             outs = splines_dataset_one(arr, N_ROT, stats=st)
             od = OUT / "npy" / an; od.mkdir(parents=True, exist_ok=True)
+            arrays = []
             for r, o in enumerate(outs):
                 assert o.shape == (slots, 39) and np.isfinite(o).all()
-                np.save(od / (f"{stem}.npy" if r == 0 else f"rot{r}-{stem}.npy"), o.astype(np.float64))
+                path = od / (f"{stem}.npy" if r == 0 else f"rot{r}-{stem}.npy")
+                np.save(path, o.astype(np.float64))
+                arrays.append(str(path.relative_to(ROOT)))
+            rec["arrays"] = arrays
             st["mm_per_unit"] = [sc * x for x in st["abs_max"]]          # 生成样本（归一化单位）→ mm 的换算，供以后定物理尺度
             rec.update(status="ok", seed=seed, **st, sec=round(time.monotonic() - t0, 2))
             shutil.rmtree(wd)
@@ -371,6 +375,10 @@ def main():
     from collections import Counter
     for an in a.anat:
         R = [r for r in rows if r["anatomy"] == an]
+        paths = sorted(path for row in R if row["status"] == "ok" for path in row["arrays"])
+        if len(paths) != len(set(paths)):
+            raise ValueError(f"Duplicate array paths for {an}")
+        (OUT / f"train_{an}{a.tag}.txt").write_text("".join(path + "\n" for path in paths))
         print(an, "例", len({r['uid'] for r in R}), "分量", len(R), Counter(r["status"] for r in R), flush=True)
     print(f"{time.monotonic() - t0:.0f} s", flush=True)
 

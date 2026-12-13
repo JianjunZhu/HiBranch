@@ -131,6 +131,34 @@ def run_rf_e3(target, args):
     RF.main()
 
 
+def cmd_native(workers):
+    """Compute original-order cut metadata only. Never substitute corrected B4 codes."""
+    _paths()
+    import numpy as np
+    import g0_common as G
+    import e3_cut as EC
+    from multiprocessing import Pool
+    with Pool(workers) as pool:
+        for split, target in (("Train", "sel_ref"), ("Val", "val")):
+            uids = [u for us in G.by_anat(split).values() for u in us]
+            dst = EC.BANK_B4[target]
+            if dst.resolve() == (BANKF_TEST.parent / split).resolve():
+                raise ValueError(f"Native and corrected banks must be separate: {dst}")
+            dst.mkdir(parents=True, exist_ok=True)
+            results = pool.imap(_parsb_one, (("e3", u) for u in uids), chunksize=4)
+            for uid, (par, sb) in zip(uids, results):
+                path = dst / f"{uid}.npz"
+                if path.exists():
+                    with np.load(path) as bank:
+                        if not (np.array_equal(bank["par"], par) and np.array_equal(bank["sb"], sb)):
+                            raise ValueError(f"Native order mismatch in {path}")
+                    continue
+                tmp = path.with_suffix(f".{os.getpid()}.tmp.npz")
+                np.savez(tmp, par=par.astype(np.int32), sb=sb)
+                tmp.replace(path)
+            print(f"{split}: verified {len(uids)} original-order records in {dst}")
+
+
 def cmd_parsb(task, workers):
     """Test 输入构造用的父指针 / s_b（只读表征，不编码）。先在 Val 704 例上逐位复现码库，再写 Test。"""
     _paths(); os.environ["ARBOR_BANK"] = str(Path(__file__).resolve().parents[2] / 'data' / 'e3_bank')
@@ -244,6 +272,10 @@ def cmd_cl_merge(pairs):
 def main():
     task = sys.argv[1]; cmd = sys.argv[2]; rest = sys.argv[3:]
     assert task == "e3", "This release supports subtree completion (e3)."
+    if cmd == "native":
+        ap = argparse.ArgumentParser(description=cmd_native.__doc__)
+        ap.add_argument("--workers", type=int, default=4)
+        return cmd_native(ap.parse_args(rest).workers)
     gate(task)
     if cmd == "gate":
         return
@@ -259,10 +291,15 @@ def main():
     elif cmd == "cl_ext":
         ap = argparse.ArgumentParser(); ap.add_argument("--arms", required=True); ap.add_argument("--tag", required=True); ap.add_argument("--workers", type=int, default=32)
         a = ap.parse_args(rest); cmd_cl_ext(a.arms, a.tag, a.workers)
+    elif cmd == "table":
+        from completion_table import build_table
+        ap = argparse.ArgumentParser(description=build_table.__doc__)
+        ap.add_argument("--matched", type=int, default=210)
+        build_table(ROOT, ap.parse_args(rest).matched)
     elif cmd == "cl_merge":
         ap = argparse.ArgumentParser(); ap.add_argument("--pairs", required=True); a = ap.parse_args(rest); cmd_cl_merge(a.pairs)
     else:
-        raise SystemExit("gate | parsb | mod | rf_e3 | bankf | cl_ext | cl_merge")
+        raise SystemExit("native | gate | parsb | mod | rf_e3 | bankf | cl_ext | cl_merge | table")
 
 
 if __name__ == "__main__":

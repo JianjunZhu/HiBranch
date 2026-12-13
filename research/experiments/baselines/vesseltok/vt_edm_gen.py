@@ -39,6 +39,7 @@ G = ap.parse_args()
 G.out = G.out.resolve()                                                 # vt_edm 模块级会 chdir 到 third_party/vessel_tok，须先转绝对路径
 
 HERE = Path(__file__).resolve().parent
+BANK = Path(os.environ.get("ARBOR_BANK", HERE.parents[2] / "data/mixed_bank_v1")).resolve()
 sys.argv = [str(HERE / "vt_edm.py"), "sample", "--gpu", str(G.gpu), "--arm", G.arm, "--ckpt", G.ckpt]
 sys.path.insert(0, str(HERE))
 import vt_edm as VE                                                     # noqa: E402  模块级：设 CUDA_VISIBLE_DEVICES、7 类、载配置
@@ -47,7 +48,6 @@ import torch                                                            # noqa: 
 import pyvista as pv                                                    # noqa: E402
 
 RDT = VE.RDT; AN_ORDER = VE.AN_ORDER; MARGIN = 8
-BANK = Path(os.environ.get("ARBOR_BANK", "data/mixed_bank_v1"))
 
 
 def seed_of(*parts):

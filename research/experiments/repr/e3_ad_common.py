@@ -12,8 +12,8 @@ from scipy import ndimage as ndi
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "outputs/e3"
-SHARED = Path("data/mixed_bank_v1")
-E3_BANK = Path("data/e3_bank")
+SHARED = ROOT / "data/mixed_bank_v1"
+E3_BANK = ROOT / "data/e3_bank"
 S26 = np.ones((3, 3, 3), bool)
 SPLITS = ("sel_ref", "val")
 

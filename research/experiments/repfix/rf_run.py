@@ -31,22 +31,12 @@ if target in ("g10_val", "g11_render"):                                # 只有�
 if target in ("g11_audit", "g11_select", "g11_render"):
     import g11_audit as A                                              # noqa: E402
     A.OUT = NEW / "gen11/audit"; A.SKEL_CACHE = A.OUT / "skel_cache"; A.OUT.mkdir(parents=True, exist_ok=True)
-    _jobs = A.jobs_of
-    OLDB, NEWB = str(ROOT / "outputs/gen4/bank_R12s_B4"), str(NEW / "bank_R12s_B4")
-    def jobs_of(spec, layer):
-        J = _jobs(spec, layer)
-        if layer == "code" and not spec.startswith("gen:"):
-            J2 = []
-            for j in J:
-                f = j[3].replace(OLDB, NEWB); assert f.startswith(NEWB) and Path(f).exists(), f
-                J2.append((j[0], j[1], j[2], f, j[4], j[5]))
-            return J2
-        return J
-    A.jobs_of = jobs_of
+    A.CODE_BANK = NEW / "bank_R12s_B4"
+    A.POSE_FILE = NEW_POSE
 
 if target == "g10_val":
     import gen12_layout as GL                                          # noqa: E402（G12 布局罚项阈值：修正码库上同规则重算，rf_layout.py）
-    GL.STATS = NEW / "gen12/layout_stats.json"; assert GL.STATS.exists(), GL.STATS
+    GL.STATS = NEW / "gen12/layout_stats.json"
 
 import importlib                                                       # noqa: E402
 M = importlib.import_module(target)
