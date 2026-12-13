@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""G10（EXPERIMENT_LOG §82.42.122）：逐根「形状下限」引导。包在 g9_gen.G9Adapt 外面（不改任何冻结文件；knobs 不含 shape_iters 时逐运算等同 g9_gen / g7_gen）。
+"""G10 (EXPERIMENT_LOG §82.42.122): per-branch "shape lower bound" guidance. Enclosed within g9_gen.G9Adapt (does not modify any frozen files; when knobs lack shape_iters, per-branch evaluation is equivalent to g9_gen / g7_gen).
 
-依据（§82.42.121 诊断）：冠脉生成树（不论先验拓扑还是真实拓扑）的 PCA 第 2 / 3 轴偏小（码层面 log w3 对 L0 的 KS ≈ 0.6、w2/w1 ≈ 0.5），
-  1-NNA 判为生成的冠脉样本最大分量的 s2 显著更小（各臂 MWU p 0.001–0.009）——树偏扁 / 偏窄。
-做法（单侧下限，逐根）：每个去噪步的引导（冻结罚项或挤罚项，g5_guide.guide_step）之后，若 σ_t ≤ shape_sig：
-  X_r = 第 r 个根子树全部分支 Bézier 曲线上 t ∈ [0, 1] 等距 12 点（根坐标系），s_{r,k} = PCA 标准差（k = 1..3 降序），
-  下限 l_k(n_r) = a_k + b_k·log n_r + q_k（Train 排除 sel_ref 与 B0 的真实树逐根标定：log s_k 对 log 根子树分支数 OLS + 残差 q 分位；`g10_shape_cal.py`），
-  P_f = Σ_r Σ_{k ∈ dims} relu(l_k(n_r) − log s_{r,k})²（只抬偏扁的根子树，不压任何树；n_r < 3 的根子树不计）。
-  从引导后的 x̂₀ 出发做 shape_iters 次归一化梯度步，步长线搜索 w_f·σ_t·{1, ½, ¼, ⅛}（不降不动），同 g9_gen 的尺度上限。
-knobs：g9_gen 全部键 + "shape_iters"（缺省 0 = 关）、"shape_cal"（json）、"shape_q"（用哪个分位，如 "q25"）、"shape_dims"（缺省 [1, 2]，即第 2、3 轴）、
-  "shape_sig"（缺省 0.2）、"shape_w"（缺省 = guide_w）、"shape_anat"（缺省 ["coronary"]）。解释器 nnunet_v4。
+According to (§82.42.121 Diagnosis): small PCA axes 2/3 of coronary generation tree (regardless of prior or true topology): KS ≈ 0.6 between log w3 and L0 at code level, w2/w1 ≈ 0.5,
+  1-NNA classified generated coronary sample maximum component s2 as significantly smaller (one-arm MWU p 0.001–0.009) — tree biased flat / narrow.
+Procedure (single-side lower bound, per root): After denoising step with guidance (frozen penalty or push penalty, g5_guide.guide_step), if σ_t ≤ shape_sig:
+  X_r = set of 12 equally spaced points on the Bézier curve of the r-th root subtree, t ∈ [0, 1] (in root coordinate system), s_{r,k} = PCA standard deviation (k = 1..3, descending),
+  lower bound l_k(n_r) = a_k + b_k·log n_r + q_k (Train excludes sel_ref and B0; real tree calibrated root-by-root: OLS of log s_k against log number of branches in subtrees + residual q quantile; g10_shape_cal.py),
+  P_f = Σ_r Σ_{k ∈ dims} relu(l_k(n_r) − log s_{r,k})² (only lift flat subtrees, do not compress any tree; subtrees with n_r < 3 are ignored).
+  Perform shape_iters normalized gradient steps from guided x̂₀, with step size line search w_f·σ_t·{1, ½, ¼, ⅛} (non-decreasing, stay if no improvement), same scale upper bound as g9_gen.
+knobs: g9_gen all keys + "shape_iters" (default 0 = off), "shape_cal" (json), "shape_q" (quantile to use, e.g. "q25"), "shape_dims" (default [1, 2], i.e. axes 2 and 3),
+  "shape_sig" (default 0.2), "shape_w" (default = guide_w), "shape_anat" (default ["coronary"]). Interpreter nnunet_v4.
 """
 import hashlib, json, sys
 from pathlib import Path
@@ -29,7 +29,7 @@ def _sha(p):
 
 
 def root_logsd(dec, b, x):
-    """→ ls (B, MAXR, 3) 降序 log sd、nr (B, MAXR) 根子树分支数（无此根为 0）。"""
+    """→ ls (B, MAXR, 3) descending log sd, nr (B, MAXR) number of branch nodes in root subtree (0 if no root)."""
     import g5_torch as GT
     g = dec(x, b, mode="jump"); P = GT.inner_points(g["Pl"], 12, (0.0, 1.0)); br = g["br"]; rid = b["rootid"].to(P.device)
     B, T = br.shape; out, ns = [], []

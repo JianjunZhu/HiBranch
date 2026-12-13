@@ -9,11 +9,11 @@ sys.path.insert(0, str((Path(__file__).resolve().parents[2] / 'experiments/repr'
 import g1_common as C1                                                               # noqa: E402
 import g12_common as C2                                                              # noqa: E402
 
-GPU = C1.pin_gpu() if "torch" not in sys.modules else os.environ.get("CUDA_VISIBLE_DEVICES")   # 被 g12_sample.py import 时卡已绑定
+GPU = C1.pin_gpu() if "torch" not in sys.modules else os.environ.get("CUDA_VISIBLE_DEVICES")   # The node is bound when g12_sample.py is imported
 import torch                                                                         # noqa: E402
 import torch.nn as nn                                                                # noqa: E402
-import os as _os                                                # §82.42.43：缺省关掉 Transformer fast path（CUDA + eval + no_grad 下它与训练时的函数不同，§82.42.42.1）
-if _os.environ.get("ARBOR_FASTPATH", "0") != "1":              # ARBOR_FASTPATH=1 复现旧行为（不在此处动开关）
+import os as _os                                                # §82.42.43: Default disable Transformer fast path (under CUDA + eval + no_grad it differs from training functions, §82.42.42.1)
+if _os.environ.get("ARBOR_FASTPATH", "0") != "1":              # ARBOR_FASTPATH=1 Replay previous behavior (do not toggle here)
     torch.backends.mha.set_fastpath_enabled(False)
 import g1_model as GM                                                                # noqa: E402
 
@@ -34,17 +34,17 @@ class Geo(GM.G1):
             for p in self.ro.parameters():
                 p.requires_grad_(False)
             self.ro_lin = nn.Sequential(nn.Linear(C2.NRO, d), nn.GELU(), nn.Linear(d, d)); self.register_buffer("ro_noise", torch.zeros(n_ro_anat, C2.NRO))
-        with torch.no_grad():                                                # 子分支数与根数不由本段生成：两个头置零（均匀分布、对数概率为常数），不进损失
+        with torch.no_grad():                                                # Number of child branches and root count are not generated in this section: two heads are zeroed (uniformly distributed, constant log-probability), no loss incurred
             self.h_c.weight.zero_(); self.h_c.bias.zero_(); self.root_head[-1].weight.zero_(); self.root_head[-1].bias.zero_()
         self._se_x = self._f10 = self._an = self._cur = None
 
     @staticmethod
     def const_logp(nb):
-        """采样路径的 logp 里来自置零的两个头的常数：根数 log(1/63) + 每个分支的子分支数 log(1/64)。"""
+        """logp constants from zeroing two heads in sampling path: root log(1/63) + log(1/64) per branch."""
         return -(math.log(GM.AR_N - 1) + nb * math.log(GM.AR_N))
 
     def set_topology(self, nchild, an, ds, addr=None):
-        """nchild (B, T)：生成顺序的子分支数（位置 0 = 根数，补齐处 0）。算出每个位置的拓扑编码与地址特征并存起来，供随后的 forward / sample 用。"""
+        """nchild(B, T): number of child branches in generation order (position 0 = root count, padded with 0). Compute and store topological encoding and address features for each position for subsequent forward/sample usage."""
         c = self.cfg; B, T = nchild.shape; dev = nchild.device; pos = torch.arange(T, device=dev)[None].expand(B, T)
         nb = nchild.sum(1); valid = pos <= nb[:, None]
         if addr is None:

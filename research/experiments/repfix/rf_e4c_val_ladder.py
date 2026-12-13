@@ -1,32 +1,32 @@
 #!/usr/bin/env python3
-"""【修正表示副本，EXPERIMENT_LOG §82.42.197；源 experiments/repr/e4c_val_ladder.py，只改 CKPT / 码库 / 冻结记录三处，其余逐字相同】
-E4c 分层条件的 Val 版（EXPERIMENT_LOG E4 §82.42.145 预登记；只为逐例 Dice 等参照读数与定性图）。新文件；冻结文件一律只 import、不改。
+"""Correct representation copy, EXPERIMENT_LOG §82.42.197; source experiments/repr/e4c_val_ladder.py, modify only CKPT / code bank / freeze record three places, rest unchanged
+Val version of E4c layering conditions (EXPERIMENT_LOG E4 §82.42.145 pre-enrollment; for per-case Dice reference readings and qualitative images only). New file; frozen files shall only import, not modify.
 
-与 Train 上 E4c（scripts/e4_e4c.sh）逐项同口径，只把 sel_ref 换成 Val：
-  L0 real：拓扑、几何、表面码全部真实（码库 bank_R12s_B4/Val 的 token 作为已知元素，替换法原样保留）
-           —— 同 g6_ladder --known real（生成器加载 g5_guide + TA03；全元素已知，生成器不起作用）。
-  L1 geo ：拓扑、几何真实，表面码 u 生成 —— 同 g6_ladder --known geo --ckpt TA03 --eta 1 --guide-w 12（knobs geo_exact）。
-  L2 none：拓扑真实 + 本例量化位姿，几何 + 表面生成 —— 同 g7_ladder --gen g7_gen --ckpt TA03 --knobs <G9-1a knobs>。
-样本号 val_<解剖>_t1_<i>（i = g0_common.by_anat("Val")[解剖] 的第 i 例；与 E4 Val 目标配对 targets_val_src.json 一致）；
-种子 seed_of('val', 200, i, 0)；渲染 R12s_B4 + clean6（g4_sample.decode_case）。
-要求 configs/experiments/freeze_e4c_val.json 已存在（冻结后才在 Val 上出样）。不读 Test。解释器 nnunet_v4。
-用法：python experiments/repr/e4c_val_ladder.py --gpu 5 --known {real,geo,none} --out <目录> [--anat ...] [--shard i --shards n] [--workers 4]
+Same protocol as Train on E4c (scripts/e4_e4c.sh), only replace sel_ref with Val:
+  L0 real: topological, geometry, surface code all real (token from code bank bank_R12s_B4/Val is treated as known element and preserved verbatim by substitution)
+           -- same as g6_ladder --known real (generator loads g5_guide + TA03; all elements known, generator inactive).
+  L1 geo: topological, geometric realistic, surface code u generation —— same as g6_ladder --known geo --ckpt TA03 --eta 1 --guide-w 12 (knobs geo_exact).
+  L2 none: topology real + this case pose quantification, geometry + surface generation —— same as g7_ladder --gen g7_gen --ckpt TA03 --knobs <G9-1a knobs>.
+sample_id val_<anatomy>_t1_<i> (i = g0_common.by_anat("Val")[anatomy][i]; matches E4 Val reference targets_val_src.json);
+seed_of('val', 200, i, 0); render R12s_B4 + clean6(g4_sample.decode_case).
+config file configs/experiments/freeze_e4c_val.json must exist (validation samples are only generated after freezing). Test data is not read. Interpreter: nnunet_v4.
+Usage: python experiments/repr/e4c_val_ladder.py --gpu 5 --known {real,geo,none} --out <directory> [--anat ...] [--shard i --shards n] [--workers 4]
 """
 import argparse, json, sys, time
 from pathlib import Path
 
 sys.path.insert(0, str((Path(__file__).resolve().parents[2] / 'experiments/repr')))
-import g5_sample as S5                                                               # noqa: E402（其 import 链先按 --gpu 绑定设备）
+import g5_sample as S5                                                               # noqa: E402 (its import chain is bound to the device via --gpu)
 import numpy as np                                                                   # noqa: E402
 import torch                                                                         # noqa: E402
 
 G4, C1, G = S5.G4, S5.C1, S5.G
 ARM = "R12s_B4"
-CKPT = "outputs/repfix/gen/train/TA03/best.pt"                                 # 修正：TA03′
+CKPT = "outputs/repfix/gen/train/TA03/best.pt"                                 # Correct: TA03′
 K_G91A = {"eta": 1, "guide_w": 12, "guide": "geo", "g_m": 3.0, "g_kappa": 10.0, "g_npts": 12, "geo_anat": ["airway", "pulmonary", "liver"]}
-FREEZE = S5.ROOT / "configs/experiments/freeze_e4_repfix.json"                 # 修正：本轮冻结记录
+FREEZE = S5.ROOT / "configs/experiments/freeze_e4_repfix.json"                 # Correct: Freeze record this round
 import os                                                                             # noqa: E402
-assert os.environ.get("ARBOR_BANK", "").rstrip("/").endswith("_fix"), "ARBOR_BANK 须指向修正视图"
+assert os.environ.get("ARBOR_BANK", "").rstrip("/").endswith("_fix"), "ARBOR_BANK must point to the corrected bank view"
 
 
 
@@ -38,8 +38,8 @@ def main():
     ap.add_argument("--shard", type=int, default=0); ap.add_argument("--shards", type=int, default=1); ap.add_argument("--chunk", type=int, default=128)
     ap.add_argument("--workers", type=int, default=4); ap.add_argument("--mem-gb", type=float, default=10.0)
     a = ap.parse_args()
-    smoke = os.environ.get("REPFIX_E4_SMOKE") == "1" and str(a.out).startswith("outputs/repfix/e4_smoke/")   # 修正：小批量（冻结前、写到 e4_smoke）不要求冻结记录
-    assert S5.stage_of(a.s) == "val" and (FREEZE.exists() or smoke), "Val 出样要求 freeze_e4_repfix.json 已存在"
+    smoke = os.environ.get("REPFIX_E4_SMOKE") == "1" and str(a.out).startswith("outputs/repfix/e4_smoke/")   # Correction: Small batch (before freezing, written to e4_smoke) does not require freezing records
+    assert S5.stage_of(a.s) == "val" and (FREEZE.exists() or smoke), "Val output requirement: freeze_e4_repfix.json already exists"
     import g4_sample as GS
     dev = torch.device("cpu" if S5.DG.GPU == "cpu" else "cuda:0"); torch.set_num_threads(4)
     if dev.type == "cuda":
@@ -50,9 +50,9 @@ def main():
         gen = S5.load_generator("g5_guide", S5.ROOT / CKPT, dev); knobs = {"eta": 1, "guide_w": 12.0, **({"geo_exact": True} if a.known == "geo" else {})}
     Sf = GS.Surf(ARM, dev); GD = GS.Guards(); D = gen.codec.D
     a.out.mkdir(parents=True, exist_ok=True)
-    meta = dict(section="E4 §82.42.145（e4c_val_ladder.py）", script_sha256=S5.sha(__file__), g5_sample_sha256=S5.sha(S5.__file__), generator=gen.info(),
-                known=a.known, knobs=knobs, arm=ARM, clean6=True, pose="本例自己的量化位姿", args={k: str(v) for k, v in vars(a).items()}, time=time.strftime("%F %T"))
-    va = G.by_anat("Val"); bank4 = S5.ROOT / "outputs/repfix/gen" / f"bank_{ARM}" / "Val"; bank3 = bank4; t_all = time.monotonic()   # 修正：修正码库 B4（修正链无 B3 码库；拓扑 nchild / par / order 与 B3 相同，原脚本本身就断言两库一致）
+    meta = dict(section="E4 §82.42.145 (e4c_val_ladder.py)", script_sha256=S5.sha(__file__), g5_sample_sha256=S5.sha(S5.__file__), generator=gen.info(),
+                known=a.known, knobs=knobs, arm=ARM, clean6=True, pose="This case’s own quantified pose", args={k: str(v) for k, v in vars(a).items()}, time=time.strftime("%F %T"))
+    va = G.by_anat("Val"); bank4 = S5.ROOT / "outputs/repfix/gen" / f"bank_{ARM}" / "Val"; bank3 = bank4; t_all = time.monotonic()   # Fix: Code bank B4 (correction chain without B3 code bank; topology nchild/par/order identical to B3, originally script asserts consistency between the two banks)
     for an in a.anat.split(","):
         uids = list(va[an]); uids = uids[:a.limit] if a.limit else uids; items = []; t0 = time.monotonic()
         for i, u in enumerate(uids):
@@ -70,7 +70,7 @@ def main():
                 assert np.array_equal(b4["par"], bt["par"]) and np.array_equal(b4["order"], bt["order"]) and b4["tok"].shape == (tp["n"] + 1, D), u
                 em = G4.elem_mask(tp["n"], tp["droot"], D); mask = em.copy()
                 if a.known == "geo":
-                    mask[:, G4.ZD + 1:] = False                                          # 只给几何维 z(12) + log s_b
+                    mask[:, G4.ZD + 1:] = False                                          # geometry z(12) + log s_b
                 it["known"] = dict(tok=np.where(mask, b4["tok"].astype(np.float64), 0.0), mask=mask)
             items.append(it)
         if not items:
@@ -91,10 +91,10 @@ def main():
             for r in rows:
                 fh.write(json.dumps(r, ensure_ascii=False) + "\n")
         nerr = sum("error" in r or "empty_reason" in r for r in rows)
-        print(f"[e4c_val {a.known}] {an}：{len(items)} 例（失败 {nerr}），{time.monotonic() - t0:.0f}s", flush=True)
+        print(f"[e4c_val {a.known}] {an}: {len(items)} cases (failures {nerr}), {time.monotonic() - t0:.0f}s", flush=True)
     meta.update(generator_after=gen.info(), sec=round(time.monotonic() - t_all, 1))
     (a.out / f"sampler_{a.shard:02d}.json").write_text(json.dumps(meta, indent=1, ensure_ascii=False, default=str), encoding="utf-8")
-    print(f"[e4c_val {a.known}] 完成，{time.monotonic() - t_all:.0f}s", flush=True)
+    print(f"[e4c_val {a.known}] Completed, {time.monotonic() - t_all:.0f}s", flush=True)
 
 
 if __name__ == "__main__":

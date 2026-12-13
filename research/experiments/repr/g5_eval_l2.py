@@ -1,49 +1,49 @@
 #!/usr/bin/env python3
-"""G5 设计稿 v1（experiments/repr/g5_DESIGN.md）§4 的码层评估：L2 几何层（给定拓扑）+ 姿态 / 多根布局层。B0 阶段（§6）。
-不渲染、不骨架化（不用 kimimaro）：只用码（z、s_b）、r12n_common.decode 的局部控制点与 decode_graph_meta 的解码锚点 (C, R, owner, t)。
-只读 Train（sel_ref、G1 训练集；码库 outputs/gen4/bank_R12s_B3/Train）；不读 Val / Test。
+"""Code level assessment for G5 design draft v1 (experiments/repr/g5_DESIGN.md) §4: L2 Geometry layer (given topology) + Pose/Multi-root layout layer. B0 stage (§6).
+No rendering, no skeletalization (without kimimaro): only use codes (z, s_b), local control points from r12n_common.decode, and decode anchors (C, R, owner, t) from decode_graph_meta.
+ReadOnly Train (sel_ref, G1 training set; code bank outputs/gen4/bank_R12s_B3/Train); do not read Val / Test.
 
-真实几何 = 码库 R12n-s 码 → g4_common.build_rr（本例量化根位姿 + 码流补边，real = True）→ anchors，与 g4_sample 的真实分支完全相同。
-生成几何 = 生成目录 diag/<sid>.npz（par、C、R、owner、t、sb、K、tok_*）；局部控制点由 tok 的几何维 + diag 的 sb 重新 decode（与 g4_sample 逐位同源）；
-  病人系位姿：diag 里有 root_frame / root_pos 就用它（G5 生成位姿）；否则条件运行（condT_*）= 孪生病例的量化位姿，无条件运行 = jsonl 记的供体的量化位姿。
-  逐例核对：锚点 = 局部曲线(t) @ Fr + o，最大误差写进 pose_err_mm（> 0.01 mm 计为错误）。
+real_geometry = code_bank R12n-s_bitstream → g4_common.build_rr(example_quantized_root_pose + bitstream_padding, real=True) → anchors, identical to g4_sample's real_branch.
+generate geometry = generate directory diag/<sid>.npz (par, C, R, owner, t, sb, K, tok_*) ; local control points decoded from tok's geometry dimension + diag's sb (bit-wise identical to g4_sample);
+  Patient pose: if root_frame / root_pos exists in diag, use it (G5 generate pose); otherwise, conditionally execute (condT_*) = quantified pose from twin case, otherwise = quantified pose from donor recorded in jsonl.
+  Per case verification: anchor = local curve(t) @ Fr + o, max error written into pose_err_mm (> 0.01 mm considered erroneous).
 
-参照划分（real-cache 写定，之后所有运行共用）：
-  real2 = 从 G1 训练集按 sel_ref 的 (解剖, 数据集) 例数分层抽出（种子 20261022 + crc32）——「真实对真实」噪声底的对照集；
-  ref   = G1 训练集 − real2：各 (解剖, 数据集) 的 Train 平均轴 / 平均根→重心方向 / 平均根间偏移方向，逐分支量的 Train IQR，都只由 ref 决定；
-  被评估的集合（sel_ref、real2、任何生成目录）都不在 ref 里。
+Reference partitioning (real-cache write-through, then shared by all executions):
+  real2 = stratified sampling from G1 training set by (anatomy, dataset) case count according to sel_ref — (seed 20261022 + crc32) — "real-to-real" noise baseline control set;
+  ref = G1 training set − real2: per (anatomy, dataset) train mean axis / mean root→centroid direction / mean root-to-root offset direction, branch-wise train IQR, all determined solely by ref;
+  The evaluated sets (sel_ref, real2, any generated directory) are not in ref.
 
-定义（§4；两侧同一函数）：
-  能量分数（只对条件运行，按例配对）：向量 = 全部分支远端点 P0（各样本自己的根系局部坐标，mm）÷ √n_b；
-    ES_i = (1/M)Σ‖X_m − y‖ − 1/(2M(M−1)) Σ_{m≠m'}‖X_m − X_m'‖；M = 1 时散布项无法估计、按 0 计（此时 ES = ‖X − y‖，是 ES 的上偏估计）。
-    另报尺度 = 真实 P0 绕质心的 RMS，及 ES / 尺度。
-  L2-1NNA：锚点中心线（每分支按 t 连折线，不含合成连接锚点）按弧长取 2,048 点（种子 = 样本 id 的 sha256 前 8 位，同 gen_eval.sample_cloud），
-    Chamfer（gen_eval.cd_pair 口径）；「去质心」与「刚性对齐」（去质心 + PCA 主轴旋转，前两轴三阶矩定号、第三轴叉积；不缩放 = P1b 去掉尺度归一）两种；
-    条件运行屏蔽孪生（生成 i 与真实 i 互不作近邻候选），无条件运行不屏蔽；gen_eval.one_nna / one_nna_boot（失败样本按意向生成计为分类正确）。
-  姿态：每例锚点 PCA 主轴 e1（指向根起点→重心一侧定号）与根起点→重心方向 d（同 g5_pose_check.feats）；对该 (解剖, 数据集) 的 ref 平均轴
-    （Σ e1 e1ᵀ 的主特征向量，不分正负）取夹角 0–90°，d 对 ref 平均方向取夹角 0–180°；与真实 sel_ref 双侧比较：W1、|Δp50|、|Δp90|。
-    下限行「真实码 + 同数据集供体位姿」：sel_ref 的局部几何 × 供体 Fr（供体池 = g0_common.train_by_ds() 去掉本例，每例 5 个，rng([crc32(uid), 7])，
-    同 g5_donor_swap_check）。
-  多根布局（n_root ≥ 2 的树）：第 r ≥ 1 个根起点（P3）相对第 0 个根起点的偏移：模长（mm）、与第 0 根弦的夹角、第 r 根弦与第 0 根弦的夹角
-    （以上为局部坐标、与位姿无关）、病人系偏移方向对 ref 平均偏移方向的夹角；与真实比 W1（树等权）。条件运行另报逐例偏移误差
-    （‖Δ_gen − Δ_twin‖ 的例内中位，局部坐标）。
-  穿插（分支级）：树距 ≥ 3 的分支对（排除同一分支、父子、兄弟〔同一非负父〕、祖孙；不同根下的分支计入），两锚点都在内段 t ∈ [0.15, 0.85]，
-    中心距 < 0.5·(r_i + r_j)，r = R / K；每树「卷入分支数 / n_b」；与真实双侧比较（均值、中位、p90、>0 的树占比、W1）；
-    条件运行另报配对差（Wilcoxon）与「真实半径」版（生成锚点 + 孪生的每分支真实半径）。
-  兄弟同侧：恰有 2 个子分支、且自身非根的结点；子分支弦（P0 − P3）绕父弦的方位角，以祖父弦为参考（参考投影长 < 0.1 的跳过）；
-    方位差 < 60° 为同侧（同 scratchpad sibling_coupling.py）；报合并比例。
-  逐分支 W1：长度（三次 Bézier 200 点弧长，mm）、迂曲度（长度 / 弦长）、与父夹角（父远端切向 P0 − P1 对子近端切向 P2 − P3，度）、log s_b；
-    树等权合并分布的 W1 ÷ ref 的树等权 IQR；另报 4 项均值。
-  主分叉占比（g5_topo_asym 的主分叉）：拓扑 分支数占比、叶数占比；几何 中心线长度占比、外框体积占比（g5_topo_asym.geo_share）；W1、|Δp50|、|Δp90|。
-  真实参照：条件运行 = 已完成样本的孪生；无条件运行 = sel_ref 按生成样本的数据集例数分层（不足时按种子抽子集；完整运行即全部 sel_ref）。
+Definition (§4; identical function on both sides):
+  Energy fraction (only for conditional runs, paired by case): vector = all branch distal endpoints P0 (each sample's own root local coordinates, mm) ÷ √n_b;
+    ES_i = (1/M)Σ‖X_m − y‖ − 1/(2M(M−1)) Σ_{m≠m'}‖X_m − X_m'‖. For M = 1 set the unidentifiable spread term to zero. ES = ‖X − y‖ is then biased upward.
+    Reported scale = true P0 RMS about centroid, and ES / scale.
+  L2-1NNA: anchor centerline (piecewise cubic B-spline per branch, excluding synthetic junction anchors) sampled at 2048 arc-length points (seed = first 8 characters of SHA256 of sample id, same as gen_eval.sample_cloud),
+    Chamfer(gen_eval.cd_pair protocol); "decentering" and "rigid alignment" (decentering + PCA axis rotation, sign determined by third-order moments of first two axes, third axis by cross product; no scaling = P1b without scale normalization);
+    Conditional runtime masking of twin samples (exclude i from being a neighbor candidate of true i), no masking under unconditional runtime; gen_eval.one_nna / one_nna_boot (samples with failure are counted as correctly classified by intent).
+  Pose: For each case, anchor PCA principal axis e1 (oriented from root origin → centroid side, labeled accordingly) and root origin → centroid direction d (same as g5_pose_check.feats); the reference average axis for (anatomy, dataset)
+    (The principal eigenvector of Σ e1 e1ᵀ (without sign) has an angle of 0–90°; d has an angle of 0–180° relative to the ref average direction; comparison with true sel_ref on both sides: W1, |Δp50|, |Δp90|.
+    lower bound: "true code + donor pose from same dataset": sel_ref.local_geometry × donor Fr (donor pool = g0_common.train_by_ds() excluding current case, 5 per case, rng([crc32(uid), 7])),
+    as g5_donor_swap_check).
+  Multi-root layout (tree with n_root ≥ 2): offset of the r-th root start point (P3) relative to the 0-th root start point: magnitude (mm), angle with the 0-th chord, angle between the r-th chord and the 0-th chord
+    (Above is the local coordinate (pose-independent), angle between patient coordinate offset direction and ref average offset direction; true-to-expected weight W1 (tree equally weighted). Conditional runtime also reports per-case offset errors
+    (Median (intra-case) of (‖Δ_gen − Δ_twin‖), local coordinates).
+  Interpenetration (branch level): branch pairs with tree distance ≥ 3 (excluding same branch, parent-child, siblings [same non-negative parent], grandparent-grandchild; branch pairs from different roots are counted), both anchors within inner segment t ∈ [0.15, 0.85],
+    Center distance < 0.5·(r_i + r_j), r = R / K; per tree "number of branches involved / n_b"; comparison with real bilateral data (mean, median, p90, proportion of trees with >0, W1);
+    Conditional run paired difference (Wilcoxon) with "true radius" version (generated anchor + twin branch true radius).
+  Sibling on same side: exactly 2 child branches, and node is not root; branch angle (P0 − P3) around parent branch, referenced to grandparent branch (skip if reference projection length < 0.1);
+    Angle difference < 60° indicates same side (same scratchpad sibling_coupling.py); merge ratio.
+  Per-branch W1: length (cubic Bézier 200-point arc length, mm), tortuosity (length / chord length), parent-child angle (parent distal tangent P0−P1 to child proximal tangent P2−P3, degrees), log s_b;
+    Tree equally weighted merged distribution: W1 ÷ ref tree equally weighted IQR; additionally report 4 mean values.
+  Main bifurcation proportion (main bifurcation of g5_topo_asym): topology branch count ratio, leaf count ratio; geometry centerline length ratio, outer boundary volume ratio (g5_topo_asym.geo_share); W1, |Δp50|, |Δp90|.
+  Real reference: conditional run = twin of completed samples; unconditional run = sel_ref stratified by the number of examples in the generated dataset sample (subsample by seed when insufficient; complete run = all sel_ref).
 
-子命令
-  real-cache  解码 G1 训练集 + sel_ref 的真实几何、算逐例特征 → outputs/gen5/eval_l2/cache/real_feats.pkl，ref_split.json。
-  eval        --gen-dir DIR（可重复：多个目录 = 同一批病例的重复样本）--name NAME → outputs/gen5/eval_l2/NAME.json / NAME.md。
-  real2       real2 当作「生成」集合与 sel_ref 比（真实对真实噪声底）→ real2_vs_selref.json / .md。
-  compare     --a NAME --b NAME：两个条件运行逐例配对比较（能量分数、穿插）。
-  summary     汇总目录下全部 JSON → summary.md。
-解释器 nnunet_v4，只用 CPU。
+Subcommands
+  real-cache decode G1 training set + sel_ref true geometry, compute per-case features → outputs/gen5/eval_l2/cache/real_feats.pkl, ref_split.json.
+  eval --gen-dir DIR (repeatable: multiple directories = repeated samples from the same case) --name NAME → outputs/gen5/eval_l2/NAME.json / NAME.md.
+  real2 vs sel_ref (real vs real noise floor) → real2_vs_selref.json / .md.
+  compare --a NAME --b NAME: per-case paired comparison of two conditions (energy score, interleaving).
+  summary: consolidate all JSON files under directory → summary.md.
+Interpreter nnunet_v4, using CPU only.
 """
 import argparse, hashlib, json, os, pickle, re, sys, time, zlib
 
@@ -68,13 +68,13 @@ BANK_TR = ROOT / "outputs/gen4/bank_R12s_B3/Train"
 OUT = ROOT / "outputs/gen5/eval_l2"
 CACHE = OUT / "cache" / "real_feats.pkl"
 SPLIT_FILE = OUT / "ref_split.json"
-K_DEF = 3.0                                                                          # = shape_150000.pt 的 K（diag 里同值，逐例断言）
+K_DEF = 3.0                                                                          # = shape_150000.pt's K (diag with equal values, per case assertion)
 NPTS, ND = 2048, 200
 INNER, XFRAC = (0.15, 0.85), 0.5
 SAME_DEG, REF_MIN = 60.0, 0.1
 NDON, REAL2_SEED, BOOT = 5, 20261022, 1000
 MAIN_AN = ("airway", "pulmonary", "coronary", "liver")
-TD = np.linspace(0.0, 1.0, ND); WB = cb_design(TD, 3, BERN)                          # 第 j 列 ↔ 控制点 P_j（P0 远端 t = 1，P3 近端 t = 0）
+TD = np.linspace(0.0, 1.0, ND); WB = cb_design(TD, 3, BERN)                          # Column j ↔ control point P_j (P0 distal t = 1, P3 proximal t = 0)
 SID_RE = re.compile(r"^(?P<kind>[A-Za-z0-9]+)_(?P<an>" + "|".join(C1.AN_ORDER) + r")_(?:t[0-9.]+_)?(?P<i>\d{4})(?:_m(?P<m>\d+))?$")
 
 
@@ -91,15 +91,15 @@ def unit(V):
 
 
 def rb_of(sb):
-    """每分支半径 = 解码所用：const_rprof → exp(clip(log s_b, −6, 6))。"""
+    """branch_radius = decoded: const_rprof → exp(clip(log s_b, -6, 6))."""
     return np.exp(np.clip(np.log(np.asarray(sb, np.float64)), -6.0, 6.0))
 
 
 # ------------------------------------------------------------------------------------------------
-# 逐例特征（真实与生成同一函数）
+# Per-case features (real and generated same function)
 # ------------------------------------------------------------------------------------------------
 def pose_feats(par, C, own):
-    """= g5_pose_check.feats。"""
+    """= g5_pose_check.feats."""
     m = own >= 0; P = C[m]; c = P.mean(0); X = P - c; w, U = np.linalg.eigh(np.cov(X.T)); e1 = U[:, -1]
     roots = np.where(np.asarray(par) < 0)[0]; r0 = C[own == roots[0]]
     d = c - r0[0] if len(r0) else X[0]
@@ -127,7 +127,7 @@ def rigid_pca(X):
 
 
 def crossing(par, C, own, tt, r_anchor):
-    """→ (卷入分支数 / n_b, 卷入分支数, 违规分支对数)。"""
+    """→ (involved_branch_count / n_b, involved_branch_count, violated_branch_pairs)."""
     from scipy.spatial import cKDTree
     par = np.asarray(par, np.int64); n = len(par)
     m = (own >= 0) & np.isfinite(tt) & (tt >= INNER[0]) & (tt <= INNER[1])
@@ -214,7 +214,7 @@ def feats(sid, an, ds, par, D, sb, C, R, own, tt, K, Fr, o, full=True):
 
 
 # ------------------------------------------------------------------------------------------------
-# 真实缓存
+# True cache
 # ------------------------------------------------------------------------------------------------
 def real_job(args):
     uid, full = args
@@ -238,13 +238,13 @@ def make_split():
             rng = np.random.default_rng([REAL2_SEED, crc(an), crc(ds)]); pick += [pool[i] for i in sorted(rng.choice(len(pool), k, replace=False))]
         real2[an] = [u for u in tr if u in set(pick)]
     ref = {an: [u for u in sp["train"][an] if u not in set(real2[an])] for an in C1.AN_ORDER}
-    return dict(rule="real2 = G1 训练集按 sel_ref 的 (解剖, 数据集) 例数分层抽取（rng([20261022, crc32(解剖), crc32(数据集)])，不放回，保持原顺序）；ref = G1 训练集 − real2",
+    return dict(rule="real2 = G1 training set stratified sampling by (anatomy, dataset) case count according to sel_ref (rng([20261022, crc32(anatomy), crc32(dataset)]), without replacement, preserving original order); ref = G1 training set − real2",
                 real2=real2, ref=ref, sel_ref={an: list(sp["sel_ref"][an]) for an in C1.AN_ORDER},
                 n={k: {an: len(v[an]) for an in C1.AN_ORDER} for k, v in (("real2", real2), ("ref", ref))})
 
 
 def ref_stats(F, split):
-    """ref 集合 → 每 (解剖, 数据集) 的平均轴 / 平均根→重心方向 / 平均偏移方向，每解剖逐分支量的树等权 IQR。"""
+    """ref collection → average axis / average root → centroid direction / average offset direction, per anatomy sequentially branching quantity of tree with equal weight IQR."""
     axes, iqr = {}, {}
     for an in C1.AN_ORDER:
         rs = [F[u] for u in split["ref"][an]]
@@ -261,7 +261,7 @@ def ref_stats(F, split):
 
 
 def floor_rows(F, split):
-    """「真实码 + 同数据集供体位姿」：sel_ref 每例 5 个供体 Fr（同 g5_donor_swap_check）。→ {uid: [(e1_world, d_world)…]}。"""
+    """"real_code + same_dataset_donor_pose: sel_ref per_case 5 donor Fr (same g5_donor_swap_check) → {uid: [(e1_world, d_world)...]}."""
     by_ds = G.train_by_ds(); frames = {}; out = {}
     def fr(u):
         if u not in frames:
@@ -287,26 +287,26 @@ def cmd_real_cache(a):
     with Pool(a.workers) as pool:
         res = pool.map(real_job, jobs, chunksize=4)
     F = {f["uid"]: f for f in res}
-    rc = max(f["r_check"] for f in res); assert rc < 1e-5, f"R / K 与 s_b 不一致：{rc}"
+    rc = max(f["r_check"] for f in res); assert rc < 1e-5, f"R / K is inconsistent with s_b: {rc}"
     axes, iqr = ref_stats(F, split); fl = floor_rows(F, split)
     meta = dict(script_sha256=sha(__file__), split_sha256=sha(SPLIT_FILE), n=len(F), wall_s=round(time.time() - t0, 1), time=time.strftime("%Y-%m-%d %H:%M:%S"),
                 r_check_max=rc)
     CACHE.parent.mkdir(parents=True, exist_ok=True)
     with open(CACHE, "wb") as fh:
         pickle.dump(dict(meta=meta, split=split, F=F, axes=axes, iqr=iqr, floor=fl), fh, protocol=5)
-    print(f"[real-cache] {len(F)} 例，{meta['wall_s']} s → {CACHE}", flush=True)
+    print(f"[real-cache] {len(F)} cases, {meta['wall_s']} s → {CACHE}", flush=True)
 
 
 def load_cache():
     with open(CACHE, "rb") as fh:
         c = pickle.load(fh)
     if c["meta"]["script_sha256"] != sha(__file__):
-        raise SystemExit("真实缓存是旧版脚本算的（sha256 不符）：先重跑 real-cache")
+        raise SystemExit("Real cache was calculated by the old script (SHA256 mismatch): rerun real-cache")
     return c
 
 
 # ------------------------------------------------------------------------------------------------
-# 生成目录
+# generation directory
 # ------------------------------------------------------------------------------------------------
 def load_rows(gen_dir):
     rows = {}
@@ -318,7 +318,7 @@ def load_rows(gen_dir):
             try:
                 r = json.loads(line)
             except json.JSONDecodeError:
-                continue                                                              # 正在写的半行
+                continue                                                              # Being written half-line
             rows[r["sid"]] = r
     return rows
 
@@ -338,7 +338,7 @@ def gen_job(args):
         m = own >= 0; Wt = cb_design(tt[m], 3, BERN); Pw = np.einsum("ak,akc->ac", Wt, D[own[m]]) @ Fr + o
         err = float(np.abs(Pw - C[m]).max()) if m.any() else 0.0
         if err > 0.01:
-            return dict(sid=sid, an=an, error=f"锚点与局部曲线 @ Fr + o 不符（{err:.3g} mm）：位姿归属错")
+            return dict(sid=sid, an=an, error=f"Anchor and local curve @ Fr + o do not match ({err:.3g} (mm): pose assignment error")
         f = feats(sid, an, ds, par, D, sb, C, R, own, tt, K, Fr, o, True); f["pose_err_mm"] = err
         if cond:
             tw = G4.GB.load_tree(BANK_TR / f"{twin}.npz"); assert np.array_equal(tw["par"].astype(np.int64), par), sid
@@ -349,7 +349,7 @@ def gen_job(args):
 
 
 def collect(gen_dirs, sel, workers):
-    """→ (cases {an: {i: dict(twin, ds, samples [feats], fail)}}, cond, info)。多个目录 = 重复样本。"""
+    """→ (cases {an: {i: dict(twin, ds, samples [feats], fail)}}, cond, info). Multiple directories = repeated samples."""
     jobs, cases, info, kinds = [], {}, dict(n_rows=0, n_fail_rows=0, n_skip_recon=0, n_no_diag=0, n_partial_pending=0), set()
     for di, gd in enumerate(gen_dirs):
         gd = Path(gd); rows = load_rows(gd); info["n_rows"] += len(rows)
@@ -371,7 +371,7 @@ def collect(gen_dirs, sel, workers):
                 c["fail"] += 1; info["n_no_diag"] += 1; continue
             info["n_skip_recon"] += int("skip_recon" in r)
             jobs.append((str(p), f"{sid}" if len(gen_dirs) == 1 else f"{sid}@{di}", an, ds, cond, twin, r.get("donor")))
-    assert len(kinds) == 1, "一个运行里条件与无条件混在一起"
+    assert len(kinds) == 1, "Conditional and unconditional states mixed in a run"
     with Pool(workers) as pool:
         res = pool.map(gen_job, jobs, chunksize=2)
     for (p, sid, an, ds, cond, twin, donor), f in zip(jobs, res):
@@ -385,7 +385,7 @@ def collect(gen_dirs, sel, workers):
 
 
 # ------------------------------------------------------------------------------------------------
-# 比较
+# comparison
 # ------------------------------------------------------------------------------------------------
 def pooled(arrs):
     xs, ws = [], []
@@ -406,7 +406,7 @@ def r_(x, d=3):
 
 
 def cmp(a, b, d=2):
-    """两侧（被评估 a，真实 b）一维分布：p10/50/90、W1、|Δp50|、|Δp90|。"""
+    """Bilateral (assessed a, true b) one-dimensional distribution: p10/50/90, W1, |Δp50|, |Δp90|."""
     a = np.asarray([x for x in a if np.isfinite(x)], np.float64); b = np.asarray([x for x in b if np.isfinite(x)], np.float64)
     if not len(a) or not len(b):
         return dict(n=int(len(a)), n_real=int(len(b)))
@@ -430,7 +430,7 @@ def matched_real(an, cnt, sel_by_ds):
         if k >= len(pool):
             out += pool
             if k > len(pool):
-                note.append(f"{ds}: 生成 {k} > sel_ref {len(pool)}")
+                note.append(f"{ds}: generate {k} > sel_ref {len(pool)}")
         else:
             rng = np.random.default_rng([REAL2_SEED, crc(an), crc(ds), 1]); out += [pool[i] for i in sorted(rng.choice(len(pool), k, replace=False))]
     return out, note
@@ -458,7 +458,7 @@ def nna(gcl, gvalid, rcl, twin, workers, seed):
 
 
 def mr_rows(f, axes):
-    """多根树 → 每个 r ≥ 1 的 (偏移 mm, 偏移与第 0 根弦夹角, 第 r 根弦与第 0 根弦夹角, 病人系偏移方向与 ref 平均偏移方向夹角)。"""
+    """Multi-root tree → each r ≥ 1: (offset mm, offset angle w.r.t. chord 0, chord r angle w.r.t. chord 0, patient offset direction angle w.r.t. ref average offset direction)."""
     if f["n_root"] < 2:
         return None
     off = f["P3l"][1:] - f["P3l"][0]; c0 = f["chl"][0]; ref = axes.get(f"{f['an']}|{f['ds']}", {}).get("off")
@@ -487,7 +487,7 @@ def evaluate(cases, cond, cache, workers, label):
         Gs = [f for c in cs for f in c["samples"]]
         B["n"] = dict(cases=len(cs), samples=len(Gs), fail=int(sum(c["fail"] for c in cs)), M_max=M, M_min=min(len(c["samples"]) + c["fail"] for c in cs),
                       real=len(R), real_note=note)
-        # 1. 能量分数
+        # 1. Energy fraction
         if cond:
             es = []
             for c, r in zip(cs, R):
@@ -500,7 +500,7 @@ def evaluate(cases, cond, cache, workers, label):
             B["ES"] = dict(n=len(E), mean=r_(E[:, 0].mean()), median=r_(np.median(E[:, 0])), p90=r_(np.percentile(E[:, 0], 90)),
                            rel_mean=r_(E[:, 1].mean(), 4), rel_median=r_(np.median(E[:, 1]), 4), scale_median=r_(np.median(E[:, 2]), 2),
                            ci95_mean=[r_(x) for x in np.percentile([np.random.default_rng([7, b]).choice(E[:, 0], len(E)).mean() for b in range(2000)], [2.5, 97.5])],
-                           spread_term="M = 1：散布项无法估计、按 0 计（ES = E‖X − y‖，上偏）" if M == 1 else f"M = {M}：无偏散布项") if len(E) else dict(n=0)
+                           spread_term="M = 1: dispersion term cannot be estimated, set to 0 (ES = E‖X − y‖, upward bias)" if M == 1 else f"M = {M}: Unbiased dispersion term") if len(E) else dict(n=0)
         # 2. L2-1NNA
         B["L2_1NNA"] = {}
         for mode in ("cloud_c", "cloud_r"):
@@ -515,7 +515,7 @@ def evaluate(cases, cond, cache, workers, label):
                     break
             B["L2_1NNA"]["centred" if mode == "cloud_c" else "rigid"] = res[0] if len(res) == 1 else dict(per_rep=res, acc_mean=r_(np.mean([x["acc"] for x in res]), 1))
         B["L2_1NNA"]["twin_masked"] = bool(cond)
-        # 3. 姿态
+        # 3. Attitude
         def angs(fs):
             ax, rc = [], []
             for f in fs:
@@ -537,7 +537,7 @@ def evaluate(cases, cond, cache, workers, label):
             a1, a2 = angs(g_); b1, b2 = angs(r2); c1, c2 = fangs([f["uid"] for f in r2])
             P["by_ds"][ds] = dict(axis=cmp(a1, b1, 1), r2c=cmp(a2, b2, 1), floor_axis=cmp(c1, b1, 1), floor_r2c=cmp(c2, b2, 1), n_ref_train=axes[f"{an}|{ds}"]["n"])
         B["pose"] = P
-        # 4. 多根布局
+        # 4. Multi-root layout
         gm = [x for x in (mr_rows(f, axes) for f in Gs) if x is not None]; rm = [x for x in (mr_rows(f, axes) for f in R) if x is not None]
         MR = dict(multi_frac=r_(np.mean([f["n_root"] >= 2 for f in Gs]) if Gs else np.nan), multi_frac_real=r_(np.mean([f["n_root"] >= 2 for f in R])),
                   n_multi=len(gm), n_multi_real=len(rm))
@@ -555,7 +555,7 @@ def evaluate(cases, cond, cache, workers, label):
                     errs.append(e); mags.append(np.median(np.linalg.norm(offr, axis=1))); per_case.setdefault(c["twin"], {})["root_off_err_mm"] = r_(e, 2)
                 MR["per_case_off_err_mm"] = dict(n=len(errs), p50=r_(np.median(errs), 1), p90=r_(np.percentile(errs, 90), 1), real_off_p50=r_(np.median(mags), 1))
         B["multiroot"] = MR
-        # 5. 穿插
+        # 5. Interpenetration
         gx = np.array([f["cross"][0] for f in Gs]); rx = np.array([f["cross"][0] for f in R])
         X = dict(gen=dict(mean=r_(gx.mean(), 4), median=r_(np.median(gx), 4), p90=r_(np.percentile(gx, 90), 4), frac_any=r_(np.mean(gx > 0))),
                  real=dict(mean=r_(rx.mean(), 4), median=r_(np.median(rx), 4), p90=r_(np.percentile(rx, 90), 4), frac_any=r_(np.mean(rx > 0))),
@@ -574,13 +574,13 @@ def evaluate(cases, cond, cache, workers, label):
             X["true_radius"] = dict(mean=r_(pc[:, 1].mean(), 4), median=r_(np.median(pc[:, 1]), 4), frac_any=r_(np.mean(pc[:, 1] > 0)), W1=r_(w1(pc[:, 1], pc[:, 2]), 4),
                                     mean_diff=r_((pc[:, 1] - pc[:, 2]).mean(), 4), wilcoxon_p=wx(pc[:, 1] - pc[:, 2]))
         B["crossing"] = X
-        # 6. 兄弟同侧
+        # 6. siblings same side
         ge, gs_ = sum(f["sib"]["n_elig"] for f in Gs), sum(f["sib"]["n_same"] for f in Gs); re_, rs_ = sum(f["sib"]["n_elig"] for f in R), sum(f["sib"]["n_same"] for f in R)
         fg = gs_ / ge if ge else np.nan; fr_ = rs_ / re_ if re_ else np.nan
         dg, _ = pooled([f["sib"]["dphi"] for f in Gs]); dr, _ = pooled([f["sib"]["dphi"] for f in R])
         B["sibling"] = dict(frac=r_(fg, 4), frac_real=r_(fr_, 4), abs_diff=r_(abs(fg - fr_), 4), n_elig=ge, n_elig_real=re_,
                             dphi_median=r_(np.median(dg), 1) if len(dg) else None, dphi_median_real=r_(np.median(dr), 1) if len(dr) else None)
-        # 7. 逐分支 W1 / IQR
+        # 7. Branch-wise W1 / IQR
         BW = {}
         for k in ("length", "tort", "ang_par", "logsb"):
             xa, wa = pooled([f["br"][k] for f in Gs]); xb, wb = pooled([f["br"][k] for f in R])
@@ -588,10 +588,10 @@ def evaluate(cases, cond, cache, workers, label):
         BW["mean4"] = r_(np.mean([BW[k] for k in ("length", "tort", "ang_par", "logsb")]), 4) if all(BW[k] is not None for k in ("length", "tort", "ang_par", "logsb")) else None
         BW["iqr_ref"] = {k: r_(v, 4) for k, v in iqr[an].items()}
         B["branch_W1"] = BW
-        # 8. 主分叉占比
+        # 8. Main bifurcation ratio
         B["main_split"] = {k: cmp([f["split"][k] for f in Gs], [f["split"][k] for f in R], 3) for k in ("topo_branch", "topo_leaf", "geo_len", "geo_vol")}
         out[an] = B
-        print(f"  [{label}] {an}：样本 {len(Gs)}，失败 {B['n']['fail']}，真实 {len(R)}", flush=True)
+        print(f"  [{label}] {an}: samples {len(Gs)}, failure {B['n']['fail']}, real {len(R)}", flush=True)
     return out, per_case
 
 
@@ -608,23 +608,23 @@ def fmt(x, d=2):
 
 
 def md_table(name, js):
-    L = [f"# {name}（{js['kind']}；码层 L2 / 姿态评估，g5_eval_l2.py；描述性，Train）", "",
-         f"- 生成目录：{', '.join(js['meta'].get('gen_dirs', ['—']))}；时间 {js['meta'].get('time')}；评估脚本 sha256 {js['meta'].get('script_sha256', '')[:12]}…", "",
-         "| 解剖 | 样本 / 失败 / 真实 | ES 均值（中位）mm | ES / 尺度 | 1NNA 去质心 / 刚性 | 主轴 W1° 本 ｜ 下限 | 根→重心 W1° 本 ｜ 下限 | 主轴 p50° 本 / 真 | "
-         "穿插 均值 本 / 真（W1） | 穿插·真实半径 | 兄弟同侧 本 / 真 | 逐分支 W1/IQR 均值 | 主分叉体积占比 p50 本 / 真 | 根间偏移 W1 mm（p50 本 / 真）| 逐例偏移误差 p50 mm |",
+    L = [f"# {name} ({js['kind']}; Code level L2 / Attitude assessment, g5_eval_l2.py; descriptive, Train)", "",
+         f"- Generate directory: {', '.join(js['meta'].get('gen_dirs', ['—']))}; time {js['meta'].get('time')}; sha256 evaluation script {js['meta'].get('script_sha256', '')[:12]}…", "",
+         "| anatomy| sample / failure / true| ES mean (median) mm| ES / Scale| 1NNA decenter / rigid| Main axis W1° this | lower limit| Root → Center of gravity W1° This | Lower limit| main axis p50° true / primary| "
+         "Interleave mean this / true (W1) | Interlaced · True Radius | siblings same side true / true | branch-wise W1/IQR mean | main bifurcation volume ratio p50 real / true | Lateral offset W1 mm (p50 true/own)| Per-case offset error p50 mm |",
          "|" + "---|" * 15]
     for an, B in js["by_anat"].items():
         es = B.get("ES", {}); nn = B["L2_1NNA"]; p = B["pose"]["pooled"]; x = B["crossing"]; s = B["sibling"]; mr = B["multiroot"]
         acc = lambda v: fmt(v.get("acc", v.get("acc_mean")), 1)
         tr = x.get("true_radius", {}); ms = B["main_split"]["geo_vol"]; off = mr.get("off_mm", {}); pce = mr.get("per_case_off_err_mm", {})
-        L.append(f"| {an} | {B['n']['samples']} / {B['n']['fail']} / {B['n']['real']} | {fmt(es.get('mean'))}（{fmt(es.get('median'))}） | {fmt(es.get('rel_mean'), 3)} | "
-                 f"{acc(nn['centred'])} / {acc(nn['rigid'])} | {fmt(p['axis'].get('W1'), 1)} ｜ {fmt(p['floor_axis'].get('W1'), 1)} | {fmt(p['r2c'].get('W1'), 1)} ｜ {fmt(p['floor_r2c'].get('W1'), 1)} | "
+        L.append(f"| {an} | {B['n']['samples']} / {B['n']['fail']} / {B['n']['real']} | {fmt(es.get('mean'))} ({fmt(es.get('median'))}) | {fmt(es.get('rel_mean'), 3)} | "
+                 f"{acc(nn['centred'])} / {acc(nn['rigid'])} | {fmt(p['axis'].get('W1'), 1)} | {fmt(p['floor_axis'].get('W1'), 1)} | {fmt(p['r2c'].get('W1'), 1)} | {fmt(p['floor_r2c'].get('W1'), 1)} | "
                  f"{fmt((p['axis'].get('q') or [None, None])[1], 1)} / {fmt((p['axis'].get('q_real') or [None, None])[1], 1)} | "
-                 f"{fmt(x['gen']['mean'], 4)} / {fmt(x['real']['mean'], 4)}（{fmt(x['W1'], 4)}） | {fmt(tr.get('mean'), 4)} | {fmt(s['frac'], 3)} / {fmt(s['frac_real'], 3)} | "
+                 f"{fmt(x['gen']['mean'], 4)} / {fmt(x['real']['mean'], 4)} ({fmt(x['W1'], 4)}) | {fmt(tr.get('mean'), 4)} | {fmt(s['frac'], 3)} / {fmt(s['frac_real'], 3)} | "
                  f"{fmt(B['branch_W1'].get('mean4'), 3)} | {fmt((ms.get('q') or [None, None])[1], 3)} / {fmt((ms.get('q_real') or [None, None])[1], 3)} | "
-                 f"{fmt(off.get('W1'), 1)}（{fmt(off.get('p50'), 1)} / {fmt(off.get('p50_real'), 1)}） | {fmt(pce.get('p50'), 1)} |")
-    L += ["", "口径：ES = 全部分支远端点（局部根系坐标）÷ √n_b 的能量分数，M = 1 时散布项按 0 计（上偏）；1NNA 理想 50，条件运行屏蔽孪生；"
-          "W1 双侧（越小越像真实），「下限」= 真实码 + 同数据集供体位姿；穿插 = 每树卷入分支占比（树距 ≥ 3、内段、d < 0.5(r_i + r_j)）。全文定义见脚本说明。"]
+                 f"{fmt(off.get('W1'), 1)} ({fmt(off.get('p50'), 1)} / {fmt(off.get('p50_real'), 1)}) | {fmt(pce.get('p50'), 1)} |")
+    L += ["", "Protocol: ES = endpoint(s) of all branches (local root coordinate) ÷ √n_b energy fraction, M = 1 sets dispersion term to 0 (upper bias); 1NNA ideal 50, conditional runtime twin shielding; "
+          "W1 bilateral (smaller is more realistic), ’lower bound’ = real code + donor pose from same dataset; interlacing = proportion of branches involved per tree (tree distance ≥ 3, internal segment, d < 0.5(r_i + r_j)). Full definition see script comments."]
     return L
 
 
@@ -632,10 +632,10 @@ def cmd_eval(a):
     t0 = time.time(); cache = load_cache(); sel = cache["split"]["sel_ref"]
     cases, cond, info = collect(a.gen_dir, sel, a.workers)
     out, per_case = evaluate(cases, cond, cache, a.workers, a.name)
-    meta = dict(section="G5 设计稿 v1 §4 / §6 B0：码层 L2 与姿态评估（描述性，Train sel_ref，证据等级 4）", script_sha256=sha(__file__), cache_meta=cache["meta"],
+    meta = dict(section="G5 Design Draft v1 §4 / §6 B0: Code Level L2 and Posture Assessment (descriptive, Train sel_ref, evidence grade 4)", script_sha256=sha(__file__), cache_meta=cache["meta"],
                 gen_dirs=[str(Path(g).resolve().relative_to(ROOT)) if str(Path(g).resolve()).startswith(str(ROOT)) else str(g) for g in a.gen_dir],
                 info=info, wall_s=round(time.time() - t0, 1), time=time.strftime("%Y-%m-%d %H:%M:%S"))
-    write(a.name, "条件（真实拓扑）" if cond else "无条件", out, per_case, meta)
+    write(a.name, "Condition (true topology)" if cond else "unconditional", out, per_case, meta)
 
 
 def cmd_real2(a):
@@ -644,9 +644,9 @@ def cmd_real2(a):
         for i, u in enumerate(cache["split"]["real2"][an]):
             cases.setdefault(an, {})[i] = dict(twin=None, ds=F[u]["ds"], samples=[F[u]], fail=0)
     out, per_case = evaluate(cases, False, cache, a.workers, "real2")
-    meta = dict(section="真实对真实噪声底：real2（G1 训练集分层子集）对 sel_ref", script_sha256=sha(__file__), cache_meta=cache["meta"], gen_dirs=["real2（缓存）"],
+    meta = dict(section="real2 (G1 training set stratified subset) vs sel_ref", script_sha256=sha(__file__), cache_meta=cache["meta"], gen_dirs=["real2 (cache)"],
                 wall_s=round(time.time() - t0, 1), time=time.strftime("%Y-%m-%d %H:%M:%S"))
-    write("real2_vs_selref", "真实对真实（无条件口径）", out, per_case, meta)
+    write("real2_vs_selref", "Real-to-real (unconditional protocol)", out, per_case, meta)
 
 
 def cmd_compare(a):
@@ -661,12 +661,12 @@ def cmd_compare(a):
             d = np.array([A["per_case"][k][key] - B_["per_case"][k][key] for k in u])
             res.setdefault(key, {})[an] = dict(n=len(u), mean_diff=r_(d.mean(), 4), median_diff=r_(np.median(d), 4), frac_a_lower=r_(np.mean(d < 0)),
                                               wilcoxon_p=r_(wilcoxon(d).pvalue, 4) if np.any(d != 0) else None)
-    p = OUT / f"compare_{a.a}__vs__{a.b}.json"; p.write_text(json.dumps(dict(a=a.a, b=a.b, diff="a − b，按孪生 uid 配对", by=res), indent=1, ensure_ascii=False))
+    p = OUT / f"compare_{a.a}__vs__{a.b}.json"; p.write_text(json.dumps(dict(a=a.a, b=a.b, diff="a − b, pair by twin uid", by=res), indent=1, ensure_ascii=False))
     print(json.dumps(res, ensure_ascii=False))
 
 
 def cmd_summary(a):
-    L = ["# G5 B0 码层 L2 / 姿态评估汇总（描述性，Train sel_ref，证据等级 4）", ""]
+    L = ["# G5 B0 code level L2 / Attitude assessment summary (descriptive, Train sel_ref, evidence grade 4)", ""]
     for p in sorted(OUT.glob("*.json")):
         if p.name.startswith(("compare_", "ref_split")):
             continue

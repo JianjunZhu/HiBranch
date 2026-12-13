@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
-"""§82.42.78 B（= §82.42.76 第 2 步）：框架 D 的采样时互斥引导（不重训）。新文件；不改 g5_diff / g5_gen_adapt / g5_sample 的采样逻辑。
+"""§82.42.78 B (= §82.42.76 Step 2): Sampling guidance exclusivity for frame D (no retraining). New file; no modification to g5_diff / g5_gen_adapt / g5_sample sampling logic.
 
-罚项（每棵树）：P = Σ_{树距 ≥ 3 的分支对 (i, j)} Σ_{内段点对} relu(m·(r_i + r_j) − d)²，m = 0.5；
-  内段点 = 每分支三次 Bézier 在 t ∈ [0.15, 0.85] 上等距 8 点（g5_torch.inner_points，与 g5_torch.crowding 同）；
-  d = 两点欧氏距离（mm，R12Decoder 根坐标系；距离与刚体位姿无关）；r = 该分支 s_b（mm）；
-  「树距 ≥ 3」= 排除同一分支、父子、兄弟（同一非超根父）、祖孙（g5_torch._excluded(grand=True)；不同根下的分支计入），与 g5_eval_l2.crossing 的排除集合相同；
-  每个无序点对只计一次。d、r 都由 g5_torch.R12Decoder 从 x̂₀ 解码（float64），梯度经 z 与 log s_b 回传。
-引导（DDIM 每一步，在 x̂₀ 截断与已知元素替换之后、自条件特征与 ε 之前）：
-  x̂₀ ← x̂₀ − w · ∇P / (‖∇P‖ + ε) · σ_t，‖·‖ 为该树全部元素的 2-范数，σ_t = sc.sn[t]，ε = 1e-12；随后重新截到 ±clip、已知元素重新置回。
-  P = 0 的树不变。w = 0 时不计算罚项，逐运算等同 g5_diff.ddim（小批量核对逐位相同）。
-  旋钮只有 w（knobs["guide_w"]）。引导后的样本不再对应模型的似然，比特只报未引导的上界。
-接口：g5_sample.py ... --gen g5_guide --ckpt <D 的 best.pt> --knobs '{"eta": 0, "guide_w": 1}'（其余同 g5_gen_adapt 的 D）。
-  每批的罚项读数（引导前第一步 / 最后一步的 P 与「有重叠的点对数」）追加写到环境变量 G5_GUIDE_REC 指定的 jsonl（未设则不写）。
-w 的选择规则（读数之前写定，2026-10-23 11:5x；§82.42.76 第 2 步「肺 + 肝 穿插比相对真实最接近 1，且几何层主键不比 w = 0 差 5 % 以上」的操作化）：
-  穿插比 = g5_eval_l2 eval JSON 里该解剖 crossing 的「生成均值 / 真实均值」（§82.42.75 次读数表的同一量）；
-  接近度 = (|ln 穿插比_肺| + |ln 穿插比_肝|) / 2；候选 = L2 主键 ≤ 1.05 × L2 主键(w = 0) 的 w；取接近度最小者，并列取较小的 w。
-解释器 nnunet_v4。只读 Train（condT / 整链 s = 100）；Val 只在 FREEZE_G5_FINAL 登记之后由 g5_sample 的门放行。
+Penalty (per tree): P = Σ_{branch pairs (i,j) with tree distance ≥ 3} Σ_{internal segment point pairs} relu(m·(r_i + r_j) − d)², m = 0.5;
+  inner_points = 8 equally spaced points of cubic Bézier curves on each branch at t ∈ [0.15, 0.85] (g5_torch.inner_points, same as g5_torch.crowding);
+  d = Euclidean distance between two points (mm, R12Decoder root coordinate system; distance is independent of rigid body pose); r = length of this branch s_b (mm);
+  "tree_dist >= 3 = exclude same branch, parent-child, siblings (same non-root parent), grandparent (g5_torch._excluded(grand=True)); different-root branches are included, same as g5_eval_l2.crossing exclusion set;
+  Each unordered pair is counted only once. d and r are decoded from ŵ₀ by g5_torch.R12Decoder (float64), gradients are backpropagated through z and log s_b.
+guidance (DDIM at each step, truncation of ŵ₀ with known elements replacement before self-conditioned features and ε):
+  x̂₀ ← x̂₀ − w · ∇P / (‖∇P‖ + ε) · σ_t, ‖·‖ is the 2-norm of all elements in the tree, σ_t = sc.sn[t], ε = 1e-12; then clip to ±clip, and reassign known elements.
+  Trees unchanged when P = 0. No penalty term computed when w = 0; element-wise operation equivalent to g5_diff.ddim (batch check of element-wise equality).
+  The knob is only w (knobs["guide_w"]). Samples after guidance no longer correspond to the model's likelihood; bits report only the upper bound of the unguided case.
+interface: g5_sample.py ... --gen g5_guide --ckpt <D's best.pt> --knobs '{"eta": 0, "guide_w": 1}' (rest same as g5_gen_adapt's D).
+  The penalty score per batch (first/last step P value divided by "number of overlapping point pairs") is appended to the JSONL file specified by environment variable G5_GUIDE_REC (no write if not set).
+Rule for selecting w (fixed prior to reading, 2026-10-23 11:5x; §82.42.76 Step 2 "lung + liver crossover ratio most closely approximates 1, and geometry layer primary key is not worse than w = 0 by more than 5%"):
+  Crossing ratio = g5_eval_l2 eval JSON entry for anatomy crossing's "generated mean / true mean" (same quantity in §82.42.75 reading table);
+  Proximity = (|ln insertion ratio_lung| + |ln insertion ratio_liver|) / 2; candidate = L2 primary key ≤ 1.05 × L2 primary key (w = 0) with w; select the one with minimum proximity; in ties, select smaller w.
+Interpreter nnunet_v4. Read-only Train (condT / full chain s = 100); Val only granted by g5_sample gate after FREEZE_G5_FINAL.
 """
 import hashlib, json, os, sys
 from pathlib import Path
@@ -34,7 +34,7 @@ def _sha(p):
 
 
 def penalty(dec, b, x0, mfac=MFAC, npts=NPTS):
-    """x0 (B, T, D) 标准化（float64，可带梯度）→ (P (B,) 可微, n_pairs (B,) 重叠点对数)。"""
+    """x0 (B, T, D) -> (P (B,) differentiable, n_pairs (B,) number_of_overlapping_pairs)."""
     import g5_torch as GT
     g = dec(x0, b, mode="jump"); X = GT.inner_points(g["Pl"], npts); sb = g["sb"]; br = g["br"]; gp = b["gpar"]
     B = x0.shape[0]; out = []; npair = []
@@ -44,10 +44,10 @@ def penalty(dec, b, x0, mfac=MFAC, npts=NPTS):
             out.append(x0.new_zeros(())); npair.append(0); continue
         T = n + 1
         Xi = X[i, 1:T].reshape(-1, 3); ri = sb[i, 1:T].repeat_interleave(npts); bi = torch.arange(n, device=x0.device).repeat_interleave(npts)
-        allowed = ~GT._excluded(gp[i:i + 1, :T], T, True)[0, 1:, 1:]                  # (n, n) 分支级：树距 ≥ 3
-        with torch.no_grad():                                                       # 候选点对：按行分块（大树 > 10⁴ 点时控制显存）
+        allowed = ~GT._excluded(gp[i:i + 1, :T], T, True)[0, 1:, 1:]                  # (branch level: n, n): tree distance ≥ 3
+        with torch.no_grad():                                                       # Candidate point pairs: chunk by row (control GPU memory when tree > 10^4 points)
             Xd = Xi.detach(); rd = ri.detach(); N = len(Xd); col = torch.arange(N, device=x0.device); ps, qs = [], []
-            for s0 in range(0, N, 1024):                                            # 距离 = 直接求差的平方和（GT._pdist：GPU 广播 / CPU cdist 直接算法，同一数值）
+            for s0 in range(0, N, 1024):                                            # distance = squared sum of direct differences (GT._pdist: GPU broadcasting / CPU cdist direct algorithm, same value)
                 e0 = min(N, s0 + 1024)
                 Dm = GT._pdist(Xd[s0:e0], Xd)
                 c = (Dm < mfac * (rd[s0:e0, None] + rd[None, :])) & allowed[bi[s0:e0]][:, bi] & (col[None, :] > col[s0:e0, None])
@@ -61,7 +61,7 @@ def penalty(dec, b, x0, mfac=MFAC, npts=NPTS):
 
 
 def guide_step(dec, b, x0, sig, w, em):
-    """一次引导：→ (新 x̂₀（未截断、未置已知）, P (B,) 引导前, n_pairs)。"""
+    """One guidance: → (new x̂₀ (untruncated, unknown), P (B,), guidance before, n_pairs)."""
     x = x0.detach().clone().requires_grad_(True)
     with torch.enable_grad():
         P, npair = penalty(dec, b, x)
@@ -74,14 +74,14 @@ STATS = []
 
 
 def make_ddim(GD, w):
-    """返回与 g5_diff.ddim 同签名的函数：w > 0 时插入引导步；w = 0 时直接调用原函数。"""
+    """Return function with same signature as g5_diff.ddim: insert guidance steps when w > 0; directly call original function when w = 0."""
     orig = GD.ddim
     if w == 0:
         return orig
     DF, ZD, amp, sc_feats = GD.DF, GD.ZD, GD.amp, GD.sc_feats
 
     def ddim(model, dec, sc, b, xT, steps, eta=0.0, zs=None, cv=None, known=None, kmask=None, keps=None, geo_exact=False):
-        # = g5_diff.ddim 逐行，另加「引导」一段（标 ★）
+        # = g5_diff.ddim step by step, additionally add a "guidance" section (★)
         dev = xT.device; m = b["em"].double(); x = xT.double() * m; B = x.shape[0]; ts = DF.ddim_steps(steps, sc.T); cl = model.clip
         with amp(dev):
             model.set_topo(b)
@@ -91,7 +91,7 @@ def make_ddim(GD, w):
         if known is not None:
             known = known.double() * m; kmask = kmask & b["em"]; keps = (keps if keps is not None else torch.zeros_like(known)).double()
         if geo_exact:
-            assert known is not None and model.geo_tok is not None, "geo_exact 需要 known 与以 --geo-drop 训练的模型"
+            assert known is not None and model.geo_tok is not None, "geo_exact requires known and a model trained with --geo-drop"
             gmask = gd.expand_as(known) & b["em"]; kmask = kmask & ~gmask; gk = torch.ones(B, dtype=torch.bool, device=dev)
         feats = torch.zeros(B, x.shape[1], D + 14, device=dev) if model.sc_in is not None else None
         p_first = p_last = None; n_first = n_last = None
@@ -108,7 +108,7 @@ def make_ddim(GD, w):
                 x0 = torch.where(kmask, known, x0)
             if geo_exact:
                 x0 = torch.where(gmask, known, x0)
-            # ★ 引导
+            # ★ guidance
             x0, P, npair = guide_step(dec, b, x0 * m, s, w, m)
             x0 = torch.minimum(torch.maximum(x0, -cl), cl) * m
             if known is not None:
@@ -118,7 +118,7 @@ def make_ddim(GD, w):
             if i == 0:
                 p_first, n_first = P.cpu().numpy(), npair
             p_last, n_last = P.cpu().numpy(), npair
-            # ★ 引导结束
+            # ★ Guidance ended
             if model.sc_in is not None:
                 feats = sc_feats(dec, b, x0 * m)
             eps = (x - a * x0) / s; abp = sc.ab[tp]; abt = sc.ab[t]
@@ -142,12 +142,12 @@ class GuideAdapt:
     uses_pose = True
 
     def __init__(self, ckpt, dev):
-        self.base = GA.load_generator(ckpt, dev); assert isinstance(self.base, GA.DAdapt), "互斥引导只实现于框架 D"
+        self.base = GA.load_generator(ckpt, dev); assert isinstance(self.base, GA.DAdapt), "Exclusive guidance is implemented only in frame D"
         self.codec = self.base.codec; self.kind = self.base.kind + "_guide"; self.steps = 50; self.last_w = None
 
     def info(self):
         inf = dict(self.base.info()); inf.update(kind=self.kind, guide=dict(module="experiments/repr/g5_guide.py", sha256=_sha(__file__), m=MFAC, npts=NPTS,
-                                                                           rule="x̂₀ ← x̂₀ − w·∇P/(‖∇P‖+ε)·σ_t（§82.42.76 第 2 步）", w_last=self.last_w))
+                                                                           rule="x̂₀ ← x̂₀ − w·∇P/(‖∇P‖+ε)·σ_t (§82.42.76 Step 2)", w_last=self.last_w))
         return inf
 
     def sample(self, items, seed=None, knobs=None):

@@ -1,4 +1,4 @@
-# = third_party/pointr/cfgs/PCN_models/AdaPoinTr.yaml 原样，只把数据集 _base_ 换成 E3Pairs（§82.42.158）
+# Adapted from third_party/pointr/cfgs/PCN_models/AdaPoinTr.yaml with E3Pairs as the dataset.
 optimizer : {
   type: AdamW,
   kwargs: {

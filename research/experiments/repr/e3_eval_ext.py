@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""E3 评估对外部对比方法（IF-Net / PoinTr / AdaPoinTr 等，只给掩膜、没有分支级诊断）的扩展。新文件，不改冻结的 e3_eval.py。
+"""E3 evaluation of external contrast methods (IF-Net / PoinTr / AdaPoinTr etc., only mask, no branch-level diagnosis). New file, do not modify frozen e3_eval.py.
 
-逐项沿用 e3_eval.py：评估域、指标定义与 score()（直接 import 调用，同一份代码）；唯一差别是外部方法没有「新分支」诊断
-（diag/<sid>.npz 的 C_new / new_stream），所以 score(P, ctx, None, None)：分支数误差与分支召回不报（NaN），其余各项（Dice_H、clDice_H、TD_H、BD_H、
-precision_H、recall_H、Dice_O、Dice_Onb）完全相同。
-输入：outputs/e3/runs/<split>/<arm>/masks/<cid>_k<k>.npz。输出：outputs/e3/eval/<split>/rows_<tag>.jsonl、div_<tag>.jsonl、err_<tag>.jsonl。
-解释器 nnunet_v4（CPU）。
+Iterate sequentially using e3_eval.py: evaluate domain, define metrics and score() (direct import call, same code); the only difference is external methods lack 'new branch' diagnosis
+(so score(P, ctx, None, None): branch count error and branch recall not reported (NaN), others (Dice_H, clDice_H, TD_H, BD_H),
+precision_H, recall_H, Dice_O, Dice_Onb are identical.
+outputs/e3/eval/<split>/rows_<tag>.jsonl, div_<tag>.jsonl, err_<tag>.jsonl.
+Interpreter nnunet_v4 (CPU).
 """
 import argparse, json, os, sys, time
 from pathlib import Path
@@ -14,7 +14,7 @@ for _v in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
     os.environ.setdefault(_v, "1")
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "experiments/repr"))
-import e3_eval as EV                                                                 # noqa: E402  （设置 ARBOR_BANK 与 sys.path）
+import e3_eval as EV                                                                 # # noqa: E402 (set ARBOR_BANK with sys.path)
 import numpy as np                                                                   # noqa: E402
 from scipy import ndimage as ndi                                                     # noqa: E402
 

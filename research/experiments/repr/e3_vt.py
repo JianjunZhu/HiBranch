@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""E3 × VesselTok infill（§82.42.133 训练的官方流匹配补全）：同一份残缺输入的转换与中心线层评估。新文件。
+"""E3 × VesselTok infill (§82.42.133 Completion of official flow matching training): Transformation and centerline layer assessment of the same incomplete input. New file.
 
-prep：只取 ATM22 的残缺例（官方 infill 只在 ATM 上设定、训练集按 "ATM" 过滤）。残缺点云 = 残缺掩膜的锚点图点 C（私有库 <cid>.npz 的 C，
-      即本方法编码所用的同一份残缺输入的中心线；与 vt_prep 的 vtp 同一来源：库中锚点图），点数 < 1024 时按 vt_prep.densify 加密；
-      归一化 = 官方约定：用**完整树**中心线（共享库原例的 C）的包围盒中心与最大半边长（vt_prep.norm_of = 其 load_scaled_vtp），
-      残缺点留在完整树的坐标系里（官方 infill 测试集即如此；这让 VesselTok 知道完整树的外框——官方设定本身的信息，照实记录）。
-      → outputs/e3/vt/<split>/in/<cid>_partial.npy（float32 (M, 3)）与 norm.json。
-eval：VesselTok 输出的占据（<cid>.nii.gz，512³，体素 i ↔ linspace(−1, 1, 512)[i]）→ 病人系 mm（× 尺度 + 中心）→ 原例裁剪框体素（rint(mm / 间距)）→ 掩膜，
-      与本方法各臂一样在中心线层比较（定义见 cl_metrics）。
-解释器 nnunet_v4（prep / eval）；采样用 vesseltok 环境的 vt_infill.py sample（GPU 0）。
+prep: select only the damaged cases of ATM22 (official infill is defined only on ATM, training set filtered by "ATM"). damaged point cloud = anchor points from damaged mask C (private bank <cid>.npz's C),
+      The centerline of the same incomplete input used in this method's encoding; sourced from vt_prep's vtp: (anchor diagram in the bank), densified by vt_prep.densify when point count < 1024;
+      normalization = official convention: use the center of the bounding box and maximum half-extent of the centerline of the **complete tree** (shared bank's original case C) of vt_prep.norm_of = its load_scaled_vtp,
+      Missing points remain in the coordinate system of the complete tree (as in the official infill test set; this allows VesselTok to know the outline of the complete tree—officially defined information, recorded faithfully).
+      → outputs/e3/vt/<split>/in/<cid>_partial.npy (float32 (M, 3)) and norm.json.
+eval: VesselTok output occupancy (<cid>.nii.gz, 512³, voxel i ↔ linspace(-1, 1, 512)[i]) → patient space (× scale + center) → original case cropping box voxels (rint(mm / spacing)) → mask,
+      Compared to the centerline layer of each arm (defined see cl_metrics).
+Interpreter nnunet_v4 (prep / eval); sampling using vesseltok environment's vt_infill.py sample (GPU 0).
 """
 import argparse, json, os, sys
 from pathlib import Path
@@ -39,14 +39,14 @@ def cmd_prep(a):
         P = ((C - cen) / sc).astype(np.float32); np.save(o / f"{cid}_partial.npy", P)
         norm[cid] = dict(center=cen.tolist(), scale=sc, n_partial=int(len(C)), n_full=int(len(full["C"])), uid=r["uid"], tier=r["tier"])
     (OUT / "vt" / a.split / "norm.json").write_text(json.dumps(norm, indent=0))
-    print(f"prep {len(norm)} 例 → {o}")
+    print(f"prep {len(norm)} cases → {o}")
 
 
-TAU_MM = 2.0                                                                         # 中心线容差（预登记 E3-VT 口径）
+TAU_MM = 2.0                                                                         # Center line tolerance (pre-registration E3-VT protocol)
 
 
 def skel_mm(M, sp, excl=None):
-    """掩膜（裁剪框）→ Lee 骨架点（mm）；excl：排除的体素区域（O⁺）。"""
+    """mask (clip box) → Lee skeleton points (mm); excl: excluded voxel regions (O⁺)."""
     from skimage.morphology import skeletonize
     if not M.any():
         return np.zeros((0, 3))
@@ -58,7 +58,7 @@ def skel_mm(M, sp, excl=None):
 
 
 def cl_metrics(Pmm, Tmm):
-    """Pmm：预测中心线点（缺失区外的观测部分已排除），Tmm：真值缺失区中心线点。→ CL_recall_H、CL_precision_H、CL_F1_H（%）。"""
+    """Pmm: predicted centerline points (excluding observed parts outside missing regions), Tmm: ground truth centerline points in missing regions → CL_recall_H, CL_precision_H, CL_F1_H (%)."""
     from scipy.spatial import cKDTree
     if len(Tmm) == 0:
         return dict(CL_recall_H=float("nan"), CL_precision_H=float("nan"), CL_F1_H=float("nan"), n_pred_cl=int(len(Pmm)))
@@ -69,7 +69,7 @@ def cl_metrics(Pmm, Tmm):
 
 
 def vt_skeleton_mm(nii, cen, sc):
-    """VesselTok 占据（512³，体素 i ↔ linspace(−1, 1, res)[i]）→ 在其自身网格上取 Lee 骨架 → 病人系 mm。"""
+    """VesselTok occupies (512³, voxel i ↔ linspace(-1, 1, res)[i]) → extract Lee skeleton on its own grid → patient dataset mm."""
     import nibabel as nib
     from skimage.morphology import skeletonize
     V = np.asarray(nib.load(str(nii)).dataobj) > 0; res = V.shape[0]; lin = np.linspace(-1, 1, res)

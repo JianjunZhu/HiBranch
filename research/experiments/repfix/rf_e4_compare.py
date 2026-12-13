@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""修正表示 E4 Val 与原 E4 Val 的并列对照（EXPERIMENT_LOG §82.42.197）。只读已落盘读数，不重算任何指标。
-→ outputs/repfix/e4/read/compare_<tag>.md：① 码层控制（ρ / 误差 ÷ σ，被控属性）② P1a 与主键（g5_val_eval，eval1 / eval2）
-③ 掩膜层控制（e4_vt_rej 同一测量；含本方法掩膜层拒绝采样 oursM 与 VesselTok 正面比）④ E4c 逐例 Dice / clDice（L0 / L1 / L2）。
-注意：码层目标与 σ 已在修正码库上重算，新旧「误差 ÷ σ」不能直接相减；掩膜层目标与 σ 两边相同，可直接比。"""
+"""Correct the side-by-side comparison between E4 Val and original E4 Val (EXPERIMENT_LOG §82.42.197). Read only saved disk values; do not recalculate any metrics.
+→ outputs/repfix/e4/read/compare_<tag>.md: ① Code level control (ρ / error ÷ σ, controlled attribute) ② P1a with primary key (g5_val_eval, eval1 / eval2)
+③ Mask layer control (e4_vt_rej same measurement; includes ourM and VesselTok frontal comparison with mask layer rejection sampling) ④ E4c per-case Dice / clDice (L0 / L1 / L2).
+Note: The code level target and σ have been recomputed on the corrected code bank; the old and new "error ÷ σ" cannot be directly subtracted; the mask layer target and σ are identical on both sides, allowing direct comparison."""
 import argparse, json
 from pathlib import Path
 
@@ -24,25 +24,25 @@ def f2(x):
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("--mode", default="val", choices=["val", "smoke"]); a = ap.parse_args()
     tag = a.mode; O = "outputs/repfix/e4" if a.mode == "val" else "outputs/repfix/e4_smoke"
-    L = [f"# E4 Val：原表示 vs 修正表示（{tag}；单种子；读后不调）", ""]
+    L = [f"# E4 Val: original representation vs corrected representation ({tag}; single seed; no post-read adjustment)", ""]
     co, cn = J("outputs/e4/read/control_val.json"), J(f"outputs/repfix/e4/read/control_{tag}.json")
-    L += ["## ① 码层控制（被控属性；ρ / 误差 ÷ σ，气 / 肺 / 冠 / 肝；目标与 σ 新旧各自的码库）", "", "| 臂 | 原 | 修正 |", "|---|---|---|"]
+    L += ["Code level control (controlled attributes; ρ / error ÷ σ, airway / pulmonary / coronary / hepatic; target and σ code bank for old and new)", "", "| arm | original | corrected |", "|---|---|---|"]
     for nm in cn:
         r = cn[nm]; o = co.get(nm) if co else None
         for n in r["ctrl"]:
             cell = lambda R: " · ".join(f"{f2(R['table'][an][n]['rho'])}/{f2(R['table'][an][n]['err_mean'])}" for an in MAIN) if R else "—"
             L.append(f"| {nm} | {cell(o)} | {cell(r)} |")
-    L += ["", "## ② P1a（%，气 / 肺 / 冠 / 肝）与主键 mean|P1a − 50|", "", "| 臂 | 原 P1a | 修正 P1a | 原主键 | 修正主键 |", "|---|---|---|---:|---:|"]
+    L += ["", "## ② P1a (%, airway / pulmonary / coronary / hepatic) and primary mean|P1a − 50|", "", "| arm | Original P1a | Correct P1a | original key | corrected key |", "|---|---|---|---:|---:|"]
     for e in ("eval1", "eval2"):
         so, sn = J(f"outputs/e4/val/{e}/summary.json"), J(f"{O}/val/{e}/summary.json")
         if not sn:
             continue
         for arm in sn["chain_key"]:
             p = lambda S: " / ".join(f"{S['by_anat'][an][arm]['P1a']:.1f}" for an in MAIN) if S and arm in S["chain_key"] else "—"
-            L.append(f"| {arm}（{e}） | {p(so)} | {p(sn)} | {f2(so['chain_key'].get(arm)) if so else '—'} | {f2(sn['chain_key'][arm])} |")
+            L.append(f"| {arm} ({e}) | {p(so)} | {p(sn)} | {f2(so['chain_key'].get(arm)) if so else '—'} | {f2(sn['chain_key'][arm])} |")
     vo, vn = J("outputs/e4/vt/read/control_val.json"), J(f"outputs/repfix/e4/vt/read/control_{tag}.json")
-    L += ["", "## ③ 掩膜层控制（e4_vt_rej 冻结 CMP 测量；目标、σ 新旧相同；ρ / 误差 ÷ σ，气 / 肺 / 冠 / 肝；KS = 未控属性对 Val 真实的 KS 均值）", "",
-          "| 臂 | 属性 | 原 | 修正 | 原 KS | 修正 KS |", "|---|---|---|---|---|---|"]
+    L += ["", "Mask layer control (freeze CMP measurement for e4_vt_rej; target, σ unchanged; ρ / error ÷ σ, airway / pulmonary / coronary / hepatic; KS = mean KS of uncontrolled attributes against Val true)", "",
+          "| arm | attribute | original | corrected | original KS | Correct KS |", "|---|---|---|---|---|---|"]
     if vn:
         for nm, r in vn["arms"].items():
             if "table" not in r:
@@ -52,7 +52,7 @@ def main():
                 cell = lambda R: "—" if (R is None or n == "—") else " · ".join(f"{f2(R['table'][an][n]['rho'])}/{f2(R['table'][an][n]['err_mean'])}" for an in MAIN)
                 ks = lambda R: "—" if R is None else " / ".join(f"{np.mean([R['table'][an][x]['ks_real'] for x in ATTRS if x not in R['ctrl'] and R['table'][an][x]['ks_real'] is not None]):.3f}" for an in MAIN)
                 L.append(f"| {nm} | {n} | {cell(o)} | {cell(r)} | {ks(o)} | {ks(r)} |")
-    L += ["", "## ④ E4c 逐例指标（Val；均值：DSC / clDice / precision / recall）", "", "| 层 | 原 | 修正 | 例数 原 / 修正 |", "|---|---|---|---|"]
+    L += ["", "## ④ E4c Per-case metrics (Val; mean: DSC / clDice / precision / recall)", "", "| layer | original | corrected | Number of cases original / corrected |", "|---|---|---|---|"]
     for nm in ("L0", "L1", "L2"):
         def m(p):
             p = ROOT / p

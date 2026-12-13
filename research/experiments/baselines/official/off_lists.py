@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""生成名单与两个官方仓库各自的划分文件（名单只从 splits_v2.json 取）。
+"""Generate a list and split files for each of the two official banks, using the list solely from splits_v2.json.
 
-  --mini：Train 轮转前 128 例（DeepSDF 官方 ScenesPerBatch = 64 且 drop_last，少于 64 例一轮没有迭代）、
-          Train 轮转第 129–144 例（只给 OccNet 官方训练循环的 val 划分用，不进训练）、Val 轮转前 16 例。
-  全量：  Train 全部 / Val 全部；OccNet 官方训练循环的 val 划分另由 --onet-val-from-train N 指定（待用户定，见 NOTES）。
-输出 OFF_WORK/lists/<tag>/{train,onet_train,onet_val,val,all}.txt（train = DeepSDF 的训练名单；onet_train = train 扣掉 onet_val） 与 DeepSDF 划分 json（{源名: {数据集: [uid…]}}）。
+  --mini: 128 cases before training rotation (DeepSDF official ScenesPerBatch = 64 and drop_last, no iteration when fewer than 64 cases per epoch),
+          Train rotation cases 129–144 (only for OccNet official training loop val split, not for training), Val rotation first 16 cases.
+  Full: Train all / Val all; OccNet's official validation split is separately specified by --onet-val-from-train N (to be determined by user, see NOTES).
+Output OFF_WORK/lists/<tag>/{train,onet_train,onet_val,val,all}.txt (train = training list for DeepSDF; onet_train = train minus onet_val) and DeepSDF split JSON ({source: {dataset: [uid...]}}).
 """
 import argparse, json
 
 from off_common import WORK, split_pairs, round_robin, assert_not_test
 
-SRC = "mixed"                                   # DeepSDF 数据源名（preprocess_data.py --name）
+SRC = "mixed"                                   # DeepSDF data source name (preprocess_data.py --name)
 
 
 def ds_split(ids):
@@ -24,7 +24,7 @@ def main():
     ap = argparse.ArgumentParser(); ap.add_argument("--mini", action="store_true")
     ap.add_argument("--onet-val-from-train", type=int, default=0); ap.add_argument("--tag", required=True)
     ap.add_argument("--onet-val-even-in-train", type=int, default=0,
-                    help="§82.42.39 训练量定稿：Train 按 uid 排序后等间隔取 N 例作 OccNet 官方循环的 val（下标 floor(i·n/N)），仍留在训练集内")
+                    help="Sort training cases by UID. Reserve N evenly spaced cases at indices floor(i·n/N) for validation in the official OccNet loop and train on the rest")
     a = ap.parse_args()
     if a.mini:
         train = round_robin("Train", 128); onet_val = round_robin("Train", 16, skip=128); val = round_robin("Val", 16)
@@ -37,7 +37,7 @@ def main():
             onet_val = [srt[(i * len(srt)) // N] for i in range(N)]; hold = set()
         else:
             hold = set(onet_val)
-        train = allt; onet_train = [u for u in allt if u not in hold]      # DeepSDF 用全部 Train；OccNet 扣掉它的 val
+        train = allt; onet_train = [u for u in allt if u not in hold]      # DeepSDF train all; OccNet exclude val
     assert not (set(train) & set(val)) and not (set(onet_val) & set(val)) and (a.onet_val_even_in_train or not (set(onet_train) & set(onet_val)))
     assert_not_test(train + onet_val + val)
     allids = list(dict.fromkeys(train + onet_val + val))

@@ -1,12 +1,12 @@
-"""§82.42.53 几何层去掉半径：共用件。
+"""Geometry layer remove radius: shared part.
 
-- 库路径：环境变量 ARBOR_BANK 给了就覆盖 build_bank.BANK（a6000 上库在 work/mixed_bank_v1；本机不设，行为不变）。
-  必须在任何 `from common import ...` 之前 import 本模块。
-- 中心线编解码器：MixedCodec 原类不动，只把每分支特征从「曲线控制点 + 对数半径系数」截成「曲线控制点」（3(d+1) 维）。
-  归一化 μ/σ 取原 anatomy_stats 的曲线列（逐位相同），失真权重 = 原式的曲线列再除以该解剖 Train 中位半径（原式，「管半径」单位）。
-- 每分支尺度数 s_b：编码端取该分支真值（表征 os2s2）对数半径曲线在 decode_graph_meta 同一组 t（N_DENSE 个）上的半径中位数；
-  解码端把它写成「常数对数半径」的 rprof（最小二乘到常数，残差断言 < 1e-9），于是 decode_graph_meta / query_patches / blend /
-  锚点特征里原来用逐点半径的地方全部改用 s_b（锚点间距 α·s_b、补丁半径 K·s_b、补丁内坐标除以 K·s_b、读出 SDF 乘回 K·s_b），代码不动。
+- Bank path: Environment variable ARBOR_BANK takes precedence over build_bank.BANK (on a6000, bank is located at work/mixed_bank_v1; no setting on local machine, behavior remains unchanged).
+  Must import this module before any `from common import ...`.
+- Central line codec: MixedCodec remains unchanged, only split each branch feature from "curve control points + log radius coefficient" to "curve control points" (3(d+1) dimensional).
+  Normalize μ/σ by taking the curve columns from original anatomy_stats (element-wise), distortion weight = original curve columns divided by the median radius of the anatomy train (original formula, unit: tube radius).
+- Each branch scale number s_b: encoded end takes the ground truth (representing os2s2) log-radius curve's median radius across the same t (N_DENSE instances) in decode_graph_meta;
+  The decoder expresses it as 'constant log radius' rprof (least squares to constant, residual assertion < 1e-9), thus decode_graph_meta / query_patches / blend /
+  In anchor features, replace all original per-point radii with s_b (anchor spacing α·s_b, patch radius K·s_b, patch internal coordinates divided by K·s_b, read-out SDF multiplied by K·s_b), code unchanged.
 """
 import os, sys
 from pathlib import Path
@@ -25,10 +25,10 @@ BANK = _BB.BANK
 
 
 # ------------------------------------------------------------------------------------------------
-# 中心线编解码器
+# Central ray codec
 # ------------------------------------------------------------------------------------------------
 def cl_stats(train):
-    """原 anatomy_stats 的结果只留曲线列；另记 rdeg 与 cd。"""
+    """Keep only the curve columns from anatomy_stats results; note rdeg and cd."""
     from mixed_codec import anatomy_stats
     full = anatomy_stats(train); out = {}
     for a, s in full.items():
@@ -40,7 +40,7 @@ def cl_stats(train):
 
 
 def prepare_cl(reps, stats):
-    """同 mixed_codec.prepare，只保留曲线列（_x、_w 截到 3(d+1) 列）。"""
+    """Same as mixed_codec.prepare, only keep the curve columns (_x, _w truncated to 3(d+1) columns)."""
     from order_codec import precompute
     for r in reps:
         s = stats[r["anatomy"]]; cd = s["feat"]; nr = int(r["rdeg"]) + 1
@@ -65,7 +65,7 @@ def load_cl_codec(path, dev):
 
 
 # ------------------------------------------------------------------------------------------------
-# 每分支尺度数 s_b
+# number of scale values per branch s_b
 # ------------------------------------------------------------------------------------------------
 def _t_dense():
     from tree_codec import N_DENSE
@@ -73,7 +73,7 @@ def _t_dense():
 
 
 def s_b_of(rep):
-    """真值（表征）半径沿分支的中位数，每分支 1 个（mm）。t 网格与 decode_graph_meta 相同。"""
+    """Ground truth (representation) median radius along branches, one per branch (mm). t-grid identical to decode_graph_meta."""
     from curve_basis import MONO, design
     t = _t_dense(); Ar = design(t, int(rep["rdeg"]), rep.get("basis", MONO))
     rp = np.asarray(rep["rprof"], np.float64).reshape(-1, int(rep["rdeg"]) + 1)
@@ -81,19 +81,19 @@ def s_b_of(rep):
 
 
 def const_rprof(s_b, rdeg, basis):
-    """每分支常数对数半径 log s_b 在 (rdeg, basis) 下的系数；断言重建为常数。"""
+    """log s_b coefficients in (rdeg, basis); assert reconstruction as constant."""
     from curve_basis import design
     t = _t_dense(); Ar = design(t, int(rdeg), basis)
     coef, *_ = np.linalg.lstsq(Ar, np.ones(len(t)), rcond=None)
     rp = np.log(np.asarray(s_b, np.float64))[:, None] * coef[None, :]
     err = np.abs(rp @ Ar.T - np.log(np.asarray(s_b, np.float64))[:, None]).max() if len(s_b) else 0.0
-    assert err < 1e-9, f"常数 rprof 残差 {err}"
+    assert err < 1e-9, f"constant rprof residual {err}"
     return rp
 
 
 def cl_decode(codec, stats, rep, dev):
-    """中心线编解码器：编码 → 连续潜码 y（不取整）→ 解码（增益置 0，不量化时增益不起作用）。
-    返回 (curve (n, 3(d+1)) mm、y (n, P) fp32、系数级 MAE（管半径单位，同 nq_geo 的 mae_nq 口径））。rep 须已 prepare_cl。"""
+    """Central line codec: encode → continuous latent code y (no rounding) → decode (gain set to 0, gain has no effect when no quantization).
+    return (curve (n, 3(d+1)) mm, y (n, P) fp32, coefficient level MAE (tube radius unit, same as mae_nq of nq_geo protocol)) . rep must have prepare_cl."""
     import torch
     from order_codec import pack
     an = rep["anatomy"]; x, _, A, mk, w = pack([rep], dev)
@@ -108,8 +108,8 @@ def cl_decode(codec, stats, rep, dev):
 
 
 def cl_err(curve_pred, rep):
-    """中心线误差（同 codec_geometry.tree_err 的定义）：每分支 32 个 t 上 |Q_pred − Q_true| / r_true 的均值（管半径单位）；
-    返回该树各分支的均值、中位、>1r 的比例，及毫米口径的均值。"""
+    """Branch line error (as defined by codec_geometry.tree_err): every branch at 32 t's |Q_pred − Q_true| mean of / r_true (tube radius unit);
+    Return the mean, median, proportion >1r, and mean diameter in millimeters for each branch of the tree."""
     from curve_basis import BERN, design
     t32 = np.linspace(0.0, 1.0, 32); d = int(rep["deg"]); n = int(rep["n_branch"])
     Ac, Ar = design(t32, d, rep.get("basis", BERN)), design(t32, int(rep["rdeg"]), rep.get("basis", BERN))
@@ -121,9 +121,9 @@ def cl_err(curve_pred, rep):
 
 
 def norad_geometry(codec, stats, cfg, P64, r, dev, new, new_stats):
-    """去半径的几何：原几何码流（nq_geo.nq_geometry：头部 / 拓扑 / 补边 / 量化根位姿 / 体素网格，全字段核对）取非潜码部分，
-    中心线换成中心线编解码器的不量化解码，半径换成每分支常数 s_b。r 须已按原编解码器 prepare。
-    返回 (rr, info, g)：g 带 y、s_b、两版中心线误差等（调用方记录用）。"""
+    """Geometry de-radius: original geometry bitstream (nq_geo.nq_geometry: head / topology / edge fill / quantized root pose / voxel grid, full field validation) take non-latent code part,
+    central line replaced with central line decoder's non-quantized decoding, radius replaced with per-branch constant s_b. r must already be prepared by original decoder.
+    return (rr, info, g): g contains y, s_b, and errors of centerline between two versions (for caller's record)."""
     import nq_geo
     from common import load_rep
     rr0, info = nq_geo.nq_geometry(codec, stats, cfg, P64, r, dev)

@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""E3 × IF-Net 的数据准备（EXPERIMENT_LOG E3-IF-Net 预登记节）。新文件；只读 Train（训练对）与 E3 已构造的 sel_ref / Val 残缺输入；不读 Test。
+"""Data preparation for E3 × IF-Net (EXPERIMENT_LOG E3-IF-Net pre-registration phase). New file; read-only Train (training pairs) and E3 constructed sel_ref / Val missing inputs; do not read Test.
 
-子命令：
-  split                    Train → IF-Net 自己的训练 / 选检查点用验证（官方 train / val 两份；验证 = 每解剖 5 %、不含 sel_ref 的 Train 树，种子 20261030）
-  pairs  [--workers N]     Train 树 × 3 档 × 2 个切断种子（20261101、20261102；E3 评估用 20261029），切断规则 = experiments/repr/e3_cut.py 的 plan_one
-                           （原样调用，只换种子）+ branch_owner + 同一预处理（keep_components → binary_fill_holes）→ 128³ 输入网格
-                           → DATA/pairs/<uid>~s<种子号>t<档>.npz（packbits）；清单 DATA/pairs.jsonl
-  targets [--workers N]    每棵 Train 树的完整掩膜 L → 表面（marching cubes，level 0.5，物理间距）上按面积均匀采 100,000 点，
-                           加 N(0, σ²) 位移（σ = 0.15、0.01，归一化单位），占据 = L 的三线性插值 > 0.5（框外 = 0）
-                           → DATA/targets/<uid>.npz（points_<σ> float32、occ_<σ> packbits）
-  inputs --split sel_ref|val  E3 残缺输入 O（outputs/e3/cut/<split>/cases/<cid>.npz）→ 128³ 网格 → DATA/inputs/<split>/<cid>.npz
-解释器 nnunet_v4（CPU）。
+Subcommands:
+  split                    Train → IF-Net own training / select checkpoint using validation (official train / val pairs; validation = 5% per anatomy, excluding sel_ref from Train trees, seed 20261030)
+  pairs [--workers N] Train tree × 3 tier × 2 cut seeds (20261101, 20261102; E3 evaluation using 20261029), cut rule = experiments/repr/e3_cut.py's plan_one
+                           (Direct call (only seed changed) + branch_owner + same preprocessing (keep_components → binary_fill_holes) → 128³ input mesh
+                           → DATA/pairs/<uid>~s<seed_no>t<tier>.npz (packbits); list DATA/pairs.jsonl
+  targets [--workers N]  mask of each Train tree → 100,000 uniformly sampled points on surface (marching cubes, level 0.5, physical spacing),
+                           Add N(0, σ²) displacement (σ = 0.15, 0.01, normalized units), occupancy = cubic interpolation of L > 0.5 (0 outside bounding box)
+                           → DATA/targets/<uid>.npz (points_<σ> float32, occ_<σ> packbits)
+  inputs --split sel_ref|val E3 missing input O (outputs/e3/cut/<split>/cases/<cid>.npz) → 128³ grid → DATA/inputs/<split>/<cid>.npz
+Interpreter nnunet_v4 (CPU).
 """
 import argparse, json, os, sys, time
 from pathlib import Path
@@ -47,7 +47,7 @@ def cmd_split(a):
         v = set(rng.choice(pool, nv, replace=False).tolist())
         out["val"] += [u for u in tr[an] if u in v]; out["train"] += [u for u in tr[an] if u not in v]
     IC.DATA.mkdir(parents=True, exist_ok=True)
-    (IC.DATA / "split.json").write_text(json.dumps(dict(seed=SPLIT_SEED, frac=VAL_FRAC, rule="每解剖 round(5 %) 棵，从不含 sel_ref 的 Train 树中无放回抽取", **out), indent=0))
+    (IC.DATA / "split.json").write_text(json.dumps(dict(seed=SPLIT_SEED, frac=VAL_FRAC, rule="For each anatomy round(5 %), randomly sample without replacement from training trees without sel_ref", **out), indent=0))
     print("train", len(out["train"]), "val", len(out["val"]))
 
 
@@ -60,7 +60,7 @@ def pair_one(args):
         from tree_reconstruct import keep_components
         o = IC.DATA / "pairs" / f"{u}~s{si}{tier}.npz"
         b = np.load(TRAIN_B4 / f"{u}.npz"); par = b["par"].astype(np.int64); sb = b["sb"].astype(np.float64)
-        EC.E3_SEED = CUT_SEEDS[si]                                                   # plan_one 在调用时读模块全局种子；其余规则原样
+        EC.E3_SEED = CUT_SEEDS[si]                                                   # plan_one reads the module global seed upon invocation; other rules remain unchanged
         r = EC.plan_one(par, sb, tier, idx)
         rec = dict(uid=u, an=an, tier=tier, seed=CUT_SEEDS[si], si=si, frac=r["frac"], n_cut=len(r["cuts"]), feasible=r["feasible"])
         if not r["feasible"]:
@@ -111,13 +111,13 @@ def target_one(u):
         c, s = IC.norm_frame(L.shape, sp)
         Lp = np.pad(L, 1).astype(np.float32)
         v, f, _, _ = marching_cubes(Lp, level=0.5, spacing=tuple(sp))
-        v = v - sp                                                                   # 去掉 pad 的 1 体素平移 → 体素 i 中心在 i·sp
+        v = v - sp                                                                   # Remove pad's 1 voxel translation → voxel i center at i·sp
         mesh = trimesh.Trimesh(v, f, process=False)
         import zlib; rng = np.random.default_rng([20261103, zlib.crc32(u.encode())]); out = {}
         for sig in IC.SIGMAS:
             pts, _ = trimesh.sample.sample_surface(mesh, IC.N_BOUNDARY, seed=int(rng.integers(2 ** 31)))
-            pn = (pts - c) / s + sig * rng.standard_normal((IC.N_BOUNDARY, 3))      # 官方：surface + σ·randn（归一化单位）
-            vx = IC.norm_to_vox(pn, sp, c, s)                                        # 连续体素坐标
+            pn = (pts - c) / s + sig * rng.standard_normal((IC.N_BOUNDARY, 3))      # official: surface + σ·randn (normalized unit)
+            vx = IC.norm_to_vox(pn, sp, c, s)                                        # Continuous voxel coordinates
             occ = ndi.map_coordinates(L.astype(np.float32), vx.T, order=1, mode="constant", cval=0.0) > 0.5
             out[f"points_{sig}"] = pn.astype(np.float32); out[f"occ_{sig}"] = np.packbits(occ)
         o.parent.mkdir(parents=True, exist_ok=True); tmp = o.with_suffix(".tmp.npz"); np.savez(tmp, **out); os.replace(tmp, o)

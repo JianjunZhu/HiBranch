@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""§82.42.63 第 0 步（实现正确性，等级 3；只读 Train）：
-1. Train 全量算 R12n 标准化统计量 → outputs/mixed/r12n/stats.json（之后冻结，算 sha256 记入日志）；
-2. Train 全量往返：r12n 解码曲线 vs 原曲线（管半径单位，最大 / 中位）；r12ns 连接点位移（P3 − 原 P3）与其余控制点误差；
-3. z 各维在 Train 上的均值 / 标准差 / 峰度（按根 / 非根），供 G4 参考。
-写 outputs/mixed/r12n/step0.json。"""
+"""Step 0 (correctness implemented, level 3; read-only Train):
+1. Train full quantile R12n standardized statistics → outputs/mixed/r12n/stats.json (then freeze, compute sha256, log);
+2. Train full round trip: r12n decoding curve vs original curve (tube radius units, max / median); r12ns connection point displacement (P3 − original P3) and error of other control points;
+3. z Mean / Std / Skew across dimensions on Train (by root / non-root), for G4 reference.
+write outputs/mixed/r12n/step0.json."""
 import hashlib, json, sys
 from multiprocessing import Pool
 from pathlib import Path
@@ -30,11 +30,11 @@ def _one(u):
     for v in ("r12n", "r12ns"):
         z, D, ng = RN.encode(c0, par, sb, a, v)
         assert np.array_equal(D, RN.decode(z, par, sb, a, v))
-        e = np.linalg.norm((D - c0).reshape(n, 4, 3), axis=2) / sb[:, None]       # (n, 4) 管半径单位
+        e = np.linalg.norm((D - c0).reshape(n, 4, 3), axis=2) / sb[:, None]       # (n, 4) tube radius unit
         out[v] = dict(n_geo=ng, err_all_max=float(e.max()), err_all_med=float(np.median(e)), err_p3=e[par >= 0, 3].tolist() if v == "r12ns" else None,
                       err_p012_max=float(e[:, :3].max()))
         if v == "r12n":
-            out["z_root"] = z[par < 0].tolist(); out["z_child"] = z[par >= 0][::7].tolist()     # 非根每 7 个取 1 个，供分布描述
+            out["z_root"] = z[par < 0].tolist(); out["z_child"] = z[par >= 0][::7].tolist()     # For each non-root, take 1 out of every 7 for distribution description
     return out
 
 

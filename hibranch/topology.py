@@ -25,13 +25,13 @@ def bucket_of(n):
 
 
 def tree_struct(nchild):
-    """生成顺序的子数（位置 0 = 虚根）→ (gpar, 第一个子结点的位置 start, 深度, 子树大小)。子树大小含自身；虚根 = N + 1。"""
+    """Generated order of child count (position 0 = virtual root) → (gpar, first child position start, depth, subtree size). Subtree size includes itself; virtual root = N + 1."""
     nc = np.asarray(nchild, np.int64); N = len(nc) - 1
-    assert N >= 1 and int(nc.sum()) == N, "子数之和必须等于分支数"
+    assert N >= 1 and int(nc.sum()) == N, "The sum of offspring must equal the branch count"
     gp = np.zeros(N + 1, np.int64); gp[1:] = np.repeat(np.arange(N + 1), nc)
     start = 1 + np.cumsum(nc) - nc
     depth = np.zeros(N + 1, np.int64); lev = []; lo, hi = 0, 1
-    while True:                                                                      # 广度优先：一层的子结点恰是下一层（连续位置）
+    while True:                                                                      # Breadth-first: the child nodes of one layer are exactly the next layer (consecutive positions)
         nlo, nhi = int(start[lo]), int(start[hi - 1] + nc[hi - 1])
         if nhi <= nlo:
             break
@@ -45,13 +45,13 @@ def tree_struct(nchild):
 
 
 def lbb(x, f, a, b):
-    """log BetaBinomial(x; f, a, b)（float64）。"""
+    """log BetaBinomial(x; f, a, b) (float64)."""
     lg = torch.lgamma
     return lg(f + 1) - lg(x + 1) - lg(f - x + 1) + lg(x + a) + lg(f - x + b) - lg(f + a + b) - lg(a) - lg(b) + lg(a + b)
 
 
 def bb_sample(free, a, b, u):
-    """逆 CDF 抽 BetaBinomial(free, a, b)（float64，按段平铺）。→ (x, log pmf(x))。"""
+    """Inverse CDF sample BetaBinomial(free, a, b) (float64, piecewise flat) → (x, log pmf(x))."""
     from scipy.special import gammaln
     L = free + 1; off = np.cumsum(L) - L; seg = np.repeat(np.arange(len(free)), L); x = np.arange(int(L.sum())) - np.repeat(off, L)
     f, A, B = free[seg].astype(np.float64), a[seg], b[seg]; xf = x.astype(np.float64)
@@ -63,9 +63,9 @@ def bb_sample(free, a, b, u):
 
 
 def tree_struct2(nchild):
-    """→ (gpar, start, depth, 叶数, 单子链长)。叶数[0] = L；单子链长[0] = 0。"""
+    """→ (gpar, start, depth, leaf_count, single_chain_length). leaf_count[0] = L; single_chain_length[0] = 0."""
     nc = np.asarray(nchild, np.int64); gp, start, depth, _ = tree_struct(nc); N = len(nc) - 1; md = int(depth.max())
-    lo = np.searchsorted(depth, np.arange(md + 2), "left")                           # 广度优先：同深度的位置连续，depth 不减
+    lo = np.searchsorted(depth, np.arange(md + 2), "left")                           # Breadth-first: positions at the same depth are contiguous, depth does not decrease
     leaf = np.zeros(N + 1, np.int64); leaf[1:] = nc[1:] == 0
     for d in range(md, 0, -1):
         s = slice(lo[d], lo[d + 1]); np.add.at(leaf, gp[s], leaf[s])
@@ -80,17 +80,17 @@ def tree_events2(nchild, ai, di, kmax, tree=0):
     gp, start, depth, leaf, ch = tree_struct2(nc); L = int(leaf[0])
     mpar = np.empty(N + 1, np.int64); mpar[0] = L; mpar[1:] = leaf[gp[1:]]
     assert (leaf[1:][nc[1:] == 0] == 1).all() and (leaf[1:][nc[1:] >= 1] >= nc[1:][nc[1:] >= 1]).all()
-    pu = np.arange(N + 1) if L >= 2 else np.arange(1, N + 1)                       # u 事件：全部分支；虚根在 L ≥ 2 时
+    pu = np.arange(N + 1) if L >= 2 else np.arange(1, N + 1)                       # u event: all branches; virtual root at L ≥ 2 when
     if L == 1:
         assert nc[0] == 1
     pk = np.nonzero((nc >= 2) & (leaf >= 3))[0]; kal = np.minimum(leaf[pk], kmax)
-    assert (nc[pk] <= kal).all(), "子数超出允许范围"
+    assert (nc[pk] <= kal).all(), "Number of offspring exceeds allowed range"
     c = np.arange(1, N + 1); q = gp[c]; j = c - start[q] + 1; k = nc[q]
-    Lx = np.zeros(N + 2, np.int64); Lx[2:] = np.cumsum(leaf[1:])                    # Lx[c] = Σ_{1 ≤ i < c} 叶数[i]
+    Lx = np.zeros(N + 2, np.int64); Lx[2:] = np.cumsum(leaf[1:])                    # Lx[c] = Σ_{1 ≤ i < c} leaves[i]
     R = leaf[q] - (Lx[c] - Lx[start[q]]); free = R - (k - j + 1); y = leaf[c] - 1
     multi = k >= 2
-    assert (leaf[c][k == 1] == leaf[q][k == 1]).all(), "单子结点的子结点叶数 ≠ 父"
-    last = multi & (j == k); assert (leaf[c][last] == R[last]).all(), "最后一槽 ≠ 余数"
+    assert (leaf[c][k == 1] == leaf[q][k == 1]).all(), "Number of leaf children of a single node ≠ parent"
+    last = multi & (j == k); assert (leaf[c][last] == R[last]).all(), "Last cleft ≠ remainder"
     assert (y[multi & (j < k) & (free == 0)] == 0).all()
     s = multi & (j < k) & (free >= 1); assert (y[s] >= 0).all() and (y[s] <= free[s]).all()
     nu, nk, ns = len(pu), len(pk), int(s.sum()); n = nu + nk + ns; ev = {key: np.zeros(n, np.int64) for key in COLS}
@@ -135,11 +135,11 @@ def lbb_np(x, f, A, B):
 
 
 def add_groups(ev):
-    """gid：u / k 事件各自一组；同一次分叉的分裂事件（v2 的事件表里按子结点位置连续、j = 1, 2, …）为一组。"""
+    """gid: u / k events form separate groups; splitting events of the same fork (continuously ordered by child node position j = 1, 2, ... in v2 event table) form a group."""
     sp = ev["typ"] == 2; first = sp & (ev["j"] == 1); cont = sp & ~first
     i = np.nonzero(cont)[0]
     assert (i > 0).all() and (ev["typ"][i - 1] == 2).all() and (ev["j"][i] == ev["j"][i - 1] + 1).all() and (ev["tree"][i] == ev["tree"][i - 1]).all() \
-        and (ev["m"][i] == ev["m"][i - 1]).all() and (ev["kn"][i] == ev["kn"][i - 1]).all(), "分裂事件的组结构不对"
+        and (ev["m"][i] == ev["m"][i - 1]).all() and (ev["kn"][i] == ev["kn"][i - 1]).all(), "Invalid grouping of split events"
     ev["gid"] = np.cumsum(~cont) - 1
     return ev
 
@@ -166,7 +166,7 @@ def model_out3(model, c):
 
 
 def event_terms3(model, c):
-    """→ (u / k 事件的对数概率（分裂行为 0）、分裂行在成分 A / B 下的 log BB（其余行为 0）、w 的 logit)，float64。"""
+    """→ (u / k log probability of event (split behavior 0), log BB of split row under components A/B (other behaviors 0), logit of w), float64."""
     rho, pil, wl, la1, lb1, la2, lb2 = model_out3(model, c); typ, y = c["typ"], c["y"]; K = model.kmax
     two = torch.full_like(y, 2); zero = torch.zeros_like(y)
     r = rho.double(); lp_u = torch.where(y == 1, F.logsigmoid(r), F.logsigmoid(-r))
@@ -238,9 +238,9 @@ def sample_once3(model, jobs, tries, seed, caps, lpL, lwid):
             if len(dr):
                 o = run(dr, 2, k[dr], np.full(len(dr), j, np.int64), R[dr]); wl = o[2].double().cpu().numpy()
                 A1, B1, A2, B2 = [np.exp(v.double().cpu().numpy()) for v in o[3:7]]
-                if j == 1:                                                             # 分叉类型：每次分叉抽一次（第 1 槽一定在 dr 里）
+                if j == 1:                                                             # Branch type: branch once per iteration (slot 1 must be in dr)
                     lwA[dr] = logsig(wl); lwB[dr] = logsig(-wl); hasg[dr] = True
-                    comp[dr] = (Uf[uoff[t[dr]] + 3 * W[t[dr]] + p[dr]] >= np.exp(lwA[dr])).astype(np.int64)   # 0 = A（概率 w），1 = B
+                    comp[dr] = (Uf[uoff[t[dr]] + 3 * W[t[dr]] + p[dr]] >= np.exp(lwA[dr])).astype(np.int64)   # 0 = A (probability w), 1 = B
                     np.add.at(n_type, comp[dr], 1)
                 else:
                     assert hasg[dr].all()
@@ -251,7 +251,7 @@ def sample_once3(model, jobs, tries, seed, caps, lpL, lwid):
             R[act] -= M[act, j - 1]
         g = np.nonzero(hasg)[0]
         if len(g):
-            np.add.at(logp, t[g], np.logaddexp(lwA[g] + SA[g], lwB[g] + SB[g]))         # 对分叉类型求和后的精确对数概率
+            np.add.at(logp, t[g], np.logaddexp(lwA[g] + SA[g], lwB[g] + SB[g]))         # summed precise log-probability of fork types
         h = np.nonzero(k >= 2)[0]; M[h, k[h] - 1] = R[h]
         h1 = np.nonzero(k == 1)[0]; M[h1, 0] = m[h1]
         rep = np.repeat(np.arange(n_), k); slot = np.arange(len(rep)) - np.repeat(np.cumsum(k) - k, k)
@@ -278,7 +278,7 @@ def sample_all3(model, jobs, seed, caps, lpL, lwid, max_tries=200):
             else:
                 tries[j] += 1
                 if tries[j] >= max_tries:
-                    res[j] = dict(error=f"连续 {max_tries} 次超过分支数上限", n_reject=int(tries[j]))
+                    res[j] = dict(error=f"consecutive {max_tries} Exceeds branch count limit", n_reject=int(tries[j]))
                 else:
                     nxt.append(j)
         pend = nxt
@@ -291,7 +291,7 @@ def struct(nchild):
 
 
 def subtree_local(nchild, s):
-    """整树（生成顺序）中以 s 为根的子树 → 局部生成顺序 nchild（位置 0 = s）与局部 → 整树位置。"""
+    """In the full tree (generation order), the subtree rooted at s → local generation order nchild (position 0 = s) to full tree position."""
     st = struct(nchild); nc = st["nc"]; order = [s]; i = 0
     while i < len(order):
         x = order[i]; order += list(range(int(st["start"][x]), int(st["start"][x] + nc[x]))); i += 1
@@ -300,7 +300,7 @@ def subtree_local(nchild, s):
 
 
 def events_nodes(nchild, ai, di, kmax):
-    """tree_events2 的事件 + 每个事件的决策结点（u / k：该结点；分裂：父结点 q）+ 组号。"""
+    """tree_events2 events + each event's decision node (u / k: this node; split: parent node q) + group id."""
     ev = tree_events2(nchild, ai, di, kmax); st = struct(nchild); nc, gp, start, leaf = st["nc"], st["gp"], st["start"], st["leaf"]; N = st["N"]; L = int(leaf[0])
     pu = np.arange(N + 1) if L >= 2 else np.arange(1, N + 1); pk = np.nonzero((nc >= 2) & (leaf >= 3))[0]
     c = np.arange(1, N + 1); q = gp[c]; j = c - start[q] + 1; k = nc[q]
@@ -312,7 +312,7 @@ def events_nodes(nchild, ai, di, kmax):
 
 
 def teacher_logp(prior, nchild, ai, di, node_mask=None):
-    """→ 对数概率（nat）：node_mask（(N + 1,) bool）为真的决策结点上的事件之和（缺省全部；不含 p(L)）。"""
+    """Log-probability (nat): sum of events on decision nodes where node_mask((N + 1,), bool) is True (default all; excludes p(L))."""
     ev, node = events_nodes(nchild, ai, di, prior.kmax)
     c = {k: ev[k] for k in ("typ", "m", "depth", "mpar", "chain", "ai", "di", "kn", "j", "R", "free", "kallow", "y")}
     lp_node, l1, l2, wl = prior.terms(c); sel = np.ones(len(node), bool) if node_mask is None else np.asarray(node_mask)[node]
@@ -326,33 +326,33 @@ def teacher_logp(prior, nchild, ai, di, node_mask=None):
 
 
 def posterior_m(prior, nchild, s, ai, di, an, require_nonleaf=True):
-    """nchild：当前整树（截桩 s 为叶）。→ (ms, logpost 归一化, info)。"""
+    """nchild: current tree (stub s is a leaf) → (ms, logpost normalized, info)."""
     st = struct(nchild); nc, gp, start, depth, leaf, ch = st["nc"], st["gp"], st["start"], st["depth"], st["leaf"], st["ch"]; N = st["N"]
-    assert nc[s] == 0, "截桩须为叶"
+    assert nc[s] == 0, "Stub must be a leaf"
     K = prior.kmax; Mmax = int(math.floor(prior.caps[an])) - N
     if Mmax < 1:
-        return None, None, dict(reason="已达分支数上限")
+        return None, None, dict(reason="Maximum branch count reached")
     ms = np.arange(1, Mmax + 1); dl = ms - 1; M = len(ms)
     inA = np.zeros(N + 1, bool); x = s
     while x > 0:
-        x = gp[x]; inA[x] = True                                                      # 祖先（含虚根 0）
+        x = gp[x]; inA[x] = True                                                      # Ancestor (including virtual root 0)
     A = np.nonzero(inA)[0]
     kids = lambda x: np.arange(start[x], start[x] + nc[x])
     U = sorted(set(A.tolist()) | {int(c) for a in A for c in kids(a)}); U = np.array([u for u in U if u != s], np.int64)
-    inS = inA.copy(); inS[s] = True                                                  # 叶数随 m 变的结点：祖先 + 截桩自身（截桩的叶数 = m 进入父结点的分裂事件）
+    inS = inA.copy(); inS[s] = True                                                  # Node count as a function of m: ancestor + stub (stub leaf count = m entering parent node splitting event)
     lm = lambda x: leaf[x][None, :] + dl[:, None] * inS[x][None, :]                  # (M, len(x))
-    rows = []                                                                        # 每块：dict(列 → (M, r)) 与 mask (M, r)，组号 (r,)
-    # u 事件
+    rows = []                                                                        # per block: dict(col → (M, r)) with mask (M, r), group index (r,)
+    # u event
     mU = lm(U); mpU = np.where(U[None, :] == 0, lm(np.zeros(1, np.int64))[:, :1].repeat(len(U), 1), lm(gp[U]))
     validU = np.where(U[None, :] == 0, mU >= 2, True)
     rows.append(dict(typ=0, m=mU, mpar=mpU, node=U, y=np.broadcast_to((nc[U] == 1).astype(np.int64), mU.shape), valid=validU, kn=0, j=0, R=0, free=0, kallow=0, grp=None))
-    # k 事件
+    # k event
     Uk = U[nc[U] >= 2]
     if len(Uk):
         mk = lm(Uk); mpk = np.where(Uk[None, :] == 0, lm(np.zeros(1, np.int64))[:, :1].repeat(len(Uk), 1), lm(gp[Uk]))
         rows.append(dict(typ=1, m=mk, mpar=mpk, node=Uk, y=np.broadcast_to(nc[Uk], mk.shape), valid=mk >= 3, kn=0, j=0, R=0, free=0,
                          kallow=np.minimum(mk, K), grp=None))
-    # 分裂事件（受影响结点上的每一槽）
+    # Split event (each slot on the affected node)
     Q = U[nc[U] >= 2]; qs, cs, js, gq = [], [], [], []
     for gi, q in enumerate(Q):
         cc = kids(q); qs += [q] * len(cc); cs += cc.tolist(); js += list(range(1, len(cc) + 1)); gq += [gi] * len(cc)
@@ -387,12 +387,12 @@ def posterior_m(prior, nchild, s, ai, di, an, require_nonleaf=True):
             G = int(b["grp"].max()) + 1; S1 = np.zeros((M, G)); S2 = np.zeros((M, G)); W = np.zeros((M, G)); has = np.zeros((M, G), bool)
             for gi in range(G):
                 ii = np.nonzero(b["grp"] == gi)[0]; S1[:, gi] = np.where(vd[:, ii], l1[:, ii], 0).sum(1); S2[:, gi] = np.where(vd[:, ii], l2[:, ii], 0).sum(1)
-                W[:, gi] = wl[:, ii[0]]; has[:, gi] = vd[:, ii[0]]                     # 第 1 槽有随机性 ⇔ 该次分叉有分裂事件
-                assert not (vd[:, ii].any(1) & ~vd[:, ii[0]]).any(), "有分裂事件却不在第 1 槽"
+                W[:, gi] = wl[:, ii[0]]; has[:, gi] = vd[:, ii[0]]                     # Slot 1 has randomness ⇔ this branching event has a split event
+                assert not (vd[:, ii].any(1) & ~vd[:, ii[0]]).any(), "Split event present but not in slot 1"
             mix = np.logaddexp(logsig(W) + S1, logsig(-W) + S2); tot += np.where(has, mix, 0.0).sum(1)
     tot += prior.logpL(leaf[0] + dl, di)
     lforce = 0.0
-    if require_nonleaf:                                                              # m = 1：截桩非叶 ⇔ 单子延续 u = 1
+    if require_nonleaf:                                                              # m = 1: stub not leaf ⇔ single stub continuation u = 1
         c = dict(typ=[0], m=[1], depth=[depth[s]], mpar=[int(leaf[gp[s]]) if gp[s] > 0 else int(leaf[0])], chain=[ch[s]], ai=[ai], di=[di], kn=[0], j=[0], R=[1],
                  free=[0], kallow=[2], y=[1])
         lforce = float(prior.terms(c)[0][0]); tot[0] += lforce
@@ -401,7 +401,7 @@ def posterior_m(prior, nchild, s, ai, di, an, require_nonleaf=True):
 
 
 def check_posterior(prior, nchild, s, ai, di, an, ms_chk=(1, 2, 3, 5, 9)):
-    """核对快速后验：Σ_受影响事件(m) 的差 = 整树教师强制（去掉 s 子树内事件）的差（规范子树：m 个叶的毛虫形）。"""
+    """Check rapid posterior: Δ of affected events (m) = Δ of full tree teacher forcing (excluding s subtree events) (standard subtree: m-leaf caterpillar shape)."""
     ms, lp, info = posterior_m(prior, nchild, s, ai, di, an, require_nonleaf=False); raw = info["raw"]; out = []
     for m in ms_chk:
         if m > ms[-1]:
@@ -413,14 +413,14 @@ def check_posterior(prior, nchild, s, ai, di, an, ms_chk=(1, 2, 3, 5, 9)):
 
 
 def caterpillar(m):
-    """m 个叶的局部子树（位置 0 = 根）：m = 1 为单点；否则根有 2 个子（叶 + 内部），逐层延伸。"""
+    """local subtree of m leaves (position 0 = root): m = 1 is a single point; otherwise, root has 2 children (leaf + internal), extending layer by layer."""
     if m == 1:
         return np.array([0], np.int64)
     nc = []
     rem = m
     while rem >= 2:
         nc.append(2); rem -= 1
-    # 广度优先：根 2 子（叶、内部）；内部又 2 子 ……
+    # Breadth-first: root 2 children (leaf, internal); internal has 2 children ......
     out = [2]
     for i in range(m - 2):
         out += [0, 2]
@@ -430,8 +430,8 @@ def caterpillar(m):
 
 @torch.no_grad()
 def sample_once(prior, jobs, tries):
-    """jobs：dict(ai, di, m, dep, mpar, chn, cap（新分支数上限）, force（m = 1 时根 u 强制 1）, key（随机数键列表）)。
-    → [dict(nchild（局部，位置 0 = 截桩）, N, logp, logp_force) 或 None（超上限）]。结构同 sample_once3（位置 p 的均匀数分段同其规则）。"""
+    """jobs: dict(ai, di, m, dep, mpar, chn, cap (new branch count upper limit), force (m = 1 when root u is forced to 1), key (list of random number keys)).
+    → [dict(nchild (local, position 0 = stub), N, logp, logp_force) or None (over limit)]. Structure same as sample_once3 (position p uniform split follows its rule)."""
     model = prior.model; dev = prior.dev; K = model.kmax; T = len(jobs)
     cap = np.array([int(j["cap"]) for j in jobs], np.int64); rngs = [np.random.default_rng(list(j["key"]) + [int(t)]) for j, t in zip(jobs, tries)]
     W = cap + 1; uoff = np.concatenate([[0], np.cumsum(4 * W)]); Uf = np.concatenate([r.random(4 * w) for r, w in zip(rngs, W)])
@@ -448,7 +448,7 @@ def sample_once(prior, jobs, tries):
         return model_out3(model, {k: torch.as_tensor(v, device=dev) for k, v in c.items()})
 
     while len(t):
-        n_ = len(t); k = np.zeros(n_, np.int64); ev = np.arange(n_); u = np.zeros(n_, np.int64)       # 显式虚根标志恒假：每个结点都有 u 事件
+        n_ = len(t); k = np.zeros(n_, np.int64); ev = np.arange(n_); u = np.zeros(n_, np.int64)       # Explicit virtual root flag always false: each node has u event
         o = run(ev); rho, pil = o[0], o[1]
         lq = F.logsigmoid(rho.double()).cpu().numpy(); lr_ = F.logsigmoid(-rho.double()).cpu().numpy()
         uu = (Uf[uoff[t] + p] < np.exp(lq)).astype(np.int64)
@@ -497,7 +497,7 @@ def sample_once(prior, jobs, tries):
         h1 = np.nonzero(k == 1)[0]; M[h1, 0] = m[h1]
         rep = np.repeat(np.arange(n_), k); slot = np.arange(len(rep)) - np.repeat(np.cumsum(k) - k, k)
         cm = M[rep, slot]; assert (cm >= 1).all()
-        cch = np.where(k[rep] == 1, chn[rep] + 1, 0)                                # 单子链长：父只有 1 个子时 +1（截桩及以下都不是虚根）
+        cch = np.where(k[rep] == 1, chn[rep] + 1, 0)                                # Stub length: when parent has only 1 child, +1 (stub and below are not virtual roots)
         t, p, m, dep, mpar, chn = t[rep], fc[rep] + slot, cm, dep[rep] + 1, m[rep], cch
     out = []
     for x in range(T):
@@ -517,7 +517,7 @@ def sample_subtrees(prior, jobs, max_tries=200):
             else:
                 tries[j] += 1
                 if tries[j] >= max_tries:
-                    res[j] = dict(error=f"连续 {max_tries} 次超过分支数上限", n_reject=int(tries[j]))
+                    res[j] = dict(error=f"consecutive {max_tries} Exceeds branch count limit", n_reject=int(tries[j]))
                 else:
                     nxt.append(j)
         pend = nxt
@@ -525,14 +525,14 @@ def sample_subtrees(prior, jobs, max_tries=200):
 
 
 def stub_state(nchild, s, m):
-    """截桩 s（当前整树中为叶）在子树叶数为 m 时的起始状态（深度、mpar、单子链长）。"""
+    """Stub s (leaf in current tree) initial state (depth, mpar, singleton chain length) when subtree leaf count is m."""
     st = struct(nchild); gp = st["gp"]; leaf = st["leaf"]
     mpar = int(leaf[gp[s]]) + (m - 1) if gp[s] > 0 else int(leaf[0]) + (m - 1)
     return dict(dep=int(st["depth"][s]), mpar=mpar, chn=int(st["ch"][s]))
 
 
 def complete(prior, nchild_obs, stubs, an, ds, key, sweeps=3, verify=False, logw=None):
-    """stubs：观测树中截桩的生成位置列表。key：随机数键（列表）。→ dict(nchild 整树, obs_pos, sub_pos, m, logp_sub, logp_force, trace)。"""
+    """stubs: list of generated stub positions in the observed tree. key: random number key (list). → dict(nchild int tree, obs_pos, sub_pos, m, logp_sub, logp_force, trace)."""
     ai = ANATOMIES.index(an); di = prior.ds_names.index(ds); subs = {s: np.array([0], np.int64) for s in stubs}; trace = []; info = {}
     cap = int(math.floor(prior.caps[an])); maxdiff = 0.0; maxpost = 0.0
     for sw in range(sweeps):
@@ -544,7 +544,7 @@ def complete(prior, nchild_obs, stubs, an, ds, key, sweeps=3, verify=False, logw
             ms, lp, inf = posterior_m(prior, full, sf, ai, di, an)
             if ms is None:
                 trace.append(dict(sweep=sw, stub=int(s), m=1, why=inf["reason"])); continue
-            if logw is not None and s in logw:                                       # 拓扑修正臂（e3_topo_fix）：乘截桩特征的似然比后重新归一化；logw = None 时逐位不变
+            if logw is not None and s in logw:                                       # Topological correction of arm (e3_topo_fix): multiply stub feature likelihood ratio and renormalize; when logw = None, keep bits unchanged
                 lp = lp + logw[s](ms); lp = lp - np.logaddexp.reduce(lp)
             rng = np.random.default_rng(list(key) + [sw, jj, 7]); m = int(rng.choice(ms, p=np.exp(lp)))
             stt = stub_state(full, sf, m)

@@ -1,4 +1,4 @@
-"""混合训练共用：读表征库、固定符号的锚点特征、按数据集的温度采样权重。"""
+"""Shared training: read representation bank, fixed-anchor symbol features, temperature-sampled weights by dataset."""
 import json, os, sys
 from pathlib import Path
 
@@ -9,7 +9,7 @@ sys.path.insert(0, str(ROOT / "experiments/spectral/scripts"))
 sys.path.insert(0, str(ROOT / "experiments/mixed"))
 from build_bank import ANATOMY, DEG, KAPPA, BANK            # noqa: E402
 
-ANATS = sorted(set(ANATOMY.values()))                          # 解剖编号固定为字母序
+ANATS = sorted(set(ANATOMY.values()))                          # Anatomy ID is fixed in alphabetical order
 SPLITS = Path(os.environ.get("HIBRANCH_SPLITS", ROOT / "configs/experiments/splits_v2.json"))
 REP_KEYS = ("curve", "rprof", "arity", "parent_idx", "n_branch", "deg", "rdeg", "basis", "root_pos",
             "root_frame", "junc_flat", "junc_off", "extra", "extra_bits", "n_components")
@@ -24,21 +24,21 @@ def uids(split, datasets=None):
     return out
 
 
-REP_SIDECAR = {"v1": None, "os2": "rep_os2",    # os2：短分支过采样拟合（EXPERIMENT_LOG §81.13），旁路只换 curve / rprof
-               "os2s": "rep_os2s",                # os2s：os2 + 冠脉 / 主动脉 / 肠系膜重选 (d, kappa)（§81.14），旁路带全部表征字段
-               "os2s2": "rep_os2s2"}              # os2s2：os2s + 气道 (3, 20)（§81.15）
+REP_SIDECAR = {"v1": None, "os2": "rep_os2",    # os2: short branch oversampling fit (EXPERIMENT_LOG §81.13), sidecar only swap curve / rprof
+               "os2s": "rep_os2s",                # os2s: os2 + coronary / aorta / mesenteric reselection (d, kappa) (§81.14), sidecar with all characterization fields
+               "os2s2": "rep_os2s2"}              # os2s2: os2s + airway (3, 20) (§81.15)
 
 
 def load_rep(uid, rep="v1"):
-    """只读表征相关字段（npz 按成员惰性读取，不会把监督样本读进来）。
+    """Read only characterization fields (npz loaded lazily by member, supervision samples not included).
 
-    `rep` 显式传入、随检查点落盘，不设模块级开关（EVIDENCE 56：模块状态跨 import 静默回到缺省）。
+    `rep` explicitly passed in, saved to disk with checkpoints, no module-level switch (EVIDENCE 56: module state silently resets to default across import).
     """
     d = np.load(BANK / f"{uid}.npz")
     r = {k: d[k] for k in REP_KEYS}
     if REP_SIDECAR[rep] is not None:
         s = np.load(BANK / f"{uid}.{REP_SIDECAR[rep]}.npz")
-        for k in REP_KEYS:                              # 旁路里有的字段一律以旁路为准（os2 只有 curve / rprof）
+        for k in REP_KEYS:                              # All fields in sidecar are governed by sidecar (os2 has only curve / rprof)
             if k in s.files:
                 r[k] = s[k]
     r["rep_version"] = rep
@@ -54,11 +54,11 @@ def junc_of(r):
 
 
 def anchor_features_canon(C, R, k=5):
-    """读出的 7 维锚点特征：归一化位置 3 + 对数支撑半径 1 + 局部切向 3。
+    """7-dimensional anchor features extracted: normalized position 3 + log support radius 1 + local tangential 3.
 
-    与 prep_treebank.anchor_features 同定义，只有一处不同：切向取 SVD 第一主方向后**固定符号**
-    （绝对值最大的分量取正）。旧实现不固定符号，同一组锚点换个浮点精度就可能整体翻向
-    （实测 prep_treebank 与 centreline_precision 两版在同一棵树上最大差 2.0），训练与评估的输入口径因此不一致。
+    Same as prep_treebank.anchor_features, except tangential takes the first principal direction from SVD and fixes the symbol
+    (The component with the largest absolute value takes a positive sign). The old implementation does not fix the sign; switching floating-point precision for the same set of anchors may cause the entire orientation to flip
+    (The maximum difference (2.0) between measured prep_treebank and centreline_precision across the same tree indicates inconsistent protocol between training and evaluation inputs.
     """
     from scipy.spatial import cKDTree
     C = np.asarray(C, np.float64); R = np.asarray(R, np.float64)
@@ -80,14 +80,14 @@ def anchor_features_canon(C, R, k=5):
 
 
 def dataset_weights(counts, temp=0.5):
-    """按数据集温度采样：p(ds) ∝ n_ds^temp（§81.3 预登记 temp = 0.5）。"""
+    """Sample dataset by temperature: p(ds) ∝ n_ds^temp (§81.3 Pre-registered temp = 0.5)."""
     ks = sorted(counts)
     w = np.array([counts[k] ** temp for k in ks], np.float64)
     return ks, w / w.sum()
 
 
 def support_mask(C, R, shape, sp):
-    """锚点支撑球（半径 R = K·r）的并集，体素网格上；读出只在这里有定义（query_patches 同一规则 t < 1）。"""
+    """Union of anchor supports spheres (radius R = K·r) on the voxel grid; query defined only here (query_patches follow the same rule t < 1)."""
     out = np.zeros(shape, bool)
     for c, r in zip(np.asarray(C, np.float64), np.asarray(R, np.float64)):
         lo = np.maximum(np.floor((c - r) / sp).astype(int), 0); hi = np.minimum(np.ceil((c + r) / sp).astype(int) + 1, shape)

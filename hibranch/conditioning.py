@@ -4,30 +4,30 @@ P = 24
 
 
 def bfs_order(par):
-    """→ 码流编号的数组，按生成顺序排列（根按编号升序；逐层；层内按父分支顺序、再按兄弟序）。"""
+    """array of bitstream indices ordered by generation order (root sorted by ascending index; level by level; within level, by parent branch order, then by sibling order)."""
     par = np.asarray(par, np.int64); nb = len(par); kids = [[] for _ in range(nb)]; order = []
     for c in range(nb):
         (kids[par[c]] if par[c] >= 0 else order).append(c)
     i = 0
     while i < len(order):
         order += kids[order[i]]; i += 1
-    assert len(order) == nb, "父指针里有环或悬空"
+    assert len(order) == nb, "Cycle or dangling reference in parent indices"
     return np.asarray(order, np.int64)
 
 
 def stream_to_gen(par, k=None, yq=None):
-    """码流编号的 (par, k, yq) → 生成顺序的数组（长度 nb + 1，位置 0 = 超根）。
-    gpar：父分支的生成位置（根的父 = 0）；nchild：子分支数（位置 0 = 根数）；depth：超根 0、根 1、…；sib：兄弟序（根 = 第几个根）；
-    rootid：所属的根是第几个根；order：生成位置 i ≥ 1 对应的码流编号 order[i − 1]。"""
+    """bitstream index (par, k, yq) → ordered array (length nb + 1, position 0 = root).
+    gpar: generation position of the parent branch (parent of root = 0); nchild: number of child branches (position 0 = root count); depth: 0 for supra-root, 1 for root, ...; sib: sibling order (root = which root);
+    rootid: the index of the parent root; order: the bitstream index corresponding to generation position i ≥ 1, order[i − 1]."""
     par = np.asarray(par, np.int64); nb = len(par); order = bfs_order(par)
-    pos = np.empty(nb, np.int64); pos[order] = np.arange(1, nb + 1)          # 码流编号 → 生成位置
+    pos = np.empty(nb, np.int64); pos[order] = np.arange(1, nb + 1)          # bitstream index → generation location
     ar = np.bincount(par[par >= 0], minlength=nb)
     gpar = np.zeros(nb + 1, np.int64); gpar[1:] = np.where(par[order] >= 0, pos[np.maximum(par[order], 0)], 0)
     nchild = np.zeros(nb + 1, np.int64); nchild[0] = int((par < 0).sum()); nchild[1:] = ar[order]
-    start = 1 + np.concatenate([[0], np.cumsum(nchild)[:-1]])                # 位置 p 的第一个子分支的生成位置
+    start = 1 + np.concatenate([[0], np.cumsum(nchild)[:-1]])                # generation position of the first child branch at location p
     sib = np.zeros(nb + 1, np.int64); sib[1:] = np.arange(1, nb + 1) - start[gpar[1:]]
     depth = np.zeros(nb + 1, np.int64); rootid = np.zeros(nb + 1, np.int64)
-    for i in range(1, nb + 1):                                               # 父位置总在前面
+    for i in range(1, nb + 1):                                               # Parent position is always in front
         depth[i] = depth[gpar[i]] + 1; rootid[i] = sib[i] if gpar[i] == 0 else rootid[gpar[i]]
     out = dict(gpar=gpar, nchild=nchild, depth=depth, sib=sib, rootid=rootid, order=order)
     if k is not None:
@@ -38,8 +38,8 @@ def stream_to_gen(par, k=None, yq=None):
 
 
 def merge(nchild_obs, subs):
-    """nchild_obs：生成顺序（位置 0 = 虚根）；subs：{截桩生成位置 s: 子树的局部生成顺序 nchild（位置 0 = 截桩自身）}。
-    → (整树 nchild, obs_pos (n_obs + 1,)：观测位置 → 整树位置, {s: 局部位置 → 整树位置})。兄弟次序：观测部分不变；新子结点按局部顺序。"""
+    """nchild_obs: generation order (position 0 = virtual root); subs: {stub generation position s: subtree local generation order nchild (position 0 = stub itself)}.
+    → (whole_tree nchild, obs_pos (n_obs + 1,) → whole_tree_position, {s: local_position → whole_tree_position}). sibling_order: observed part unchanged; new child nodes ordered by local order."""
     nco = np.asarray(nchild_obs, np.int64); n = len(nco) - 1; gpo = np.zeros(n + 1, np.int64); gpo[1:] = np.repeat(np.arange(n + 1), nco)
     par = list(gpo[1:] - 1); ids = {}
     for s, sub in subs.items():
@@ -65,7 +65,7 @@ def junc_of(r):
 
 
 def remap_junc(rep, nb_full, obs_stream_to_full, par_full):
-    """观测表征的接缝组（端点 2b + e，观测码流编号）→ 整树码流编号；新分支子头并入父尾所在组。→ 新表征 dict。"""
+    """Seam group characterization (endpoint 2b + e, observed bitstream ID) → full tree bitstream ID; new branch subhead merged into parent tail group → new characterization dict."""
     groups = [[(int(obs_stream_to_full[b]), int(e)) for b, e in g] for g in junc_of(rep)]
     where = {(b, e): gi for gi, g in enumerate(groups) for b, e in g}
     is_obs = np.zeros(nb_full, bool); is_obs[obs_stream_to_full] = True

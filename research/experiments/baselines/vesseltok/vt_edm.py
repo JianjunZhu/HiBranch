@@ -1,41 +1,41 @@
 #!/usr/bin/env python3
-"""外部生成对比：VesselTok 官方 Stage 2a（EDM 潜空间扩散，按解剖类别条件）在本项目数据上的训练 / 采样入口
-（EXPERIMENT_LOG §82.42.84）。
+"""External generation comparison: VesselTok official Stage 2a (EDM latent space diffusion, anatomy-category conditioned) training/sampling entry on this project's data
+ (EXPERIMENT_LOG §82.42.84).
 
-不改 `third_party/vessel_tok` 的任何文件。训练直接调用其 `diffusion_on_implicit_fn.run_diffusion_training.main()`
-（循环、模型、损失、优化器、学习率表、存检查点、周期采样全是其原函数），只在运行时替换下列模块全局名（必要的数据适配）：
+Do not modify any files in `third_party/vessel_tok`. Training directly calls its `diffusion_on_implicit_fn.run_diffusion_training.main()`
+((Cycle, model, loss, optimizer, learning rate schedule, checkpoint saving, cycle sampling are all their original functions; only global module names below are replaced at runtime (necessary data adaptation)):
 
-  1. `create_dataloaders` → 本项目清单：训练 = outputs/repr/g1/split.json 的 "train"（G1 训练集 3,561 例 = Train 4,505
-     − sel_ref 704 − 与 sel_ref 同受检者组 240），`is_diffusion_dataset=True`，批大小 / num_workers / shuffle 同其工厂函数；
-     其 main() 的 val_loader 只用来每 eval_every 轮打印一次 EDM 损失（不参与任何选择），这里给 sel_ref 704 例（Train 内留出），
-     **不读 Val / Test**。
-  2. 类别：其 `environment_setup.category_id_to_name` 只有 4 类（airway / costa / pas / pulmonayAV）。原地换成 7 类
-     （= experiments/repr/g1_common.AN_ORDER：airway, cerebral, pulmonary, coronary, liver, aorta, mesenteric），
-     其 EDMPrecond 的类别嵌入表按 len(该字典) 建，故为 7 行；每例类别号 = AN_ORDER.index(其在 split.json 中的解剖键)。
-  3. 周期采样：其 sample_from_diffusion_model 对 dataset_name == "combined" 遍历全部类别、否则只认 8 个上游数据集名。
-     本项目语料（mixbank）即其 "combined" 的同义物，故把 "mixbank" 换成 "combined" 后原样调用（其余参数不变）。
-  4. 可续训状态：在其 train_diffusion_one_epoch 外包一层，每 --resume-every 轮原子写 resume_latest.pth：
-     model / optimizer state_dict、epoch、scaler（其 NativeScaler，即 GradScaler；其自身存档不含它）、
-     随机数状态（python / numpy / torch CPU / CUDA）。键名与其 save_diffusion_model_and_optimizer 相同，
-     故其 resume_ckpt_name 机制可直接续训；随机数在其 load_diffusion_model_and_optimizer 之后恢复（包一层）。
-     学习率是 epoch 的纯函数（adjust_learning_rate），无调度器状态。
-  5. 自编码器 = 冻结的 main_paper（kl_d256_m512_l4，每例潜码 512 × 4；§82.42.38 整改二），由其 setup_stage_one_im_model
-     按配置路径载入 best_model.pth（epoch 3000，sha256 8a81557c…）。其配置与 Stage 1 同一份 dotlist（vt_train.py --target paper）：
-     use_data_augmentation=false（Stage 1 的登记偏离，Stage 2 沿用同一配置——其 Stage 1 / 2 本就共用同一配置文件）。
-  6. 自编码器编码打 vt_fast.py 的两处等价替换（批量 FPS、SDPA 注意力；main_paper 训练与重建时同样打了，等价核对见该文件）。
-     EDM 自身（edm_models.CrossAttention）不打任何替换。
+  1. `create_dataloaders` → project list: training = outputs/repr/g1/split.json's "train" (G1 training set 3,561 cases = Train 4,505)
+     − sel_ref 704 − same patient group as sel_ref (group 240), `is_diffusion_dataset=True`, batch size / num_workers / shuffle same as its factory function;
+     Its main() val_loader is only used to print EDM loss every eval_every steps (not involved in any selection), here giving sel_ref 704 cases (holdout from Train),
+     Do not read Val / Test.
+  2. Category: Its environment_setup.category_id_to_name has only 4 types (airway / costa / pas / pulmonayAV). Originally changed to 7 types
+      (= experiments/repr/g1_common.AN_ORDER: airway, cerebral, pulmonary, coronary, liver, aorta, mesenteric),
+     Its EDMPrecond's category embedding table is built with len(this dictionary), thus 7 rows; each case category id = AN_ORDER.index(of its anatomical key in split.json).
+  Periodic sampling: its sample_from_diffusion_model iterates over all categories if dataset_name == "combined", otherwise only recognizes 8 upstream dataset names.
+     This project corpus (mixbank) is synonymous with "combined", so replace "mixbank" with "combined" and call it verbatim (all other parameters unchanged).
+  4. Continuation state: wrap it with train_diffusion_one_epoch, save resume_latest.pth for every --resume-every epoch:
+     model / optimizer state_dict, epoch, scaler (its NativeScaler, i.e., GradScaler; its own archive does not include it),
+     Random number state (python / numpy / torch CPU / CUDA). Key name is the same as save_diffusion_model_and_optimizer,
+     Thus, the resume_ckpt_name mechanism allows direct continued training; random numbers are restored after load_diffusion_model_and_optimizer (including the layer).
+     The learning rate is a pure function of epoch (adjust_learning_rate), without scheduler state.
+  Autoencoder = frozen main_paper (kl_d256_m512_l4, 512 × 4 latent codes per case; §82.42.38 amendment two), from its setup_stage_one_im_model
+     Load best_model.pth (epoch 3000, sha256 8a81557c...) via configuration path. Its configuration matches the same dotlist used in Stage 1 (vt_train.py --target paper):
+     use_data_augmentation=false (Stage 1 registration bias, Stage 2 reuses the same configuration—Stage 1/2 already shares the same configuration file).
+  6. Autoencoder encoding patch in vt_fast.py with two equivalent replacements (batch FPS, SDPA attention; main_paper applies the same during training and reconstruction, equivalent validation available in this file).
+     EDM itself (edm_models.CrossAttention) applies no replacements.
 
-训练配置一律取其 configs/base_config.yaml 的 im_diff_configs（不经命令行改动）：kl_d256_m512_l4_d24_edm、lr 1e-4、batch 16、
-epochs 16000、warmup 100、min_lr 1e-5、save_every 1000、eval_every 1000；只覆盖路径（及 --mini 小批量时的轮数）。
+training config always takes im_diff_configs from configs/base_config.yaml (without command-line modification): kl_d256_m512_l4_d24_edm, lr 1e-4, batch 16,
+epochs 16000, warmup 100, min_lr 1e-5, save_every 1000, eval_every 1000; only covers path (and --mini batch size epochs).
 
-子命令
-  train   训练（缺省全量；--mini N 为小批量：N 例、--epochs / --save-every 由命令行给）
-  export  用冻结自编码器导出 3,561 例训练树的潜码（记录与统计用；训练按其代码在线编码，不读此缓存）：
-          每例 torch.manual_seed(42 + crc32(uid) % 10⁶)（同 vt_recon.py 的推理口径），FPS 随机起点，存后验采样 x、mean、logvar
-  sample  其 inference() 的条件采样部分：载入一个扩散检查点，每类 --n 个样本（其代码 320，论文 500），256³ 解码 → 移动立方体 .vtp
-          + 占据 .nii.gz（文件名 condn_oncategory_<类>-<序号>.vtp）。只调其 perform_conditional_sampling。
+Subcommands
+  train (default full-batch; --mini N for mini-batch: N cases; --epochs / --save-every from command line)
+  export latent codes of 3,561 training tree cases using frozen autoencoder (for records and statistics; training encodes online by code, does not read this cache):
+          Each case: torch.manual_seed(42 + crc32(uid) % 10⁶) (same inference protocol as in vt_recon.py), random starting FPS, save posterior samples x, mean, logvar
+  sample's inference() conditional sampling part: load a diffusion checkpoint, n samples per class (code 320, paper 500), 256³ decode → move cube .vtp
+          + Occupy .nii.gz (filename: condn_oncategory_<class>-<index>.vtp). Only call perform_conditional_sampling.
 
-须在 vesseltok 环境中运行（A100：envs/vesseltok/bin/python）。--gpu 在 import torch 之前设定。
+Must run in vesseltok environment (A100: envs/vesseltok/bin/python). --gpu must be set before import torch.
 """
 from __future__ import annotations
 
@@ -56,19 +56,19 @@ def parse():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("cmd", choices=["train", "export", "sample"])
     p.add_argument("--paper-counts", action="store_true", help="Require 3561 training and 704 selection cases")
-    p.add_argument("--gpu", required=True, help="物理卡号（import torch 之前设 CUDA_VISIBLE_DEVICES）")
-    p.add_argument("--arm", default="full", help="运行名：outputs/gen6/ext/vesseltok_edm/<arm>/")
-    p.add_argument("--mini", type=int, default=0, help="小批量：训练只取 N 例（各解剖按序等距），sel_ref 只取 N 例")
-    p.add_argument("--epochs", type=int, default=None, help="缺省取其配置 16000；只在 --mini 时允许改")
-    p.add_argument("--save-every", type=int, default=None, help="缺省取其配置 1000；只在 --mini 时允许改")
-    p.add_argument("--eval-every", type=int, default=None, help="缺省取其配置 1000；只在 --mini 时允许改")
-    p.add_argument("--resume-every", type=int, default=10, help="每 N 轮写一次 resume_latest.pth")
-    p.add_argument("--resume", default=None, help="续训：扩散检查点文件名（在其 ckpt 目录下），如 resume_latest.pth")
-    p.add_argument("--ckpt", default=None, help="sample：扩散检查点文件名")
-    p.add_argument("--n", type=int, default=320, help="sample：每类样本数（其 inference() 为 320）")
-    p.add_argument("--batch", type=int, default=None, help="sample：每批样本数（缺省 = --n，同其 inference()）")
-    p.add_argument("--anats", default=",".join(AN_ORDER), help="sample：采哪些类")
-    p.add_argument("--out-name", default="epoch_inference", help="sample：输出子目录名（在其 pc 目录下）")
+    p.add_argument("--gpu", required=True, help="Physical device ID (set CUDA_VISIBLE_DEVICES before importing torch)")
+    p.add_argument("--arm", default="full", help="Run name: outputs/gen6/ext/vesseltok_edm/<arm>/")
+    p.add_argument("--mini", type=int, default=0, help="Small batch: training selects only N cases (equally spaced across each anatomy), sel_ref selects only N cases")
+    p.add_argument("--epochs", type=int, default=None, help="Default take configuration 16000; only allow change when --mini")
+    p.add_argument("--save-every", type=int, default=None, help="Default take config 1000; allow modification only when --mini")
+    p.add_argument("--eval-every", type=int, default=None, help="Default take config 1000; allow modification only when --mini")
+    p.add_argument("--resume-every", type=int, default=10, help="Save resume_latest.pth every N rounds")
+    p.add_argument("--resume", default=None, help="Continuation: diffusion checkpoint filename (within its ckpt directory), e.g., resume_latest.pth")
+    p.add_argument("--ckpt", default=None, help="sample: diffusion checkpoint filename")
+    p.add_argument("--n", type=int, default=320, help="sample: number of samples per class (its inference() is 320)")
+    p.add_argument("--batch", type=int, default=None, help="sample: number of samples per batch (default = --n, same as its inference())")
+    p.add_argument("--anats", default=",".join(AN_ORDER), help="sample: which classes to select")
+    p.add_argument("--out-name", default="epoch_inference", help="sample: output subdirectory name (under its pc directory)")
     return p.parse_args()
 
 
@@ -76,11 +76,11 @@ A = parse()
 os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
 os.environ["CUDA_VISIBLE_DEVICES"] = str(A.gpu)
 if not A.mini:
-    # 全量训练：存档 / 评估间隔一律取其配置；总轮数缺省取其配置 16000，只有「论文步数版」（§82.42.84 补充预登记）可用 --epochs 显式改
-    assert A.save_every is None and A.eval_every is None, "全量训练的存档 / 评估间隔一律取其配置"
-    assert A.epochs is None or A.arm != "full", "arm full 是 16000 轮官方配置版，不改总轮数"
+    # Full training: checkpoint and evaluation intervals take their configured values; total epochs default to configured 16000; only the "paper-step version" (§82.42.84 Supplementary Pre-registration) is available --epochs explicitly modified
+    assert A.save_every is None and A.eval_every is None, "Archive/evaluation interval for full training is taken from configuration"
+    assert A.epochs is None or A.arm != "full", "arm full is 16000 rounds official configuration version, total rounds unchanged"
 RUN = OUT / A.arm
-DOT = [   # 自编码器部分与 vt_train.py --target paper（main_paper）的 dotlist 相同，只换路径
+DOT = [   # The autoencoder part is identical to the dotlist in vt_train.py --target paper (main_paper), except for the path
     f"setup.ALL_CENTERLINES_PATH={DATA / 'centerlines'}",
     f"setup.MC_MESH_PATH={DATA / 'unused'}",
     f"setup.GT_DISTANCE_FIELD_LOC={DATA / 'unused'}",
@@ -111,7 +111,7 @@ if A.save_every is not None:
 if A.eval_every is not None:
     DOT.append(f"im_diff_configs.training.eval_every={A.eval_every}")
 sys.argv = [sys.argv[0]] + DOT
-os.chdir(VT)                                         # 其 PROJECT_ROOT_DIR 等按包路径解析；chdir 只为相对路径的稳妥
+os.chdir(VT)                                         # Its PROJECT_ROOT_DIR etc. are resolved by package path; chdir is only for relative paths for robustness
 sys.path.insert(0, str(VT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -119,7 +119,7 @@ import numpy as np                                                              
 import torch                                                                             # noqa: E402
 import environment_setup as ES                                                           # noqa: E402
 
-# 第 2 条：7 类（原地改，edm_models / run_diffusion_training 用的是同一个字典对象）
+# Article 2: 7 categories (in-place modification, edm_models / run_diffusion_training uses the same dictionary object)
 _ORIG_CATS = dict(ES.category_id_to_name)
 ES.category_id_to_name.clear()
 ES.category_id_to_name.update({i: a for i, a in enumerate(AN_ORDER)})
@@ -159,8 +159,8 @@ def mini_pick(items, n):
 
 
 class MixBankDiffDataset(AbstractVesselDataset):
-    """与其 CombinedCenterlineDataset 同构（is_diffusion_dataset=True）；只换文件清单与类别号。
-    其 bootstrap 对每个 vtp 各读三次建三张表，这里读一次三表共用（同 vt_train.MixBankDataset，对象相同）。"""
+    """Isomorphic to CombinedCenterlineDataset (is_diffusion_dataset=True); only replace file list and class index.
+    Its bootstrap reads each vtp three times to build three tables, where one read serves all three tables (shared with vt_train.MixBankDataset, same objects)."""
 
     def __init__(self, cfg, split, items):
         super().__init__()
@@ -199,7 +199,7 @@ class MixBankDiffDataset(AbstractVesselDataset):
 
 
 def _loader(ds, shuffle, batch_size):
-    """参数同其 create_combined_centerlines_dataloaders。"""
+    """parameters same as create_combined_centerlines_dataloaders."""
     nw = cfg.im_configs.training.num_workers
     return torch.utils.data.DataLoader(ds, num_workers=nw, collate_fn=custom_collate_function, batch_size=batch_size,
                                        shuffle=shuffle, prefetch_factor=None if nw == 0 else 2,
@@ -215,8 +215,8 @@ def create_dataloaders_mixbank(cfg, batch_size=None, is_diffusion_dataset=False,
     tds = MixBankDiffDataset(cfg, "train", tr)
     rds = MixBankDiffDataset(cfg, "sel_ref", ref)
     bs = cfg.im_configs.training.batch_size if batch_size is None else batch_size
-    print(f"[数据] train {len(tds)} 例（{ {a: sum(1 for _, x in tr if x == a) for a in AN_ORDER} }），"
-          f"sel_ref（只打印损失）{len(rds)} 例，batch {bs}，载入 {time.time() - t0:.0f}s", flush=True)
+    print(f"[data] train {len(tds)} Example ({ {a: sum(1 for _, x in tr if x == a) for a in AN_ORDER} }), "
+          f"sel_ref (print only loss){len(rds)} cases, batch {bs}, loading {time.time() - t0:.0f}s", flush=True)
     (RUN / "train_uids.txt").write_text("".join(f"{u}\t{a}\n" for u, a in tr))
     return _loader(tds, True, bs), _loader(rds, False, bs), None, None
 
@@ -231,7 +231,7 @@ def sample_from_diffusion_model_mixbank(*args, **kw):
     out = _ORIG_SAMPLE(*args, **kw)
     sd = kw.get("save_dir")
     n_vtp = len(list(Path(sd).glob("*.vtp"))) if sd else -1
-    print(f"[采样] {sd}：{n_vtp} 个 .vtp，用时 {time.time() - t0:.0f}s；{time.strftime('%m-%d %H:%M:%S')}", flush=True)
+    print(f"[Sampling] {sd}: {n_vtp} A .vtp, elapsed time {time.time() - t0:.0f}s; {time.strftime('%m-%d %H:%M:%S')}", flush=True)
     return out
 
 
@@ -258,13 +258,13 @@ def train_one_epoch_wrapped(model, ae, criterion, data_loader, optimizer, device
                mem_gib=round(torch.cuda.max_memory_allocated() / 2**30, 2))
     with open(RUN / "train_log.jsonl", "a") as fh:
         fh.write(json.dumps(rec) + "\n")
-    print(f"[epoch {epoch}] loss {stats['loss']:.5f} lr {lr:.3e} {dt:.1f}s ({rec['it_s']} it/s) 峰值 {rec['mem_gib']} GiB", flush=True)
+    print(f"[epoch {epoch}] loss {stats['loss']:.5f} lr {lr:.3e} {dt:.1f}s ({rec['it_s']} its) peak {rec['mem_gib']} GiB", flush=True)
     total = int(cfg.im_diff_configs.training.epochs)
     if epoch == total and epoch % int(cfg.im_diff_configs.training.save_every) != 0:
-        # 终点不是 save_every 的倍数时（论文步数版 5166 轮），其 main() 不会存终点权重；这里按其函数与命名补存一次（只存档，不改训练）
+        # When the epoch is not a multiple of save_every (paper-step version 5166 epochs), main() does not save weights at the endpoint; here, we supplement the save once (only save, no training modification)
         RDT.save_diffusion_model_and_optimizer(cfg=cfg, model=model, optimizer=optimizer, name=f"diff_model_epoch_{epoch}.pth",
                                                im_ckpt_dir=_STATE["im_ckpt_dir"], epoch=epoch)
-        print(f"[终点存档] diff_model_epoch_{epoch}.pth", flush=True)
+        print(f"[End save] diff_model_epoch_{epoch}.pth", flush=True)
     if A.resume_every and (epoch % A.resume_every == 0 or epoch == total):
         d = RDT.get_diffusion_checkpoint_dir(cfg=cfg, im_ckpt_dir=_STATE["im_ckpt_dir"])
         os.makedirs(d, exist_ok=True)
@@ -285,7 +285,7 @@ def load_wrapped(cfg, resume_ckpt_name, model, optimizer, loss_scaler, im_ckpt_d
         import random
         random.setstate(ck["rng"]["python"]); np.random.set_state(ck["rng"]["numpy"])
         torch.set_rng_state(ck["rng"]["torch"]); torch.cuda.set_rng_state_all(ck["rng"]["cuda"])
-        print(f"[续训] 随机数状态已恢复（epoch {ck['epoch']}）", flush=True)
+        print(f"Random number state has been restored (epoch {ck['epoch']})", flush=True)
     return start
 
 
@@ -297,8 +297,8 @@ def setup_ae_checked(cfg, device):
     from implicit_fn_attempt.im_training.train_utils import get_checkpoint_dir
     p = Path(get_checkpoint_dir(cfg)) / cfg.im_diff_configs.training.im_model_checkpoint_name
     h = hashlib.sha256(p.read_bytes()).hexdigest()
-    assert h == AE_SHA256, f"自编码器检查点 sha256 {h} ≠ 冻结值 {AE_SHA256}（{p}）"
-    print(f"[自编码器] {p} sha256 一致（冻结 main_paper）", flush=True)
+    assert h == AE_SHA256, f"autoencoder checkpoint sha256 {h} ≠ freeze value {AE_SHA256} ({p})"
+    print(f"[Autoencoder] {p} sha256 consistent (freeze main_paper)", flush=True)
     ae, im_ckpt_dir, im_pc_dir = _ORIG_SETUP(cfg=cfg, device=device)
     _STATE["im_ckpt_dir"] = im_ckpt_dir
     return ae, im_ckpt_dir, im_pc_dir
@@ -334,15 +334,15 @@ def cmd_train():
     from omegaconf import OmegaConf
     meta["im_diff_configs"] = OmegaConf.to_container(cfg.im_diff_configs)
     (RUN / f"launch_{time.strftime('%Y%m%d_%H%M%S')}.json").write_text(json.dumps(meta, indent=1, ensure_ascii=False, default=str))
-    print(f"[启动] {json.dumps({k: meta[k] for k in ('arm', 'mini', 'gpu', 'pid', 'resume', 'patched_ae')}, ensure_ascii=False)}", flush=True)
+    print(f"[Start] {json.dumps({k: meta[k] for k in ('arm', 'mini', 'gpu', 'pid', 'resume', 'patched_ae')}, ensure_ascii=False)}", flush=True)
     t0 = time.time()
     RDT.main()
-    print(f"[结束] 总耗时 {(time.time() - t0) / 3600:.2f} h；峰值显存 {torch.cuda.max_memory_allocated() / 2**30:.2f} GiB", flush=True)
+    print(f"[End] Total duration {(time.time() - t0) / 3600:.2f} h; peak VRAM {torch.cuda.max_memory_allocated() / 2**30:.2f} GiB", flush=True)
 
 
 @torch.inference_mode()
 def cmd_export():
-    """3,561 例训练树的潜码（记录 / 统计用）。"""
+    """3,561 training tree latent codes (records/statistics)."""
     check_gpu(); vt_fast.install(VTM)
     device = torch.device("cuda")
     ae, _, _ = setup_ae_checked(cfg, device)
@@ -353,7 +353,7 @@ def cmd_export():
     od = OUT / "latents"; od.mkdir(parents=True, exist_ok=True)
     X, M, LV, U, C = [], [], [], [], []
     cap = {}
-    ae.logvar_fc.register_forward_hook(lambda mod, inp, out: cap.__setitem__("lv", out))   # 其 encode 不返回 logvar，钩子取同一张量
+    ae.logvar_fc.register_forward_hook(lambda mod, inp, out: cap.__setitem__("lv", out))   # its encode does not return logvar, hook pulls from the same tensor
     t0 = time.time()
     for i in range(len(ds)):
         d = custom_collate_function([ds[i]])
@@ -363,7 +363,7 @@ def cmd_export():
         X.append(enc["x"][0].float().cpu().numpy()); M.append(enc["mean"][0].float().cpu().numpy())
         LV.append(cap["lv"][0].float().cpu().numpy()); U.append(u); C.append(int(d["category"][0]))
         if (i + 1) % 500 == 0:
-            print(f"[导出] {i + 1}/{len(ds)}，{time.time() - t0:.0f}s", flush=True)
+            print(f"[Export] {i + 1}/{len(ds)}, {time.time() - t0:.0f}s", flush=True)
     X, M, LV = np.stack(X), np.stack(M), np.stack(LV)
     name = f"train{len(U)}" if not A.mini else f"mini{A.mini}"
     np.savez(od / f"{name}_latents.npz", uid=np.array(U), category=np.array(C, np.int64), x=X, mean=M, logvar=LV)
@@ -371,8 +371,8 @@ def cmd_export():
               x_mean=float(X.mean()), x_std=float(X.std()), x_std_per_channel=X.reshape(-1, X.shape[-1]).std(0).tolist(),
               mean_std=float(M.std()), sigma_median=float(np.median(np.exp(0.5 * LV))),
               by_category={AN_ORDER[c]: int((np.array(C) == c).sum()) for c in range(len(AN_ORDER))},
-              seed_rule="torch.manual_seed(42 + crc32(uid) % 1e6)，FPS 随机起点，x = 后验采样", ae_sha256=AE_SHA256,
-              note="EDM 训练按其代码在线编码（每步重新 FPS 随机起点 + 后验采样），不读此缓存；此文件只作记录与统计",
+              seed_rule="torch.manual_seed(42 + crc32(uid) % 1e6), random starting FPS, x = posterior sampling", ae_sha256=AE_SHA256,
+              note="EDM training is online encoded by its code (random starting point + posterior sampling at each step with FPS refresh), not reading this cache; this file is for recording and statistics only",
               sec=round(time.time() - t0, 1), time=time.strftime("%Y-%m-%d %H:%M:%S"))
     (od / f"{name}_latents_stats.json").write_text(json.dumps(st, indent=1, ensure_ascii=False))
     print(json.dumps(st, ensure_ascii=False), flush=True)
@@ -380,8 +380,8 @@ def cmd_export():
 
 @torch.inference_mode()
 def cmd_sample():
-    """其 inference() 的条件采样部分（每类 --n 个、批 --batch、256³、种子 = 批内序号，同其 perform_conditional_sampling）。"""
-    assert A.ckpt, "--ckpt 必填"
+    """its inference() conditional sampling part (per class --n, batch --batch, 256³, seed = batch index, same as perform_conditional_sampling)."""
+    assert A.ckpt, "--ckpt required"
     check_gpu(); install()
     RDT.set_reproducible_seed(42)
     device = torch.device("cuda")
@@ -400,7 +400,7 @@ def cmd_sample():
                                          cond_tensor=torch.Tensor([cid] * bs).long().to(device), device=device, grid_pts=grid_pts,
                                          model=model, node_sampler=None, num_grid_points_per_axis=256, num_samples=A.n,
                                          save_dir=save_dir)
-        print(f"[采样] {an}：{A.n} 个，用时 {time.time() - t0:.0f}s → {save_dir}", flush=True)
+        print(f"[Sampling] {an}: {A.n} items, elapsed {time.time() - t0:.0f}s → {save_dir}", flush=True)
 
 
 if __name__ == "__main__":

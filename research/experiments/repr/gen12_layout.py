@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""G12（EXPERIMENT_LOG §82.42.183 起）：冠脉布局量与采样期布局罚项。新文件；不改任何冻结文件。
+"""G12 (EXPERIMENT_LOG §82.42.183): Coronary layout objective and sampling period layout penalty term. New file; do not modify any frozen files.
 
-布局量（根坐标系 = r12n_common.decode / g5_torch.R12Decoder 的 Pl，单位 mm，与刚体位姿无关）：
-  每分支三次 Bézier 在 t ∈ [0, 1] 上等距 NPTS 点（g5_torch.inner_points）；
-  L_b   = 分支折线弧长；
-  根树  = 沿父指针归到的根分支；树总长 = 树内 L_b 之和；主树 = 总长最大的根树，次树 = 第二大；
-  c_k   = 根树全部采样点的均值；R_main = 主树采样点到 c_main 的最大距离；d_cc = ‖c_main − c_second‖（按大小，同掩膜层 cc_dist 的口径）。
-罚项（每例）：P = Σ_b relu(L_b − L_hi)² + relu(R_main − R_hi)² + relu(d_cc − d_hi)² + relu(d_lo − d_cc)²
-  阈值取 Train 真实（排除 sel_ref）的分位：L_hi = 全部分支弧长 99.5 %，R_hi = 95 %，d_lo / d_hi = 5 % / 95 %（取内侧分位而非 1 / 99 % 边界：
-  G11b 把两树间距截到 1 % 边界，掩膜层测量噪声使一半样本落到「过近」一侧，见 §82.42.183 诊断）。
-子命令 stats：在 Train 真实码库（outputs/gen4/bank_R12s_B4/Train，排除 sel_ref）上算上述量的分布 → outputs/gen12/layout_stats.json。
-子命令 probe：在已落盘生成样本（<gen_dir>/diag/*.npz）上算布局量，与 g11_audit 的码层缺陷标记对照（只读 Train）。
-解释器 nnunet_v4（CPU 即可）。
+Layout amount (root coordinate system = r12n_common.decode / g5_torch.R12Decoder's Pl, unit mm, independent of rigid body pose):
+  Three Bézier branches at equal intervals NPTS points in t ∈ [0, 1] (g5_torch.inner_points);
+  L_b = branch arc length;
+  Root tree = branch along parent pointer leading to root; tree total length = sum of L_b within tree; main tree = root tree with maximum total length; secondary tree = root tree with second-largest total length;
+  c_k = mean of all sampled points in the root tree; R_main = maximum distance from sampled points in the main tree to c_main; d_cc = ‖c_main − c_second‖ (by magnitude, same protocol as mask layer cc_dist).
+Penalty (per case): P = Σ_b relu(L_b − L_hi)² + relu(R_main − R_hi)² + relu(d_cc − d_hi)² + relu(d_lo − d_cc)²
+  Threshold taken from Train true (excluding sel_ref) quantiles: L_hi = 99.5% of total branch arc length, R_hi = 95%, d_lo / d_hi = 5% / 95% (using medial quantile instead of 1/99% boundary):
+  G11b reduce inter-tree distance to 1% boundary; mask layer noise causes half samples to fall into the "too close" side (diagnosis see §82.42.183).
+subcommand stats: compute the distribution of the above quantities on the Train true code bank (outputs/gen4/bank_R12s_B4/Train, excluding sel_ref) → outputs/gen12/layout_stats.json.
+subcommand probe: compute layout metrics on saved samples (<gen_dir>/diag/*.npz) and cross-reference with g11_audit's code level defect annotations (read-only Train).
+Interpreter nnunet_v4 (CPU only).
 """
 import argparse, json, sys
 from pathlib import Path
@@ -26,7 +26,7 @@ Q = dict(L_hi=0.995, R_hi=0.95, d_lo=0.05, d_hi=0.95)
 
 
 def inner_points(Pl, npts=NPTS):
-    """Pl (..., 4, 3) 控制点 [P0..P3] → (..., npts, 3)，t ∈ [0, 1] 等距（与 g5_torch.inner_points(…, (0, 1)) 同公式）。"""
+    """Pl (..., 4, 3) control points [P0..P3] → (..., npts, 3), t ∈ [0, 1] equally spaced (same formula as g5_torch.inner_points(..., (0, 1)))."""
     import torch
     t = torch.linspace(0.0, 1.0, npts, dtype=Pl.dtype, device=Pl.device)[:, None]
     P0, P1, P2, P3 = Pl[..., 0, None, :], Pl[..., 1, None, :], Pl[..., 2, None, :], Pl[..., 3, None, :]
@@ -34,7 +34,7 @@ def inner_points(Pl, npts=NPTS):
 
 
 def quantities(Pl, rootid):
-    """单例：Pl (n, 4, 3) torch、rootid (n,) LongTensor（各分支所属根分支的下标）→ dict（torch 标量 / 向量，可微）。"""
+    """Singleton: Pl (n, 4, 3) torch, rootid (n,) LongTensor (indices of root branches for each branch) → dict (torch scalars/vectors, differentiable)."""
     import torch
     X = inner_points(Pl)                                                              # (n, npts, 3)
     L = torch.linalg.vector_norm(X[:, 1:] - X[:, :-1], dim=-1).sum(1)                 # (n,)
@@ -61,9 +61,9 @@ def penalty_one(Pl, rootid, thr):
 
 def rootid_of_par(par):
     par = np.asarray(par, np.int64); r = np.arange(len(par))
-    for i in range(len(par)):                                                         # 码流顺序：父在子前
+    for i in range(len(par)):                                                         # Bitstream order: parent before child
         if par[i] >= 0:
-            assert par[i] < i, "父指针须先于子"
+            assert par[i] < i, "Parent pointer must precede child"
             r[i] = r[par[i]]
     return r
 
@@ -122,7 +122,7 @@ def cmd_probe(a):
         rows[f.stem] = dict(Lmax=float(q["L"].max()), nL=int((q["L"] > thr["L_hi"]).sum()), R=q["R_main"], d=q["d_cc"],
                             viol=bool((q["L"] > thr["L_hi"]).any() or q["R_main"] > thr["R_hi"] or not (thr["d_lo"] <= q["d_cc"] <= thr["d_hi"])))
     json.dump(rows, open(a.out, "w"), indent=1); v = np.array([r["viol"] for r in rows.values()])
-    print(a.gen_dir, len(rows), "布局罚项 > 0 的比例 %.1f%%" % (100 * v.mean()))
+    print(a.gen_dir, len(rows), "Fraction with layout penalty > 0: %.1f%%" % (100 * v.mean()))
 
 
 if __name__ == "__main__":

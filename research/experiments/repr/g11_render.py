@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""G11：把已落盘的 G9-1a 样本（diag 里的 token + 同种子重建的位姿 + 同一供体）按 G11 的确定性几何先验重新解码 / 渲染。
-不重新采样几何（token 原样），只改解码前的局部系曲线：
-  rootonly（根弦约束）：真实码里根分支的弦按定义就是位姿方向 t（局部系 e_x；真实 0–1°，G9-1a 生成中位 4° / 43° / 25° / 34°，§82.42.161）；
-             把第一个根分支绕其起点最小旋转到 e_x，其余分支整体平移到新的根末端（子树形状与朝向不变）。
-渲染链与 G9-1a 相同（g4_sample.decode_case：R12s_B4 表面层、clean6、keep_components）；不改任何冻结文件（只在本进程内包一层 G4.build_rr）。
-用法：python g11_render.py --pick <select.json 或 "sid=目录" 列表文件> --out <目录> [--gpu cpu|N] [--fix rootonly] [--shard i --shards n]
-解释器 nnunet_v4。只读 Train（--allow-val 才处理 val_ 样本，供冻结后的 Val 一次使用）。"""
+"""G11: Decode/render the saved G9-1a sample (diag tokens + pose from same seed reconstruction + same donor) using G11's deterministic geometry prior.
+Do not resample geometry (tokens unchanged), only modify the local curve before decoding:
+  rootonly (root chord constraint): in the real code, the chord of the root branch is defined by the pose direction t (local system e_x; real 0–1°, G9-1a generated midpose 4° / 43° / 25° / 34°, §82.42.161);
+             Rotate the first root branch minimally around its origin to align with e_x; translate all other branches as a whole to the new root tip, preserving subtree shape and orientation.
+Render chain is the same as G9-1a (g4_sample.decode_case: R12s_B4 surface layer, clean6, keep_components); do not modify any frozen files (only add one layer of G4.build_rr within this process).
+Usage: python g11_render.py --pick <select.json or "sid=directory" list file> --out <directory> [--gpu cpu]|N] [--fix rootonly] [--shard i --shards n]
+Interpreter nnunet_v4. Read-only Train (--allow-val to process val_ samples, for frozen Val once use)."""
 import argparse, json, sys, time
 from pathlib import Path
 
@@ -73,11 +73,11 @@ def main():
     ap.add_argument("--anat", default="")
     a = ap.parse_args(); FIX["mode"] = a.fix; G4.build_rr = build_rr_fixed
     torch.set_num_threads(a.threads); dev = torch.device("cpu" if S5.DG.GPU == "cpu" else "cuda:0")
-    # pick：select.json（report[an].chosen[sid].stream + args.streams）或 每行 "sid<TAB>目录"
+    # pick: select.json (report[an].chosen[sid].stream + args.streams) or each line "sid<TAB>directory"
     picks = []
     if a.pick.suffix == ".json":
         js = json.load(open(a.pick))
-        # streams 条目格式 名=代码 pkl:掩膜目录
+        # streams entry format name=code pkl:mask_directory
         smap = {s.split("=", 1)[0]: s.split("=", 1)[1].split(":", 1)[1] for s in js["args"]["streams"]}
         for an, rep in js["report"].items():
             for sid, c in rep["chosen"].items():
@@ -86,14 +86,14 @@ def main():
         for l in open(a.pick):
             if l.strip():
                 sid, d = l.split(); picks.append((sid, ROOT / d))
-    # 拼合目录（符号链接）→ 解析到真正的采样目录（diag 与 samples jsonl 在那里）
+    # Merge directory (symbolic link) → resolve to actual sampling directory (diag and samples.jsonl located here)
     import os
     picks = sorted((sid, Path(os.path.realpath(d / "u_sample" / "masks" / f"{sid}.npz")).parents[2]) for sid, d in picks)
     if a.anat:
         picks = [p for p in picks if p[0].split("_")[1] in a.anat.split(",")]
     picks = [p for i, p in enumerate(picks) if i % a.shards == a.shard]
-    assert a.allow_val or not any(s.startswith("val_") for s, _ in picks), "Val 样本需 --allow-val（只在冻结后）"
-    assert a.allow_test or not any(s.startswith("test_") for s, _ in picks), "Test 样本需 --allow-test（只在最终冻结后）"
+    assert a.allow_val or not any(s.startswith("val_") for s, _ in picks), "Val sample needs --allow-val (only after freeze)"
+    assert a.allow_test or not any(s.startswith("test_") for s, _ in picks), "Test sample needs --allow-test (only after final freeze)"
     pm = PMm.PoseModel.load(ROOT / "outputs/gen5/pose_model/pose_model.pkl"); Sf = GS.Surf("R12s_B4", dev); GD = GS.Guards()
     a.out.mkdir(parents=True, exist_ok=True); recs_cache = {}; rows = []; t0 = time.monotonic()
     meta = dict(script=str(Path(__file__).relative_to(ROOT)), sha256=S5.sha(__file__), fix=a.fix, pick=str(a.pick), time=time.strftime("%F %T"))
@@ -106,10 +106,10 @@ def main():
         r = recs_cache[str(d)][sid]; an = r["an"]; ai = S5.C1.AN_ORDER.index(an)
         z = np.load(d / "diag" / f"{sid}.npz"); par = z["par"].astype(np.int64); tok = z["tok_sample"].astype(np.float64)
         pose = pm.sample(an, r["stratum"], S5.rng_of(r["seed"], ai, S5.TAG_P)); base = S5.rep_with_pose(G4.load_rep(r["donor"], "os2s2"), pose)
-        # 核对：不加先验时与落盘锚点一致（同种子位姿重建正确）
+        # Verify: Consistent with save-to-disk anchor when no prior knowledge is applied (correct reconstruction of seed pose)
         if k < 3:
             FIX["mode"] = ""; zz, sb, _ = G4.split_tok(tok, par); C0, *_ = G4.anchors(G4.build_rr(par, zz, sb, an, base, False), float(z["K"])); FIX["mode"] = a.fix
-            assert C0.shape == z["C"].shape and np.abs(C0 - z["C"]).max() < 1e-3, f"{sid} 位姿重建不一致"
+            assert C0.shape == z["C"].shape and np.abs(C0 - z["C"]).max() < 1e-3, f"{sid} Pose reconstruction inconsistency"
         _, sp = G4.grid_of(r["donor"]); FIX["donor"] = r["donor"]
         try:
             row = GS.decode_case(Sf, GD, sid, an, par, {"sample": tok}, base, False, sp, None, r["donor"], a.out, a.workers, clean=True)
@@ -121,7 +121,7 @@ def main():
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
         if (k + 1) % 20 == 0:
             print(f"{k + 1}/{len(picks)} {time.monotonic() - t0:.0f}s", flush=True)
-    print("完成", len(picks), f"{time.monotonic() - t0:.0f}s", flush=True)
+    print("done", len(picks), f"{time.monotonic() - t0:.0f}s", flush=True)
 
 
 if __name__ == "__main__":

@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
-"""G10 Val 一次（EXPERIMENT_LOG §82.42.126；用户 10-28：「不用冻结，直接读 G10 的 Val，只用单种子」）。由 g10_critic.py 派生，只改 chain：
-  - --stage val（缺省 tau）：拓扑 = --topo-dir（G5 Val 读数所用 outputs/gen5/g5final/C/topo/s200），逐例种子 seed_of(stage, s, i, m)，样本号 <stage>_<解剖>_t1_<i>（= g5_sample chain，
-    g5_val_eval 读这个样本号）；Val 分层 G.strata(an, "val") 由 g5_sample.topo_items 核对。
-  - --k-map / --knobs-map / --critic-map：按解剖给 K、采样旋钮、判别器（K = 1 的解剖不调用判别器，取 m = 0）。
-  - 不调用 g5_sample.check_val_gate（G10 未冻结；用户明确指示不冻结直接读 Val；读前记录见 §82.42.126）。判别器只用 Train（不读 Val 数据训练）。
-原说明：G10 副本（§82.42.123，只改 OUT = outputs/gen10/critic）。原说明：G9（EXPERIMENT_LOG §82.42.111）：码层面判别器的「K 选 1」采样（discriminator rejection / best-of-K；参见 Azadi et al., 2019, DRS——引用待照原文核对，PENDING）。
-只读 Train：真实 = G1 训练集中排除 sel_ref 与 B0 的病例（码库 B4 token + 本例位姿，按生成同一条解码 build_rr(real=False) → 锚点）；
-          生成 = 同一采样配置在 **s101 / s102**（与评估种子 s100 不同的拓扑与几何种子）上的 L3 码（不渲染）。sel_ref / B0 不进判别器。不读 Val / Test。
-特征（逐树，只用解码后的锚点 C、半径 R、所属分支 own、父指针 par；病人坐标 mm）：PCA 三轴、轴比、主轴 / 法轴方向、外框、分支数、深度、总长、半径、
-      各相对深度档到质心的距离、多根结构（最大根子树占比、两大根子树质心距与方向）、「挤」代理（锚点到非相邻分支最近锚点的距离 / 半径和）。
-子命令：
-  real   ：真实池特征 → outputs/gen9/critic/feats_real.pkl（CPU）
-  fake   ：--s 101 / 102 的 L3 码特征（GPU）→ outputs/gen9/critic/feats_fake_s<s>.pkl
-  fit    ：每解剖 HistGradientBoosting（真实 vs 生成，类权重平衡），5 折 AUC → outputs/gen9/critic/critic.pkl、fit.json
-  chain  ：s100 的 L3，每个样本位 i 抽 K 个候选（几何 / 位姿种子 m = 0..K−1，拓扑同 s100 第 i 个），判别器取 p(真实) 最大者渲染（m = 0 即现任样本）
-knobs 按解剖给：--knobs-map '{"airway": {...}, ...}'（缺省解剖用 --knobs）。解释器 nnunet_v4。
+"""G10 Val once (EXPERIMENT_LOG §82.42.126; User 10-28: "Do not freeze, directly read G10 Val, use single seed"). Derived from g10_critic.py, only modified chain:
+  --stage val (default tau): topology = --topo-dir (G5 Val readings used outputs/gen5/g5final/C/topo/s200), per-case seed seed_of(stage, s, i, m), sample id <stage>_<anatomy>_t1_<i> (= g5_sample chain),
+    g5_val_eval read this sample number); Val stratification G.strata(an, "val") verified by g5_sample.topo_items.
+  --k-map / --knobs-map / --critic-map: anatomy-based K, sampling knobs, critic (K = 1 anatomy skips critic, m = 0).
+  - do not call g5_sample.check_val_gate (G10 not frozen; user explicitly instructed not to freeze and directly read Val; read prior recording see §82.42.126). Discriminator trained only on Train (not reading Val data for training).
+G9 (EXPERIMENT_LOG §82.42.111): code level discriminator's "K-select-1" sampling (discriminator rejection / best-of-K; see Azadi et al., 2019, DRS——citation pending).
+ReadOnly Train: real = G1 training set excluding sel_ref and B0 cases (code bank B4 token + current pose, generate same decoding build_rr(real=False) → anchor);
+          generate = L3 code on same sampling configuration at **s101 / s102** (topology and geometry seeds different from evaluation seed s100) without rendering. sel_ref / B0 not fed to discriminator. do not read Val / Test.
+Feature (per tree, using decoded anchors C, radius R, belonging branch own, parent pointer par; patient coordinates mm): PCA 3-axis, axis ratio, major/minor axis direction, outer boundary, branch count, depth, total length, radius,
+      distances from each relative depth tier to centroid, multi-branch (max subtree ratio, centroid distance and orientation of two major subtrees), "squeeze" proxy (distance from anchor to nearest anchor of non-adjacent branch / sum of radii).
+Subcommands:
+  real : real pool features → outputs/gen9/critic/feats_real.pkl (CPU)
+  fake : --s 101 / 102 of L3 code features (GPU) → outputs/gen9/critic/feats_fake_s<s>.pkl
+  fit: anatomy HistGradientBoosting (true vs generated, class weight balanced), 5-fold AUC → outputs/gen9/critic/critic.pkl, fit.json
+  chain: s100's L3; for each sample i, draw K candidates (geometry/pose seed m = 0..K-1, topology same as s100's i-th); discriminator renders the one with maximum p(true) (m = 0 corresponds to current sample)
+knobs by anatomy: --knobs-map '{"airway": {...}, ...}' (default anatomy with --knobs). interpreter nnunet_v4.
 """
 import argparse, json, pickle, sys, time
 from pathlib import Path
@@ -22,13 +22,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "experiments/repr"))
 if "--gpu" not in sys.argv:
-    sys.argv[1:1] = ["--gpu", "cpu"]                                                 # real / fit 子命令不需要卡（g5_sample 的 import 链要 --gpu）
+    sys.argv[1:1] = ["--gpu", "cpu"]                                                 # real / fit subcommand does not require GPU (g5_sample's import chain needs --gpu)
 import g5_sample as S5                                                               # noqa: E402
 import numpy as np                                                                   # noqa: E402
 import torch                                                                         # noqa: E402
 
 G4, C1, G = S5.G4, S5.C1, S5.G
-ARM = "R12s_B4"; OUT = ROOT / "outputs/gen10/critic"                      # G10 §82.42.123：g9_critic 的副本，只改输出目录（冠脉判别器按 G9-1a 的冠脉配置重训）
+ARM = "R12s_B4"; OUT = ROOT / "outputs/gen10/critic"                      # G10 §82.42.123: copy of g9_critic, only modified output directory (coronary discriminator retrained with G9-1a's coronary configuration)
 AN = C1.AN_ORDER
 
 
@@ -52,7 +52,7 @@ def feats(C, R, own, t, par, K):
         mr = [sizes[oo[0]] / sizes.sum(), np.log(dv + 1), *(v / max(dv, 1e-9))]
     else:
         mr = [1.0, 0.0, 0.0, 0.0, 0.0]
-    # 挤代理：锚点 → 非相邻分支（不是自身 / 父 / 子 / 兄弟）的最近锚点，距离 / 半径和
+    # Proxy push: anchor → nearest anchor on non-adjacent branch (not self / parent / child / sibling), distance / radius sum
     adj = {}
     for b in range(n):
         s = {b}
@@ -113,7 +113,7 @@ def cmd_real(a):
             bad += 1; continue
         out.setdefault(an, {})[u] = f
     OUT.mkdir(parents=True, exist_ok=True); pickle.dump(out, open(OUT / "feats_real.pkl", "wb"))
-    print("真实特征", {k: len(v) for k, v in out.items()}, "失败", bad)
+    print("real features", {k: len(v) for k, v in out.items()}, "failure", bad)
 
 
 # ------------------------------------------------------------------------------------------------
@@ -127,7 +127,7 @@ def knobs_for(a, an):
 
 
 def make_items(a, an, s, m, gen, pm):
-    """拓扑（--topo-dir，缺省 outputs/gen5/p1/topo/s<s>）第 i 个 + 几何 / 位姿种子 seed_of(stage, s, i, m)。"""
+    """Topology (--topo-dir, default outputs/gen5/p1/topo/s<s>) the i-th + geometry/pose seed_of(stage, s, i, m)."""
     ai = AN.index(an); stage = getattr(a, "stage", "tau"); a2 = argparse.Namespace(topo_dir=getattr(a, "topo_dir", None) or f"outputs/gen5/p1/topo/s{s}", s=s, limit=a.limit)
     items = []; donors_by_ds = G.train_by_ds()
     for i, ds, tp in S5.topo_items(a2, an, stage):
@@ -169,7 +169,7 @@ def cmd_fake(a):
     for an in a.anat.split(","):
         t0 = time.monotonic(); items = make_items(a, an, a.s, 0, gen, pm); res = sample_feats(a, gen, items, a.s, K)
         out[an] = {it["i"]: r[1] for it, r in zip(items, res) if not isinstance(r[1], str)}
-        print(f"[fake s{a.s}] {an} {len(out[an])} / {len(items)}，{time.monotonic() - t0:.0f}s", flush=True)
+        print(f"[fake s{a.s}] {an} {len(out[an])} / {len(items)}, {time.monotonic() - t0:.0f}s", flush=True)
         OUT.mkdir(parents=True, exist_ok=True); pickle.dump(out, open(f, "wb"))
 
 
@@ -200,7 +200,7 @@ def cmd_chain(a):
     for an_, p_ in cmap.items():
         models[an_] = pickle.load(open(S5.ROOT / p_, "rb"))[an_]
     stage = a.stage
-    a.out.mkdir(parents=True, exist_ok=True); meta = dict(section="G10 Val §82.42.126（g10_val.py chain）", script_sha256=S5.sha(__file__), generator=gen.info(),
+    a.out.mkdir(parents=True, exist_ok=True); meta = dict(section="G10 Val §82.42.126 (g10_val.py chain)", script_sha256=S5.sha(__file__), generator=gen.info(),
                                                           K=a.K, k_map=kmap, stage=a.stage, topo_dir=a.topo_dir, critic_map={k: dict(path=v, sha256=S5.sha(S5.ROOT / v)) for k, v in cmap.items()}, knobs=a.knobs, knobs_map=a.knobs_map, choice={}, time=time.strftime("%F %T"))
     for an in a.anat.split(","):
         t0 = time.monotonic(); cands = {}; Kan = int(kmap.get(an, a.K))
@@ -230,13 +230,13 @@ def cmd_chain(a):
             for r in rows:
                 fh.write(json.dumps(r, ensure_ascii=False) + "\n")
         ch = [meta["choice"][f"{stage}_{an}_t1_{i:04d}"]["m"] for i in cands if f"{stage}_{an}_t1_{i:04d}" in meta["choice"]]
-        print(f"[critic chain] {an}：{len(rows)} 例，选中 m 分布 {np.bincount(ch, minlength=Kan).tolist()}，{time.monotonic() - t0:.0f}s", flush=True)
+        print(f"[critic chain] {an}: {len(rows)} Example: select m distribution {np.bincount(ch, minlength=Kan).tolist()}, {time.monotonic() - t0:.0f}s", flush=True)
         (a.out / f"sampler_{a.shard:02d}.json").write_text(json.dumps(meta, indent=1, ensure_ascii=False, default=str), encoding="utf-8")
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["chain"]); ap.add_argument("--gpu", default="cpu"); ap.add_argument("--anat", default=",".join(AN))   # 只保留 chain：本文件不训练判别器
+    ap.add_argument("cmd", choices=["chain"]); ap.add_argument("--gpu", default="cpu"); ap.add_argument("--anat", default=",".join(AN))   # only retain chain: this file does not train the discriminator
     ap.add_argument("--s", type=int, default=100); ap.add_argument("--K", type=int, default=4); ap.add_argument("--out", type=Path)
     ap.add_argument("--gen", default="g7_gen"); ap.add_argument("--ckpt", default="outputs/gen7/train/TA03/best.pt")
     ap.add_argument("--knobs", default='{"eta": 1, "guide_w": 12}'); ap.add_argument("--knobs-map", default="")

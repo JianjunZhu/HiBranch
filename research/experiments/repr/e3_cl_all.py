@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""E3 缺失区中心线 precision / recall / F1，全部臂、全部解剖（事后次读数，口径预登记 EXPERIMENT_LOG §82.42.161 A；新文件）。
+"""E3 missing region centerline precision / recall / F1, all arms, all anatomy (post-hoc re-read, protocol pre-enrollment EXPERIMENT_LOG §82.42.161 A; new file).
 
-定义与 §82.42.139 / §82.42.151 的 VesselTok 比较完全相同：直接 import e3_vt.skel_mm / e3_vt.cl_metrics（容差 2 mm）。
-  T = 完整真值 Lee 骨架（e3_eval.refcache）∩ V，V = H \\ O⁺；P = 预测掩膜 Lee 骨架 \\ O⁺；recall / precision / F1 逐补全计算。
-聚合：每输入 K 个补全 nanmean → 档内对输入 nanmean → 三档等权；另报逐解剖（全部档合并、对输入 nanmean）。
-只读已落盘掩膜（outputs/e3/enc、outputs/e3/runs），不生成样本、不读 Test。解释器 nnunet_v4。
+Definition and comparison with §82.42.139 / §82.42.151 of VesselTok are identical: directly import e3_vt.skel_mm / e3_vt.cl_metrics (tolerance 2 mm).
+  T = ground_truth_completion_Lee_skeleton (e3_eval.refcache) ∩ V, V = H \\ O⁺; P = predicted_mask_Lee_skeleton \\ O⁺; recall / precision / F1 computed per completion.
+Aggregation: nanmean over K completion inputs → tier-level nanmean → three-tier equal weighting; additionally report per-anatomy (all tiers merged, nanmean over inputs).
+ReadOnly saved mask (outputs/e3/enc, outputs/e3/runs), no sample generation, no Test reading. Interpreter nnunet_v4.
   python experiments/repr/e3_cl_all.py run --split sel_ref|val --workers 48
   python experiments/repr/e3_cl_all.py summary --split sel_ref|val
-  python experiments/repr/e3_cl_all.py diff --split sel_ref|val --pairs ours_tf-nn,oracle-ours_tf   # 配对差的重采样区间
+  python experiments/repr/e3_cl_all.py diff --split sel_ref|val --pairs ours_tf-nn,oracle-ours_tf  # paired difference resampling intervals
 """
 import argparse, json, os, sys, time
 from pathlib import Path
@@ -16,7 +16,7 @@ for _v in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
     os.environ.setdefault(_v, "1")
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "experiments/repr"))
-import e3_vt as VT                                                                   # noqa: E402  （设置 ARBOR_BANK 与 sys.path）
+import e3_vt as VT                                                                   # # noqa: E402 (set ARBOR_BANK with sys.path)
 import numpy as np                                                                   # noqa: E402
 
 OUT = ROOT / "outputs/e3"
@@ -109,7 +109,7 @@ def cmd_run(a):
 
 
 def agg(rows, keyf):
-    """rows → {组: {指标: 值}}：每输入 K 个补全 nanmean，组内对输入 nanmean。"""
+    """rows → {group: {metric: value}}: for every input of K nanmean completions, compute nanmean within group."""
     from collections import defaultdict
     per = defaultdict(lambda: defaultdict(list))
     for r in rows:
@@ -133,7 +133,7 @@ def cmd_summary(a):
     err = [r for r in R if "error" in r]; R = [r for r in R if "error" not in r]
     arms = ["none", "direct"] + [x for x, _ in ARMS[a.split]]
     S = {"_meta": dict(split=a.split, n_rows=len(R), n_err=len(err), n_input=len({r["cid"] for r in R}), tau_mm=VT.TAU_MM,
-                       note="事后次读数（§82.42.161 A），无通过线；三档等权；定义 = e3_vt.cl_metrics")}
+                       note="Post-reading measurement (§82.42.161 A), no pass line; three-tier equal weighting; definition = e3_vt.cl_metrics")}
     for arm in arms:
         rr = [r for r in R if r["arm"] == arm]
         if not rr:
@@ -144,7 +144,7 @@ def cmd_summary(a):
         atm = [r for r in rr if r["uid"].startswith("ATM22__")]
         if atm:
             ta = agg(atm, lambda r: r["tier"]); S[arm]["ATM22_three_tier"] = {m: float(np.mean([ta[t][m] for t in ("t10", "t25", "t50")])) for m in MET}
-        # 对输入重采样 1,000 次的 95% 区间（F1，三档等权；只作描述）
+        # 95% interval for input resampling 1,000 times (F1, three-tier equal weighting; descriptive only)
     rng = np.random.default_rng(0)
     for arm in arms:
         if arm not in S:
@@ -160,17 +160,17 @@ def cmd_summary(a):
             bs.append(np.mean(ts))
         S[arm]["CL_F1_H_ci95"] = [float(np.percentile(bs, 2.5)), float(np.percentile(bs, 97.5))]
     json.dump(S, open(o / "summary.json", "w"), ensure_ascii=False, indent=1)
-    L = [f"# E3 缺失区中心线 P / R / F1（{a.split}；§82.42.161 A 事后次读数；容差 {VT.TAU_MM} mm；三档等权，%）", "",
-         f"输入 {S['_meta']['n_input']}，行 {len(R)}，错误 {len(err)}", "", "| 臂 | F1 | recall | precision | F1 95% 区间 |", "|---|---|---|---|---|"]
+    L = [f"# E3 missing region centerline P / R / F1 ({a.split}; §82.42.161 A Post-reading; Tolerance {VT.TAU_MM} mm; three-tier equal-weight, %)", "",
+         f"Input {S['_meta']['n_input']}, row {len(R)}, Error {len(err)}", "", "| arm | F1 | recall | precision | F1 95% interval |", "|---|---|---|---|---|"]
     for arm in arms:
         if arm in S:
             x = S[arm]; L.append(f"| {arm} | {x['CL_F1_H']:.2f} | {x['CL_recall_H']:.2f} | {x['CL_precision_H']:.2f} | [{x['CL_F1_H_ci95'][0]:.2f}, {x['CL_F1_H_ci95'][1]:.2f}] |")
-    L += ["", "## 分解剖（F1 / recall / precision；全部档合并）", "", "| 解剖 | " + " | ".join(arms) + " |", "|---" * (len(arms) + 1) + "|"]
+    L += ["", "## Dissection (F1 / recall / precision; all tiers combined)", "", "| anatomy| " + " | ".join(arms) + " |", "|---" * (len(arms) + 1) + "|"]
     ans = sorted({r["an"] for r in R})
     for an in ans:
         L.append(f"| {an} (n={S['none']['anat'][an]['n_input']}) | " + " | ".join(
             f"{S[a_]['anat'][an]['CL_F1_H']:.1f} / {S[a_]['anat'][an]['CL_recall_H']:.1f} / {S[a_]['anat'][an]['CL_precision_H']:.1f}" if a_ in S and an in S[a_]["anat"] else "—" for a_ in arms) + " |")
-    L += ["", "## ATM22 子集三档等权（与 §82.42.151 核对）", ""]
+    L += ["", "## ATM22 Subset Tier 3 Equal Weight (Verify against §82.42.151)", ""]
     for arm in arms:
         if arm in S and "ATM22_three_tier" in S[arm]:
             x = S[arm]["ATM22_three_tier"]; L.append(f"- {arm}: F1 {x['CL_F1_H']:.2f} / recall {x['CL_recall_H']:.2f} / precision {x['CL_precision_H']:.2f}")
@@ -178,7 +178,7 @@ def cmd_summary(a):
 
 
 def cmd_diff(a):
-    """配对差（对输入重采样 1,000 次，三档等权）：每个指标 arm_a − arm_b；只用两臂都有行的输入。→ summary_diff.json。"""
+    """Pairwise difference (input resampled 1,000 times, three-tier equal weighting): each metric arm_a − arm_b; only inputs with data in both arms → summary_diff.json."""
     o = DST / a.split; R = [json.loads(l) for l in open(o / "rows.jsonl") if l.strip() and "error" not in l]
     pairs = [x.split("-") for x in a.pairs.split(",")]; out = {}; rng = np.random.default_rng(0)
     for A_, B_ in pairs:

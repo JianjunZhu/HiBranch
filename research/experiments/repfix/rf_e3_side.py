@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
-"""E3 残缺例的修正表示旁路 + 截桩重新识别（方案 reports/repfix_e3e4_plan.md §1.2 第 2 步；EXPERIMENT_LOG §82.42.197）。CPU，可续跑。
-不改任何冻结文件；只 import e3_cut / rebuild_anchor_fix 的原函数。对每个原 Val 可行例 cid（outputs/e3/cut/<split>/cases/<cid>.npz）：
-  (a) 输入复现：原共享库 os2s2 + 原 plan 的 cuts → branch_owner → H′、O′ = fill_holes(keep_components(L ∧ ¬H′))，断言与原 cases 的 H / O 逐位相同。
-  (b) 旁路：在 O 上（= build_from_mask 的同一步骤：EDT(sampling = float64 间距) → Lee 骨架 → build_anchor_graph(…, 1.0, 2.0)
-      → encode_anchor_graph(os2s2 的 (d, κ)，oversample 2)）分别用原排序与修正排序（rebuild_anchor_fix.ordered_fix）各算一次；
-      原排序版与原私有库 data/e3_bank/<cid>.rep_os2s2.npz 逐字段比较（复现检查，记录 reproduces_e3bank，不断言）；
-      修正排序版写 data/e3_bank_fix/<cid>.rep_os2s2.npz；主 npz 与 refbranch / refskel 链回原私有库（同全库修正视图的做法）。
-  (c) 截桩识别：规则与 e3_cut.build_case 逐字相同（原截桩中心线 D0 来自原共享库 os2s2 的切断分支；新树叶分支远端点 D1 来自修正旁路）。
-      写 <OUT>/cut/<split>/cases/<cid>.npz（H、O、cuts 原样，stubs 新）与 cases.jsonl；另记原 stubs 与 stub_fail。
-用法：python rf_e3_side.py --split val --workers 24 [--only cid,...] [--out outputs/repfix/e3]
+"""Correction representation for E3 missing cases: sidecar + stub re-identification (Scheme reports/repfix_e3e4_plan.md §1.2 Step 2; EXPERIMENT_LOG §82.42.197). CPU, rerunnable.
+Do not modify any frozen files; only import the original functions of e3_cut / rebuild_anchor_fix. For each original Val feasible case cid (outputs/e3/cut/<split>/cases/<cid>.npz):
+  (a) Input reproduction: original shared library os2s2 + original plan's cuts → branch_owner → H′, O′ = fill_holes(keep_components(L ∧ ¬H′)), assertion matches original cases' H / O bit by bit.
+  (sidecar: on O (= build_from_mask step: EDT(sampling = float64 spacing) → Lee skeleton → build_anchor_graph(..., 1.0, 2.0))
+      → encode_anchor_graph(os2s2's (d, κ), oversample 2) respectively calculated once with original ordering and corrected ordering (rebuild_anchor_fix.ordered_fix);
+      Field-by-field comparison between the original sorted version and the original private bank data/e3_bank/<cid>.rep_os2s2.npz (reproducibility check, record reproduces_e3bank, no assertion);
+      Corrected version: write data/e3_bank_fix/<cid>.rep_os2s2.npz; main npz and refbranch / refskel chains return to original private bank (same as full bank correction view approach).
+  (c) Stub identification: rules and e3_cut.build_case are identical (original stub centerline D0 comes from the cut branch of the original shared bank os2s2; new leaf branch distal endpoint D1 comes from the corrected sidecar).
+      Write <OUT>/cut/<split>/cases/<cid>.npz (H, O, cuts unchanged, stubs new) and cases.jsonl; also record original stubs and stub_fail.
+Usage: python rf_e3_side.py --split val --workers 24 [--only cid,...] [--out outputs/repfix/e3]
 """
 import argparse, json, os, sys, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 OLDB = Path(__file__).resolve().parents[2] / 'data' / 'e3_bank'; FIXB = Path(__file__).resolve().parents[2] / 'data' / 'e3_bank_fix'
-os.environ["ARBOR_BANK"] = str(OLDB)                                            # e3_cut / common 读原私有库字段；修正旁路显式写到 FIXB
+os.environ["ARBOR_BANK"] = str(OLDB)                                            # e3_cut / common read original private bank fields; correct sidecar explicitly written to FIXB
 for _v in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
     os.environ.setdefault(_v, "1")
 for _p in ("experiments/repr", "experiments/mixed/norad", "experiments/mixed", "experiments/spectral/scripts", "experiments/data_prep"):
@@ -33,7 +33,7 @@ def side_of(O, sp, an, mode):
     from scipy import ndimage as ndi
     from skimage.morphology import skeletonize
     from graph_rep import encode_anchor_graph, extra_edge_bits
-    TG._ordered = RAF.ORIG_ORDERED if mode == "orig" else RAF.ordered_fix       # 每次显式设定
+    TG._ordered = RAF.ORIG_ORDERED if mode == "orig" else RAF.ordered_fix       # Each explicit setting
     ein = ndi.distance_transform_edt(O, sampling=sp); skel = skeletonize(O, method="lee").astype(bool)
     G = TG.build_anchor_graph(skel, ein, sp, 1.0, 2.0); C, R = G["C"].astype(np.float64), G["R"].astype(np.float64)
     d, kap = EC.os2s2_params(an)
@@ -49,7 +49,7 @@ def side_of(O, sp, an, mode):
 
 
 def stubs_of(rep_old, side, cuts, an, sp):
-    """= e3_cut.build_case 的截桩识别段（逐字同规则）。"""
+    """= e3_cut.build_case's stub recognition segment (character-by-character following the rule)."""
     D0, _, sb0 = EC.r12_curve(rep_old, an)
     nrep = {k: side[k] for k in side}; nrep.update(rdeg=side["rdeg"], basis=side["basis"])
     D1, par1, sb1 = EC.r12_curve(nrep, an); n1 = len(par1); leaf1 = np.bincount(par1[par1 >= 0], minlength=n1) == 0
@@ -82,13 +82,13 @@ def job(args):
         z = np.load(OLDOUT / split / "cases" / f"{cid}.npz"); info = json.loads(str(z["info"])); u, an = str(z["uid"]), str(z["an"])
         cuts = [int(x) for x in z["cuts"]]; sh = tuple(int(x) for x in z["shape"]); n = int(np.prod(sh))
         H0 = np.unpackbits(z["H"])[:n].reshape(sh).astype(bool); O0 = np.unpackbits(z["O"])[:n].reshape(sh).astype(bool)
-        # (a) 输入复现
+        # (a) Input reproduction
         rep, d = EC.shared_rep(u); L = load_mask(d); sp = EC.spacing64(u, d); assert L.shape == sh
         par = np.asarray(rep["parent_idx"])[: int(rep["n_branch"])].astype(np.int64); rem = EC.descendants(par, cuts)
         vox, own = EC.branch_owner(L, sp, rep); hid = rem[own]; H = np.zeros_like(L); H[tuple(vox[hid].T)] = True
         O = ndi.binary_fill_holes(keep_components(L & ~H))
-        assert np.array_equal(H, H0), "H 不能复现"; assert np.array_equal(O, O0), "O 不能复现"
-        # (b) 旁路：原排序复现检查 + 修正排序
+        assert np.array_equal(H, H0), "H cannot be reproduced"; assert np.array_equal(O, O0), "O cannot be reproduced"
+        # (sidecar): original ordering replay check + corrected ordering
         so, ao = side_of(O, sp, an, "orig"); sf, af = side_of(O, sp, an, "fix")
         ob = np.load(OLDB / f"{cid}.rep_os2s2.npz"); om = np.load(OLDB / f"{cid}.npz")
         rep_side = all(np.array_equal(np.asarray(so[k]), np.asarray(ob[k])) for k in CMP_KEYS)
@@ -98,7 +98,7 @@ def job(args):
             if (OLDB / f"{cid}{suf}").exists():
                 link(OLDB / f"{cid}{suf}", FIXB / f"{cid}{suf}")
         tmp = FIXB / f"{cid}.rep_os2s2.{os.getpid()}.tmp.npz"; np.savez_compressed(tmp, **sf, order_fix=np.int64(1)); os.replace(tmp, FIXB / f"{cid}.rep_os2s2.npz")
-        # (c) 截桩识别
+        # (stub recognition)
         stubs, fails, n1 = stubs_of(rep, sf, cuts, an, sp)
         rec = dict(info, stubs=stubs, n_stub_fail=len(fails), stub_fails=fails, nb_obs=n1, stubs_orig=info["stubs"], n_stub_fail_orig=info["n_stub_fail"],
                    nb_obs_orig=info["nb_obs"], reproduces_e3bank_side=bool(rep_side), reproduces_e3bank_anchor=bool(rep_anc),
@@ -123,12 +123,12 @@ def main():
     src = OLDOUT / a.split / "plan.json"; dst = o / "plan.json"
     if not dst.exists():
         dst.write_bytes(src.read_bytes())
-    assert dst.read_bytes() == src.read_bytes(), "plan.json 与原版不同"
+    assert dst.read_bytes() == src.read_bytes(), "plan.json differs from the original"
     cids = sorted(f.name[:-4] for f in (OLDOUT / a.split / "cases").glob("*.npz") if not f.name.endswith(".tmp.npz"))
     if a.only:
         keep = set(a.only.split(",")); cids = [c for c in cids if c in keep]
     todo = [c for c in cids if not (o / "cases" / f"{c}.npz").exists()]
-    print(f"[rf_e3_side] {a.split}：原例 {len(cids)}，待做 {len(todo)}；旁路 → {FIXB}；cases → {o / 'cases'}", flush=True)
+    print(f"[rf_e3_side] {a.split}: original case {len(cids)}, pending {len(todo)}; sidecar → {FIXB}; cases → {o / 'cases'}", flush=True)
     t0 = time.monotonic(); n = 0
     with Pool(a.workers) as p, open(o / "cases.jsonl", "a", encoding="utf-8") as fh:
         for r in p.imap_unordered(job, [(c, a.split, str(out)) for c in todo], chunksize=1):

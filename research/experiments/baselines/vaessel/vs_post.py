@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""B2 VAEsselSparse 后处理（conda 环境 baselines）：原始掩膜 → 连通分量保留（与本方法同一个 keep_components）→ eval_masks.py 的输入。
+"""B2 VAEsselSparse post-processing (conda environment baselines): original mask → connected components retention (same keep_components as this method) → input to eval_masks.py.
 
-读 <arm>/recon*.jsonl 与 <arm>/raw/<uid>.npz，写
-  <arm>/masks/<uid>.npz      KC 后的掩膜（主口径，与其他臂同）
-  <arm>/bytes.jsonl          uid、ds、n_scalars = 潜码非零体素数 × c、bytes = 4 · n_scalars（fp32 名义值）、ok，
-                             另记 n_coords、c、coord_bytes_lzma（瓶颈坐标集作 1/r_s 占据网格的 packbits + LZMA 字节，仅作参考，不计入 bytes）、
-                             dice / dice_prekeep（KC 前后与库掩膜的 Dice，诊断）、前景体素数、耗时
-  <arm>_raw/masks/<uid>.npz  + bytes.jsonl：不做 KC 的原始掩膜（对照行）
---roundtrip：不读重建，改为「库掩膜 → 0.5 mm → 原生」（vs_common.to_iso / from_iso），只为量出重采样本身的失真；bytes 记 0。
-只读库，不写库目录。病例名单若含 Test 即退出。
+Read <arm>/recon*.jsonl and <arm>/raw/<uid>.npz, write
+  <arm>/masks/<uid>.npz      Mask after KC (main protocol, same as other arms)
+  <arm>/bytes.jsonl          uid, ds, n_scalars = latent_code_nonzero_voxels × c, bytes = 4 · n_scalars (fp32 nominal values), ok,
+                             Note: n_coords, c, coord_bytes_lzma (packed bits + LZMA bytes for bottleneck coordinate set at 1/r_s grid occupancy, for reference only, not counted in bytes),
+                             dice / dice_prekeep (KC front-back and bank mask dice, diagnosis), foreground voxel count, elapsed time
+  <arm>_raw/masks/<uid>.npz + bytes.jsonl: raw mask (reference) without KC
+--roundtrip: skip reconstruction, change to "mask → 0.5 mm → native" (vs_common.to_iso / from_iso), solely to measure resampling distortion; bytes record 0.
+Read-only bank, no write to bank directory. Exit if case list contains Test.
 """
 import argparse, json, lzma, sys, time
 from multiprocessing import Pool
@@ -85,7 +85,7 @@ def main():
     arm.mkdir(parents=True, exist_ok=True); Path(str(arm) + "_raw").mkdir(parents=True, exist_ok=True)
     done = {json.loads(l)["uid"] for l in open(arm / "bytes.jsonl") if json.loads(l).get("ok")} if (arm / "bytes.jsonl").is_file() else set()
     todo = [r for r in recs if r["uid"] not in done]
-    print(f"{arm}：{len(recs)} 例，待处理 {len(todo)}", flush=True)
+    print(f"{arm}: {len(recs)} Example, to be processed {len(todo)}", flush=True)
     with Pool(a.workers) as pool, open(arm / "bytes.jsonl", "a") as fh, open(Path(str(arm) + "_raw") / "bytes.jsonl", "a") as fr:
         for r in pool.imap_unordered(one, [(arm, r, a.roundtrip) for r in todo]):
             fh.write(json.dumps(r) + "\n"); fh.flush()

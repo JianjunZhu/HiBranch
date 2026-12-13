@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""B2 VAEsselSparse 重建（按论文重写，非官方实现）：编码 → 存潜码 → 只凭存下的潜码解码 → 原始掩膜。
+"""B2 VAEsselSparse Reconstruction (rewritten according to paper, non-official implementation): encode → store latent code → decode solely from stored latent code → original mask.
 
-须在 conda 环境 pcgc 中运行。病例名单只从 splits_v2.json 取（--split Val [--datasets …] 或 --uids-file），Test 一律拒绝。
+Must run in conda environment pcgc. Case list is only taken from splits_v2.json (--split Val [--datasets ...] or --uids-file); Test is always rejected.
 
-每例
-  1. 原生网格（--data bank）：库中预处理后掩膜的前景坐标；0.5 mm（--data iso05）：vs_iso05.py 导出的 0.5 mm 前景坐标。不翻转、不平移。
-  2. 编码，取 μ（不采样）。存 codes/<uid>.npz：q（瓶颈格整数坐标，int16，N×3）、mu（float32，N×c）。这就是该例的表示。
-  3. 重新读 codes/<uid>.npz，只凭 (q, μ) 解码；logit > 0 为前景（= 概率 > 0.5），超出裁剪框的求值坐标丢掉。
-     原生网格：直接得原始掩膜。0.5 mm：在 0.5 mm 网格上铺概率（未求值处为 0），再按 vs_common.from_iso 三线性插回原生网格、> 0.5。
-  4. 存 raw/<uid>.npz（bits = packbits、shape = 原生裁剪框形状），0.5 mm 另存 raw_iso/<uid>.npz（0.5 mm 网格上的掩膜，诊断用）。
-     记一行 recon.jsonl：uid、ds、n_coords、c、n_scalars = n_coords·c、bytes = 4·n_scalars、耗时等。
-连通分量保留、bytes.jsonl 与 masks/ 由 vs_post.py 在 conda 环境 baselines 里做（与本方法同一个 keep_components）。
+per case
+  1. Native mesh (--data bank): foreground coordinates of preprocessed mask in the bank; 0.5 mm (--data iso05): foreground coordinates exported by vs_iso05.py. No flip, no translation.
+  2. Coding, take μ (no sampling). Save to codes/<uid>.npz: q (bottleneck integer coordinates, int16, N×3), mu (float32, N×c). This is the representation of the case.
+  3. Re-read codes/<uid>.npz, decode only using (q, μ); logit > 0 indicates foreground (= probability > 0.5), discard evaluated coordinates outside the cropping boundary.
+     Native mesh: direct original mask. 0.5 mm: apply probability on 0.5 mm grid (0 where not evaluated), then trilinear interpolate back to native mesh, > 0.5.
+  4. Store raw/<uid>.npz (bits = packbits, shape = native cropped box shape); save 0.5 mm iso grid mask as raw_iso/<uid>.npz (mask on 0.5 mm grid, for diagnostic use).
+     one line in recon.jsonl: uid, ds, n_coords, c, n_scalars = n_coords * c, bytes = 4 * n_scalars, duration, etc.
+Keep components, bytes.jsonl and masks/ are processed by vs_post.py in the conda environment baselines (same keep_components as this method).
 """
 import argparse, json, os, sys, time
 from pathlib import Path
@@ -75,7 +75,7 @@ def main():
         f = a.arm_dir / "codes" / f"{uid}.npz"; tmp = a.arm_dir / "codes" / f"{uid}.tmp.npz"
         np.savez(tmp, q=q, mu=mu_np, rs=np.int32(rs)); tmp.replace(f)
         t1 = time.monotonic()
-        zc = np.load(f)                                                        # 只凭存下的潜码解码
+        zc = np.load(f)                                                        # Decode solely from preserved latent code
         def _dec(d_):
             with torch.no_grad():
                 lat = latent_tensor([zc["q"].astype(np.int32)], [zc["mu"]], int(zc["rs"]), d_)
@@ -109,7 +109,7 @@ def main():
 
 
 def _oom_cpu(fn, model, dev, log, tag):
-    """10-23 收尾加：GPU 显存不足（单卡 80 GB 仍溢出）时，本例改在 CPU 上算，模型与权重不变；记入 cpu_fallback。"""
+    """10-23 Final adjustment: When GPU memory is insufficient (even with a single 80 GB card), this case switches to CPU computation with unchanged model and weights; record as cpu_fallback."""
     import gc
     import torch
     oom = False
@@ -119,7 +119,7 @@ def _oom_cpu(fn, model, dev, log, tag):
         if "out of memory" not in str(e):
             raise
         oom = True
-    # 10-23 修：异常对象持有失败尝试的 GPU 张量；离开 except 后再回收，否则模型挪回 GPU 时仍 OOM
+    # 10-23 Fix: Failed GPU tensor ownership attempt for abnormal objects; reclaim after leaving except, otherwise OOM when model moves back to GPU
     gc.collect(); torch.cuda.empty_cache(); model.cpu(); log.append(tag)
     try:
         return fn(torch.device("cpu"))

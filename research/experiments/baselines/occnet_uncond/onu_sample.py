@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""§82.42.86 OccNet 无条件生成：从先验采样 → 官方 Generator3D 提网格（使用官方环境）。
+"""§82.42.86 OccNet unconditional generation: from prior sampling → official Generator3D mesh generation (using official environment).
 
-与官方 generate.py 的关系：generate.py 逐条遍历 test 划分，每条调 Generator3D.generate_mesh —— 它对无条件模型就是
-  c = encode_inputs(空) ；z = p0_z.sample()（use_sampling: true）；mesh = generate_from_latent(z, c)。
-本脚本只把「z = p0_z.sample()」换成按 (解剖, seed, 样本号) 定种子的 N(0, I) 抽样（p0_z 就是 N(0, I)），z 落盘；
-其后调用同一个 generate_from_latent（阈值 0.2、MISE 32 → 128³、padding 0.1、不精修、不简化，全取自配置）。
-输出（官方归一化坐标：立方体 [-0.55, 0.55]³，形状最长边约为 1）：
-  <out>/z.npz（sid → z）、<out>/meshes/<sid>.off、<out>/samples.jsonl（每样本一行统计）
-可选 --donor-demo K：对前 K 个样本按「供体约定」落体素掩膜（仅为演示转换可行，**不是评估口径**，评估约定待定）：
-  从该解剖训练名单按种子抽一个供体 → 用供体的官方归一化参数 loc / scale（points.npz）与供体掩膜的网格形状 / 间距
-  （混合库）→ 体素中心（mm）→ (x − loc) / scale → model.decode 概率 ≥ 阈值（同 B8 官方臂 on_decode.py 的口径）。
+Relationship with official generate.py: generate.py iterates through each split in test, calling Generator3D.generate_mesh for each — for unconditional models it is
+  c = encode_inputs(empty); z = p0_z.sample() (use_sampling: true); mesh = generate_from_latent(z, c).
+This script replaces "z = p0_z.sample()" with N(0, I) sampling based on (anatomy, seed, sample_id) for seeding (p0_z is N(0, I)), then saves z to disk;
+Then call the same generate_from_latent (threshold 0.2, MISE 32 → 128³, padding 0.1, no refinement, no simplification, all from configuration).
+Output (official normalized coordinates: cube [-0.55, 0.55]³, longest side approximately 1):
+  <out>/z.npz (sid → z), <out>/meshes/<sid>.off, <out>/samples.jsonl (one statistic per sample)
+Optional --donor-demo K: apply donor agreement fall-off mask to first K samples (for demonstration of conversion feasibility only, NOT an evaluation protocol; evaluation agreement pending):
+  Draw one donor from the anatomy training list by seed → use donor's official normalized parameters loc/scale (points.npz) with donor mask's grid shape/spacing
+  (Mixed bank) → voxel center (mm) → (x − loc) / scale → model.decode probability ≥ threshold (same as B8 official arm on_decode.py's protocol).
 """
 import argparse, hashlib, json, os, sys, time
 from pathlib import Path

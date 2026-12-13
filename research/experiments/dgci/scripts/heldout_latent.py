@@ -127,8 +127,8 @@ def main():
                     help='instance count of the TRAINED embedding table (for load_state_dict)')
     ap.add_argument('--steps', type=int, default=10000)           # GUESS H2
     ap.add_argument('--lr', type=float, default=1e-4)             # GUESS H1
-    ap.add_argument('--batch_size', type=int, default=16)         # released；放量 H6 用 32（见下）
-    ap.add_argument('--num_workers', type=int, default=0)         # released 为 0；放量 H6 用 4
+    ap.add_argument('--batch_size', type=int, default=16)         # released; H6 uses 32 (see below)
+    ap.add_argument('--num_workers', type=int, default=0)         # released = 0; volume H6 uses 4
     ap.add_argument('--on_surface_points', type=int, default=4000)
     ap.add_argument('--max_points', type=int, default=300000)
     ap.add_argument('--latent_dim', type=int, default=128)
@@ -268,8 +268,8 @@ def main():
           % np.round(d_trained.numpy(), 6).tolist())
 
     # ---- final decode ------------------------------------------------------------------
-    # §82.42.24.9（2026-10-06，用户拍板）：final ply 是纯检查产物（to_masks 只读 z、自己重新 decode），
-    # --no-final-decode 跳过网格采样与 marching cubes，每例省 ~2–5 min。json 的 final_decode 字段随之省略。
+    # §82.42.24.9 (2026-10-06, user approved): final ply is a pure check product (to_masks is read-only z, re-decode itself),
+    # --no-final-decode skip grid sampling and marching cubes; saves ~2–5 min per case. the final_decode field in json is omitted accordingly.
     if a.no_final_decode:
         print('final decode: SKIPPED (--no-final-decode, §82.42.24.9)')
         rec = {'case': a.case, 'ckpt': a.ckpt, 'steps': a.steps, 'lr': a.lr,

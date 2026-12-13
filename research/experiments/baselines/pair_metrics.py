@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""§82.41：两臂（eval_masks.py 的 metrics.jsonl）在共同病例上的逐例配对：六项 + 解耦拓扑指标的 J 层差（21 个数据集中位数的
-等权平均）与 Wilcoxon 符号秩检验；可选字节（各臂 bytes.jsonl 的 bytes 字段）。"""
+"""§82.41: Arm pairing (per case) on shared cases: J-layer difference of six metrics + decoupled topology indicators (median across 21 datasets)
+Weighted average) and Wilcoxon signed-rank test; optional bytes (bytes field from bytes.jsonl in each arm)."""
 import argparse, json
 from collections import defaultdict
 from pathlib import Path
@@ -54,10 +54,10 @@ def main():
         out["stats"]["bytes"]["d"] = out["stats"]["bytes"]["run"] - out["stats"]["bytes"]["ref"]
     if a.json:
         a.json.write_text(json.dumps(out, indent=1, ensure_ascii=False))
-    print(f"{a.label}：共同 {len(us)} 例（{out['n_ds']} 个数据集）")
+    print(f"{a.label}: shared {len(us)} Example ({out['n_ds']} a dataset)")
     for k, s in out["stats"].items():
         f = "{:.4f}" if k in ("clDice", "clDice_k") else "{:.2f}"
-        print(f"  {k:10s} {f.format(s['ref']):>9s} → {f.format(s['run']):>9s}（{s['d']:+.4f}，p {s['p']:.2g}）")
+        print(f"  {k:10s} {f.format(s['ref']):>9s} → {f.format(s['run']):>9s} ({s['d']:+.4f}, p {s['p']:.2g})")
 
 
 if __name__ == "__main__":

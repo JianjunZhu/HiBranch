@@ -1,30 +1,30 @@
 #!/usr/bin/env python3
-"""G11 第一段：生成缺陷审计（用户 10-30 对 G9-1a 画廊的意见；EXPERIMENT_LOG §82.42.161 起）。只读已落盘产物，CPU，不采样，不读 Test。
+"""G11 Section 1: Generate defect audit (user 10-30 on G9-1a gallery feedback; EXPERIMENT_LOG §82.42.161 onward). Read-only saved products, CPU, no sampling, no read Test.
 
-两个层面，同一套缺陷量：
-  code ：码层（解码锚点 C / R / owner / t + 父指针 par + token）。生成 = 采样目录的 diag/<sid>.npz（g4_sample.decode_case 写的，病人坐标 mm，
-         轴序 zyx，供体网格）；真实 = R12s_B4 码库 token + 本例量化位姿，经同一条 build_rr → anchors（= L0，与 g10_val._real_job 相同）。
-         另算局部系（根坐标系 Fr）里的量：根分支弦与 e_x 的夹角（真实按定义 ≈ 0；见诊断报告 §4(c)）。
-  mask ：掩膜层（gen_eval 的 kimimaro 骨架 → skeleton_tree，根 = 最粗的末端分支），真实 = 库中原掩膜；可作用于任何方法（含 VesselTok）。
-坐标统一转到 LPS（scripts/fig_orient.zyx_to_lps：真实用本例方向，生成用供体方向 = 画廊的方向链）：X = 患者左，Y = 患者后，Z = 头侧。
+Two layers, same defect amount:
+  code: code level (decoding anchor C / R / owner / t + parent pointer par + token). generate = sample directory's diag/<sid>.npz (written by g4_sample.decode_case, patient coordinates in mm),
+         axis order zyx, donor mesh); real = R12s_B4 code bank token + current case pose, via same build_rr → anchors (= L0, same as g10_val._real_job).
+         Calculate local quantities (in root coordinate system Fr): angle between root branch chord and e_x (true value by definition ≈ 0; see Diagnostic Report §4(c)).
+  mask: mask layer (gen_eval's kimimaro skeleton → skeleton_tree, root = thickest terminal branch), real = mask in bank; applicable to any method (including VesselTok).
+Convert coordinates to LPS (scripts/fig_orient.zyx_to_lps: use case orientation for real cases, donor orientation for generation = gallery orientation chain): X = patient left, Y = patient posterior, Z = cephalad.
 
-缺陷量（每棵树；多根解剖取最大根树为「主树」，另报两树的相对布局）：
-  root_L       根分支弧长（mm）；root_rel = root_L / 主树沿 S 的外框；root_str = 弦 / 弧（直度）；root_tilt = 根弦与 S 轴夹角（度，取 0–90）
-  root_dev     （code）局部系里根弦与 e_x 的夹角（度）
-  bal_nb / bal_nt / bal_len / bal_vol   根的两大子树（按子树总长排序）的分支数 / 末端数 / 总长 / 体积（Σ π r² L）之比 min / max（1 = 完全平衡）
-  lr_len       以根分支末端（主分叉点）的 X 为中线，主树总长落在患者左 / 右的比 min / max
-  lr_side      两大子树的质心是否分处中线两侧（1 / 0）
-  carina       两大子树起始方向的夹角（度）
-  ls_n         长直段个数：弧长 > LS_L（mm，按解剖）且 弦 / 弧 > LS_S 的分支（末端分支除外——只数两端都接分叉的内部段）；ls_any = ls_n > 0
-  ls_n_all     同上但含末端分支
-  n_loop       （mask）骨架环数；b0 连通分量数
-  cc_dx / cc_dz（冠脉）两大树质心之差（大树 − 小树）在 LPS 的 X / Z 分量（mm）；cc_ang = 该向量与 +X（患者左）的夹角
-子命令：
-  code --set NAME=SPEC ...   SPEC = gen:<目录>（读 diag + samples jsonl 的 donor）| real:<Train|Val>[:sel_ref]
-  mask --set NAME=SPEC ...   SPEC = gen:<目录>（u_sample/masks）| real:<Train|Val>[:sel_ref]
-  输出 outputs/gen11/audit/<层>_<NAME>.pkl（{sid: dict}）。
-  table：读全部 pkl，按解剖给发生率 / 中位 / KS（对指定真实参照）→ outputs/gen11/audit/table_<tag>.{md,json}
-解释器 nnunet_v4（code）/ baselines（mask，需 kimimaro、cc3d）。
+Defect amount (per tree; for multiple anatomies, take the largest root tree as the 'main tree', and report relative positioning of the other two trees):
+  root_L       branch arc length (mm); root_rel = root_L / main tree outer boundary along S; root_str = chord / arc (straightness); root_tilt = chord angle with S axis (degrees, 0–90)
+  root_dev (code) angle between root string and e_x (degrees)
+  bal_nb / bal_nt / bal_len / bal_vol : ratio of branch numbers / terminal numbers / total length / volume (Σ π r² L) of the two largest subtrees (sorted by subtree total length) min / max (1 = perfectly balanced)
+  lr_len       with root branch tip (main bifurcation) X as midline, main tree total length ratio falling left/right is min/max
+  lr_side      whether the centroids of the two subtrees are on opposite sides of the midline (1 / 0)
+  carina       angle at start of the two subtrees (degrees)
+  ls_n         number of straight segments: arc length > LS_L (mm, by anatomy) and chord/arc > LS_S of branches (excluding terminal branches—only count internal segments connected at both ends); ls_any = ls_n > 0
+  ls_n_all     same as above but including terminal branches
+  n_loop       (mask) number of loop components; b0 number of connected components
+  cc_dx / cc_dz (coronary) difference in centroid components (large tree − small tree) in X/Z directions (mm); cc_ang = angle between this vector and +X (patient left)
+Subcommands:
+  code --set NAME=SPEC ...   SPEC = gen:<directory> (read diag + samples jsonl of donor)| real:<Train|Val>[:sel_ref]
+  mask --set NAME=SPEC ...   SPEC = gen:<directory> (u_sample/masks)| real:<Train|Val>[:sel_ref]
+  outputs/gen11/audit/<layer>_<NAME>.pkl ({sid: dict}).
+  table: read all pkl, group by anatomy to compute incidence / median / KS (against specified reference) → outputs/gen11/audit/table_<tag>.{md,json}
+Interpreter nnunet_v4 (code) / baselines (mask, requires kimimaro, cc3d).
 """
 import argparse, json, os, pickle, sys, time
 from pathlib import Path
@@ -45,7 +45,7 @@ TRUNK_F = 0.1
 
 
 # ------------------------------------------------------------------------------------------------
-# 共用：由分支折线 + 父指针算缺陷量
+# Shared: defect quantity calculated by branch polyline + parent pointer
 # ------------------------------------------------------------------------------------------------
 def _ang(u, v):
     u = np.asarray(u, float); v = np.asarray(v, float); nu, nv = np.linalg.norm(u), np.linalg.norm(v)
@@ -55,7 +55,7 @@ def _ang(u, v):
 
 
 def tree_metrics(P, r, par, an, roots=None):
-    """P：每分支折线（LPS mm，起点在近端）；r：每分支平均半径（mm）；par：父指针（-1 = 根）。→ dict。"""
+    """P: branch polyline (LPS mm, start at proximal); r: average branch radius (mm); par: parent pointer (-1 = root) → dict."""
     n = len(P); par = np.asarray(par, np.int64)
     L = np.array([float(np.linalg.norm(np.diff(p, axis=0), axis=1).sum()) if len(p) > 1 else 0.0 for p in P])
     ch = np.array([float(np.linalg.norm(p[-1] - p[0])) if len(p) > 1 else 0.0 for p in P])
@@ -70,7 +70,7 @@ def tree_metrics(P, r, par, an, roots=None):
     for b in order:
         rootof[b] = b if par[b] < 0 else rootof[par[b]]
     vol = np.pi * np.asarray(r) ** 2 * L
-    # 子树累计
+    # subtree accumulation
     sub_nb = np.ones(n); sub_nt = np.array([1.0 if not kids[i] else 0.0 for i in range(n)]); sub_len = L.copy(); sub_vol = vol.copy()
     cen = np.array([p.mean(0) * max(l, 1e-9) for p, l in zip(P, L)]); sub_cw = cen.copy(); sub_w = np.maximum(L, 1e-9).copy()
     for b in reversed(order):
@@ -79,7 +79,7 @@ def tree_metrics(P, r, par, an, roots=None):
     rts = [i for i in range(n) if par[i] < 0] if roots is None else list(roots)
     rts = sorted(rts, key=lambda i: -sub_len[i]); R0 = rts[0]
     out = dict(n_branch=n, n_root=len(rts))
-    # 主干：从根往下，只要次大子树 < TRUNK_F × 最大子树（小分支挂在干上），就把最大子树的首段并入主干
+    # Trunk: from root downward, if any subtrees < TRUNK_F × largest subtree (small branches attached to trunk), merge the initial segment of the largest subtree into trunk
     trunk = [R0]
     while True:
         ks_ = sorted(kids[trunk[-1]], key=lambda i: -sub_len[i])
@@ -118,7 +118,7 @@ def tree_metrics(P, r, par, an, roots=None):
     out["ls_n"] = int((hit & internal).sum()); out["ls_n_all"] = int(hit.sum()); out["ls_any"] = float(out["ls_n"] > 0)
     out["ls_maxL"] = float(L[hit].max()) if hit.any() else 0.0
     out["br_L"] = L.astype(np.float32); out["br_s"] = s.astype(np.float32); out["br_int"] = internal
-    rid = [i for i in range(n) if par[i] < 0] if roots is None else list(roots)       # 按身份（码流顺序：第一个根 = 锚点根，冠脉多为左冠）
+    rid = [i for i in range(n) if par[i] < 0] if roots is None else list(roots)       # By identity (bitstream order: first root = anchor root, coronary typically left)
     if len(rid) >= 2:
         v = sub_cw[rid[0]] / sub_w[rid[0]] - sub_cw[rid[1]] / sub_w[rid[1]]; out.update(ccid_x=float(v[0]), ccid_y=float(v[1]), ccid_z=float(v[2]))
     if len(rts) >= 2:
@@ -128,7 +128,7 @@ def tree_metrics(P, r, par, an, roots=None):
 
 
 # ------------------------------------------------------------------------------------------------
-# code 层
+# code layer
 # ------------------------------------------------------------------------------------------------
 def anchors_to_branches(C, R, own, t, n, K):
     P, r = [], []
@@ -154,7 +154,7 @@ _PM = None
 
 
 def rot_min(a, b):
-    """把单位向量 a 转到 b 的最小旋转矩阵（列向量约定 R @ a = b）。"""
+    """The smallest rotation matrix that rotates vector a to vector b (with column vector convention R @ a = b)."""
     a = a / np.linalg.norm(a); b = b / np.linalg.norm(b); v = np.cross(a, b); c = float(a @ b)
     if c < -0.999999:
         ax = np.cross(a, [0, 1, 0]) if abs(a[1]) < 0.9 else np.cross(a, [0, 0, 1]); ax /= np.linalg.norm(ax)
@@ -164,7 +164,7 @@ def rot_min(a, b):
 
 
 def gen_fixed(an, rec, par, tok, K, fix):
-    """反事实：重建本样本的位姿（同种子），按 fix 改局部系里的曲线后重新解码锚点。fix = rootalign：整树绕根起点最小旋转，使根弦对齐 e_x。"""
+    """Counterfactual: reconstruct the pose of this sample (same seed), align locally in the curve after fix, then re-encode the anchor points. fix = rootalign: minimal rotation around root origin that aligns the root chord with e_x."""
     global _PM
     if "--gpu" not in sys.argv:
         sys.argv += ["--gpu", "cpu"]
@@ -177,18 +177,18 @@ def gen_fixed(an, rec, par, tok, K, fix):
     if fix == "rootalign":
         Dc = np.asarray(rr["curve"], np.float64).reshape(len(par), 4, 3); r0 = int(np.flatnonzero(np.asarray(par) < 0)[0])
         Rm = rot_min(Dc[r0, 0] - Dc[r0, 3], np.array([1.0, 0, 0])); Dc = Dc @ Rm.T; rr["curve"] = Dc.reshape(len(par), 12)
-    if fix in ("rootonly", "g11b"):                                                  # 只转根分支（绕其起点，使弦对齐 e_x），子孙整体平移到新的根末端
+    if fix in ("rootonly", "g11b"):                                                  # Only rotate the root branch (around its origin, aligning the chord with e_x), then translate the entire subtree to the new root endpoint
         Dc = np.asarray(rr["curve"], np.float64).reshape(len(par), 4, 3); par_ = np.asarray(par)
         for r0 in np.flatnonzero(par_ < 0)[:1]:
             Rm = rot_min(Dc[r0, 0] - Dc[r0, 3], np.array([1.0, 0, 0])); old_end = Dc[r0, 0].copy()
             Dc[r0] = (Dc[r0] - Dc[r0, 3]) @ Rm.T + Dc[r0, 3]; delta = Dc[r0, 0] - old_end
             sub = np.zeros(len(par_), bool); sub[r0] = True
-            for i in range(len(par_)):                                               # 码流顺序：父在子前
+            for i in range(len(par_)):                                               # Bitstream order: parent before child
                 if par_[i] >= 0 and sub[par_[i]]:
                     sub[i] = True
             sub[r0] = False; Dc[sub] += delta
         rr["curve"] = Dc.reshape(len(par), 12)
-    if fix == "g11b":                                                                # G11b：根弦约束之后加采样期布局先验
+    if fix == "g11b":                                                                # G11b: Sample period layout prior after root chord constraint
         import g11b_layout as LB, fig_orient as FO
         rr["curve"] = LB.apply(rr["curve"], rr, par, an, K, FO.zyx_to_lps(rec["donor"]))
     C, R, own, t = G4.anchors(rr, K)
@@ -225,7 +225,7 @@ def real_uids(split, sub):
     if sub == "sel_ref":
         import g1_common as C1
         return {an: list(C1.load_split()["sel_ref"][an]) for an in AN4}
-    if sub.startswith("pool"):                                                      # Train 排除 sel_ref 的固定随机子集（每解剖 n 例，种子 20261030）
+    if sub.startswith("pool"):                                                      # Train exclude sel_ref fixed random subset (each anatomy n cases, seed 20261030)
         import g1_common as C1
         n = int(sub[4:]); sel = C1.load_split()["sel_ref"]; out = {}
         for k, an in enumerate(AN4):
@@ -278,14 +278,14 @@ def jobs_of(spec, layer):
 
 
 # ------------------------------------------------------------------------------------------------
-# mask 层
+# mask layer
 # ------------------------------------------------------------------------------------------------
 SKEL_DIR = None
 SKEL_CACHE = OUT / "skel_cache"
 
 
 def _cache_path(kind, sid, src):
-    """骨架缓存按掩膜文件的真实路径（符号链接解析后）取键：拼合臂与原目录共用同一份缓存。"""
+    """Arm skeleton cache uses the real path of the mask file (after symbol link resolution) as key: merged arm shares the same cache with the original directory."""
     import hashlib
     key = f"real__{sid}" if kind == "real" else hashlib.sha1(os.path.realpath(src).encode()).hexdigest()[:20] + "__" + sid
     return SKEL_CACHE / f"{key}.pkl"
@@ -306,12 +306,12 @@ def mask_one(args):
         else:
             Pm, z = G.read_mask(src); sp = z["spacing"].astype(np.float64); lo = np.asarray(z["lo"], float) if "lo" in z.files else np.zeros(3)
         if not Pm.any():
-            return sid, dict(error="空掩膜", an=an, empty=True)
+            return sid, dict(error="empty mask", an=an, empty=True)
         F = ndi.binary_fill_holes(Pm); lab = cc3d.connected_components(F.astype(np.uint8), connectivity=26); cnt = np.bincount(lab.ravel()); cnt[0] = 0
         b0 = int((cnt > 0).sum()); big = np.argsort(-cnt)
         V, E, rad = GE.kimi(F, sp)
         if len(V) < 2:
-            return sid, dict(error="骨架空", an=an)
+            return sid, dict(error="Skeleton empty", an=an)
         vi = np.clip(np.round(V / sp).astype(np.int64), 0, np.array(F.shape) - 1); lv = lab[vi[:, 0], vi[:, 1], vi[:, 2]]
         M = FO.zyx_to_lps(ruid); res = {}
         comps = [c for c in big[:2] if cnt[c] > 0]
@@ -327,10 +327,10 @@ def mask_one(args):
                 continue
             trees.append((c, T))
         if not trees:
-            return sid, dict(error="骨架树空", an=an)
-        # 主树（最大分量）
+            return sid, dict(error="Skeleton tree empty", an=an)
+        # main tree (largest component)
         c0, T = trees[0]; br = T["br"]; idx = {d["b"]: k for k, d in enumerate(br)}
-        # 父指针：由 BFS 顺序重建（skeleton_tree 的 br 按 BFS 顺序，gen 字段 = 代数）——用端点邻接找父
+        # parent pointer: reconstructed by BFS order (skeleton_tree.br in BFS order, gen field = generation) — find parent via endpoint adjacency
         P = [(np.asarray(d["P"]) @ M.T) for d in br]; r = np.array([d["rbar"] for d in br])
         par = _parents(br)
         nb_main = len(br)
@@ -350,13 +350,13 @@ def mask_one(args):
 
 
 def _parents(br):
-    """skeleton_tree 的 br（BFS 顺序，折线从近端到远端）→ 父指针：子分支起点 = 某个已出现分支的终点。"""
+    """skeleton_tree's br (BFS order, polyline from proximal to distal) → parent pointer: start of child branch = endpoint of an already appeared branch."""
     par = np.full(len(br), -1, np.int64); ends = {}
     for k, d in enumerate(br):
         s0 = tuple(np.round(d["P"][0], 3))
         if k > 0:
             par[k] = ends.get(s0, -1)
-            if par[k] < 0:                                                           # 平滑改了端点：退回最近的已出现终点
+            if par[k] < 0:                                                           # Smooth modified endpoint: rollback to last appeared endpoint
                 best, bd = -1, np.inf
                 for j in range(k):
                     dd = np.linalg.norm(br[j]["P"][-1] - d["P"][0])
@@ -382,7 +382,7 @@ def cmd_run(a, layer):
             J = [j for j in J if j[1] in a.anat.split(",")]
         if a.limit:
             J = J[:a.limit]
-        t0 = time.monotonic(); print(f"[{layer}] {name} {spec}：{len(J)} 例（已有 {len(old)}）", flush=True)
+        t0 = time.monotonic(); print(f"[{layer}] {name} {spec}: {len(J)} cases (existing {len(old)})", flush=True)
         res = dict(old)
         with Pool(a.workers, maxtasksperchild=20) as pool:
             for k, (sid, m) in enumerate(pool.imap_unordered(fn, J, chunksize=1)):
@@ -390,7 +390,7 @@ def cmd_run(a, layer):
                 if (k + 1) % 100 == 0:
                     pickle.dump(res, open(f, "wb")); print(f"  {k + 1}/{len(J)} {time.monotonic() - t0:.0f}s", flush=True)
         pickle.dump(res, open(f, "wb"))
-        bad = sum("error" in v for v in res.values()); print(f"[{layer}] {name} 完成 {len(res)}，失败 {bad}，{time.monotonic() - t0:.0f}s", flush=True)
+        bad = sum("error" in v for v in res.values()); print(f"[{layer}] {name} done {len(res)}, failure {bad}, {time.monotonic() - t0:.0f}s", flush=True)
 
 
 SCAL = ("root_L", "root_rel", "root_str", "root_tilt", "root_dev", "bal_nb", "bal_nt", "bal_len", "bal_vol", "lr_len", "lr_side", "carina",
@@ -401,7 +401,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cmd", choices=["code", "mask", "table"]); ap.add_argument("--layer", default="code"); ap.add_argument("--ref", default="realtrain")
     ap.add_argument("--ref-excl", default="realsel"); ap.add_argument("--pairs", default=""); ap.add_argument("--tag", default="x"); ap.add_argument("--set", action="append", default=[])
-    ap.add_argument("--fix", default="", help="code 层反事实：rootalign"); ap.add_argument("--recompute", action="store_true"); ap.add_argument("--workers", type=int, default=8); ap.add_argument("--anat", default=""); ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--fix", default="", help="code layer counterfactual: rootalign"); ap.add_argument("--recompute", action="store_true"); ap.add_argument("--workers", type=int, default=8); ap.add_argument("--anat", default=""); ap.add_argument("--limit", type=int, default=0)
     a = ap.parse_args(); global FIX; FIX = a.fix
     if a.cmd == "table":
         a.anat = a.anat or ",".join(AN4); return cmd_table(a)
@@ -410,28 +410,28 @@ def main():
 
 
 # ------------------------------------------------------------------------------------------------
-# table：缺陷发生率 + KS（阈值取参照真实集的分位；预先写定：单侧 1 % / 99 %）
+# table: defect occurrence rate + KS (threshold taken from quantile of reference true set; pre-defined: one-sided 1% / 99%)
 # ------------------------------------------------------------------------------------------------
 RULES = {
-    "airway": [("拓扑不对称", "bal_nt", "lo"), ("长度不对称", "bal_len", "lo"), ("左右方向异常", "split_knn", "hi"), ("主干方向异常", "trunk_knn", "hi"),
-               ("主干过短", "root_rel", "lo"), ("主干弯", "root_str", "lo"), ("尺度过大", "ext_max", "hi")],
-    "pulmonary": [("拓扑不对称", "bal_nt", "lo"), ("长度不对称", "bal_len", "lo"), ("左右方向异常", "split_knn", "hi"), ("主干方向异常", "trunk_knn", "hi"),
-                  ("左右总长不平衡", "lr_len", "lo"), ("尺度过大", "ext_max", "hi")],
-    "coronary": [("两树相对方位异常", "cc_knn", "hi"), ("两树相对方位异常（按身份）", "ccid_knn", "hi"), ("两树过远", "ccid_dist", "hi"), ("两树过近", "ccid_dist_neg", "hi"),
-                 ("主树尺度过大", "ext_max", "hi"), ("主树方向异常", "trunk_knn", "hi"), ("长直桥段", "bridge", "hi"), ("拓扑不对称", "bal_nt", "lo")],
-    "liver": [("拓扑不对称", "bal_nt", "lo"), ("长度不对称", "bal_len", "lo"), ("左右方向异常", "split_knn", "hi"), ("主干方向异常", "trunk_knn", "hi"),
-              ("尺度过大", "ext_max", "hi")],
+    "airway": [("Topological asymmetry", "bal_nt", "lo"), ("Length asymmetry", "bal_len", "lo"), ("Abnormal left-right orientation", "split_knn", "hi"), ("Abnormal trunk orientation", "trunk_knn", "hi"),
+               ("Short trunk", "root_rel", "lo"), ("Curved trunk", "root_str", "lo"), ("Excessive scale", "ext_max", "hi")],
+    "pulmonary": [("Topological asymmetry", "bal_nt", "lo"), ("Length asymmetry", "bal_len", "lo"), ("Abnormal left-right orientation", "split_knn", "hi"), ("Abnormal trunk orientation", "trunk_knn", "hi"),
+                  ("Imbalance in total left and right lengths", "lr_len", "lo"), ("Excessive scale", "ext_max", "hi")],
+    "coronary": [("Abnormal relative orientation of the two trees", "cc_knn", "hi"), ("Abnormal relative orientation by tree identity", "ccid_knn", "hi"), ("Trees too far apart", "ccid_dist", "hi"), ("Trees too close", "ccid_dist_neg", "hi"),
+                 ("Oversized main tree", "ext_max", "hi"), ("Abnormal main tree orientation", "trunk_knn", "hi"), ("Long straight bridge", "bridge", "hi"), ("Topological asymmetry", "bal_nt", "lo")],
+    "liver": [("Topological asymmetry", "bal_nt", "lo"), ("Length asymmetry", "bal_len", "lo"), ("Abnormal left-right orientation", "split_knn", "hi"), ("Abnormal trunk orientation", "trunk_knn", "hi"),
+              ("Excessive scale", "ext_max", "hi")],
 }
 KNN = 5
-# 掩膜层只用与根的认定无关、骨架噪声影响小的规则（真实掩膜骨架的「根」= 最粗末端分支，常不是解剖主干；长直段会被接触点切碎）
+# The mask layer uses rules unrelated to root identification and less affected by skeleton noise (the "root" of the true mask skeleton = the thickest terminal branch, often not the main trunk; straight segments are fragmented by contact points)
 MASK_RULES = {
-    "airway": [("拓扑不对称", "bal_nt", "lo"), ("长度不对称", "bal_len", "lo"), ("左右方向异常", "split_knn", "hi"), ("左右总长不平衡", "lr_len", "lo"),
-               ("尺度过大", "ext_max", "hi")],
-    "pulmonary": [("拓扑不对称", "bal_nt", "lo"), ("长度不对称", "bal_len", "lo"), ("左右方向异常", "split_knn", "hi"), ("左右总长不平衡", "lr_len", "lo"),
-                  ("尺度过大", "ext_max", "hi")],
-    "coronary": [("两树相对方位异常", "cc_knn", "hi"), ("两树过远", "cc_dist", "hi"), ("两树过近", "cc_dist_neg", "hi"), ("主树尺度过大", "ext_max", "hi"),
-                 ("拓扑不对称", "bal_nt", "lo"), ("主树跨中线", "lr_len", "hi")],
-    "liver": [("拓扑不对称", "bal_nt", "lo"), ("长度不对称", "bal_len", "lo"), ("左右方向异常", "split_knn", "hi"), ("尺度过大", "ext_max", "hi")],
+    "airway": [("Topological asymmetry", "bal_nt", "lo"), ("Length asymmetry", "bal_len", "lo"), ("Abnormal left-right orientation", "split_knn", "hi"), ("Imbalance in total left and right lengths", "lr_len", "lo"),
+               ("Excessive scale", "ext_max", "hi")],
+    "pulmonary": [("Topological asymmetry", "bal_nt", "lo"), ("Length asymmetry", "bal_len", "lo"), ("Abnormal left-right orientation", "split_knn", "hi"), ("Imbalance in total left and right lengths", "lr_len", "lo"),
+                  ("Excessive scale", "ext_max", "hi")],
+    "coronary": [("Abnormal relative orientation of the two trees", "cc_knn", "hi"), ("Trees too far apart", "cc_dist", "hi"), ("Trees too close", "cc_dist_neg", "hi"), ("Oversized main tree", "ext_max", "hi"),
+                 ("Topological asymmetry", "bal_nt", "lo"), ("Main tree across midline", "lr_len", "hi")],
+    "liver": [("Topological asymmetry", "bal_nt", "lo"), ("Length asymmetry", "bal_len", "lo"), ("Abnormal left-right orientation", "split_knn", "hi"), ("Excessive scale", "ext_max", "hi")],
 }
 Q_LO, Q_HI = 0.01, 0.99
 KS_KEYS = ("bal_nt", "bal_len", "split_knn", "trunk_knn", "split_dz", "lr_len", "root_rel", "root_tilt", "root_str", "carina", "cc_knn", "ccid_knn", "ccid_dist", "cc_dist", "ext_max", "cc_dz", "bridge", "n_loop", "b0")
@@ -442,7 +442,7 @@ def _unit(v):
 
 
 def _knn_ang(v, ref, signed=True, self_idx=None):
-    """v 与参照方向集 ref (N, 3)（单位向量）的第 KNN 近夹角（度）；signed = False 时按 ±v 取小。"""
+    """angle between v and reference direction set ref (N, 3) (unit vectors) at KNNth nearest (degrees); takes smaller of ±v when signed = False."""
     c = ref @ _unit(v)
     if not signed:
         c = np.abs(c)
@@ -498,8 +498,8 @@ def load_set(layer, name, an):
 def cmd_table(a):
     from scipy.stats import ks_2samp
     RULES_ = MASK_RULES if a.layer == "mask" else RULES
-    pairs = [x.split("=") for x in a.pairs.split(",")]                              # 名=对照真实集名
-    rep = {}; lines = [f"# G11 缺陷审计（{a.layer} 层；阈值 = 参照真实集 `{a.ref}` 的 {int(Q_LO * 100)} % / {int(Q_HI * 100)} % 分位，单侧）", ""]
+    pairs = [x.split("=") for x in a.pairs.split(",")]                              # name = control_true_set_name
+    rep = {}; lines = [f"# G11 Defect Audit ({a.layer} layer; threshold = reference true set`{a.ref}the {int(Q_LO * 100)} % / {int(Q_HI * 100)} % quantile (one-sided)", ""]
     for an in a.anat.split(","):
         R = load_set(a.layer, a.ref, an)
         if a.ref_excl:
@@ -512,13 +512,13 @@ def cmd_table(a):
         for zh, k, side in RULES_[an]:
             v = np.array([m.get(k, np.nan) for m in R], float); v = v[np.isfinite(v)]
             if k in ("root_rel", "root_L"):
-                v = v[v > 0]                                                          # 零长根（分解退化）不进阈值
+                v = v[v > 0]                                                          # Exclude degenerate roots of zero length when computing the threshold
             thr[k] = float(np.quantile(v, Q_LO if side == "lo" else Q_HI)) if len(v) else np.nan
             if k == "bridge":
                 thr[k] = 0.0
         rep[an] = dict(n_ref=len(R), thr=thr, bridge_L=br_thr, sets={})
-        hdr = "| 集 | n | " + " | ".join(f"{zh}（{k} {'<' if s == 'lo' else '>'} {thr[k]:.3g}）" for zh, k, s in RULES_[an]) + " | 任一 |"
-        lines += [f"## {an}（参照 n = {len(R)}；长直桥段 = 内部分支、弦 / 弧 > {LS_S}、弧长 > {br_thr:.1f} mm）", "", hdr, "|" + "---|" * (len(RULES_[an]) + 3)]
+        hdr = "| set| n | " + " | ".join(f"{zh} ({k} {'<' if s == 'lo' else '>'} {thr[k]:.3g})" for zh, k, s in RULES_[an]) + " | Any |"
+        lines += [f"## {an}(reference n = {len(R)}; Straight bridge segment = internal branch, chord / arc > {LS_S}, arc length > {br_thr:.1f} mm)", "", hdr, "|" + "---|" * (len(RULES_[an]) + 3)]
         ks_lines = []
         for name, refn in pairs:
             S = _derive(load_set(a.layer, name, an), an, ref_dir, br_thr)
@@ -538,8 +538,8 @@ def cmd_table(a):
                     ks[k] = float(ks_2samp(x, y).statistic)
             rep[an]["sets"][name] = dict(n=len(S), ref=refn, rate=row, ks=ks, flagged=[m["sid"] for m, h in zip(S, hits) if h])
             lines.append(f"| {name} | {len(S)} | " + " | ".join(f"{100 * row[k]:.1f}" for _, k, _ in RULES_[an]) + f" | **{100 * row['any']:.1f}** |")
-            ks_lines.append(f"| {name}（对 {refn}） | " + " | ".join(f"{ks.get(k, np.nan):.2f}" for k in KS_KEYS) + " |")
-        lines += ["", "KS（对同阶段真实）：", "", "| 集 | " + " | ".join(KS_KEYS) + " |", "|" + "---|" * (len(KS_KEYS) + 1)] + ks_lines + [""]
+            ks_lines.append(f"| {name}(vs. {refn}) | " + " | ".join(f"{ks.get(k, np.nan):.2f}" for k in KS_KEYS) + " |")
+        lines += ["", "KS (for same-stage real): ", "", "| set| " + " | ".join(KS_KEYS) + " |", "|" + "---|" * (len(KS_KEYS) + 1)] + ks_lines + [""]
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / f"table_{a.tag}.md").write_text("\n".join(lines), encoding="utf-8"); json.dump(rep, open(OUT / f"table_{a.tag}.json", "w"), ensure_ascii=False, indent=1, default=float)
     print("\n".join(lines))
@@ -550,7 +550,7 @@ if __name__ == "__main__":
 
 
 def migrate(names):
-    """把旧的按集名缓存（skel/<集>/<sid>.pkl）迁到按真实路径的缓存。"""
+    """Move old cached data (skel/<set>/<sid>.pkl) to path-based caching."""
     import shutil
     for nm_spec in names:
         nm, spec = nm_spec.split("=", 1)

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""第 4 项（EXPERIMENT_LOG §82.36）：分支码按分支自适应阶数时的形状码上下文熵模型与码流。
+"""Item 4 (EXPERIMENT_LOG §82.36): Shape context entropy model of branch-adaptive order for branch bitstream.
 
-编码端（encode_shape.py --deg-cap）给每个分支 d_b = min(5, n_b − 1)（n_b 为编码几何上的锚点数；−1 = 不传码），
-符号文件另存 sym_deg。本模块在 ctx_entropy（§82.31）的基础上：
-  · 先逐分支编 d_b：逐解剖分类分布，条件为解码端自己由几何码流整数 float64 解码、重采样得到的锚点数 n̂_b（截到 7），Train 拟合；
-  · 分支码只编 k ≤ d_b 的控制点；上下文另加 d_b 的 one-hot、父分支是否有码，父分支块改为父分支控制点升到 5 阶后的 48 个值；
-  · 分叉码与 FiLM 仍用 P_v1。稳健措施同 §82.31.3。已采纳的 ctx_entropy.py 不改。
-子命令：train / code / summary（同 ctx_entropy）。"""
+encode_shape.py --deg-cap: d_b = min(5, n_b − 1) (n_b is the number of anchors on encoded geometry; −1 = no coding),
+Symbol file saved as sym_deg. This module is based on ctx_entropy (§82.31):
+  · Iteratively assign d_b per branch: distribute according to anatomy classification, condition that the decoder reconstructs anchor points n̂_b (truncated to 7) from geometric bitstream integer float64, via training fit;
+  · Branch code only encodes control points with k ≤ d_b; context adds d_b one-hot, whether parent branch has code, parent branch block is changed to the 48 values of parent branch control points raised to 5th order;
+  · Fork code and FiLM still use P_v1. Robustness measures as in §82.31.3. Adopted ctx_entropy.py is not modified.
+subcommand: train / code / summary (same as ctx_entropy)."""
 import argparse, glob, json, math, sys, time
 from collections import defaultdict
 from pathlib import Path
@@ -23,13 +23,13 @@ from curve_basis import BERN, elevate                                 # noqa: E4
 from geo_bitstream import depth_levels, gain_value, addr_matrix      # noqa: E402
 
 NK, D = CE.NK, CE.D
-NH = 8                                                                # n̂ 截到 0..7
+NH = 8                                                                # n̂ clipped to 0..7
 ELEV = [np.stack([elevate(np.eye(d + 1)[i][:, None], NK - 1, BERN).ravel() for i in range(d + 1)], 1) for d in range(NK)]   # (6, d+1)
 N_IN = CE.N_IN + NK + 1
 
 
 def load_run(run, q="0.1"):
-    """ctx_entropy.load_run 的病例，另读逐分支阶数 sym_deg（没有的病例跳过）。"""
+    """For cases of ctx_entropy.load_run, additionally load branch order sym_deg (skip if not present)."""
     cases = CE.load_run(run, q); rows = {}
     for f in sorted(glob.glob(str(Path(run) / "val_s*.jsonl"))):
         for l in open(f):
@@ -44,7 +44,7 @@ def load_run(run, q="0.1"):
 
 
 class GeoFeatDeg(CE.GeoFeat):
-    """几何特征 + 解码端自己的锚点数 n̂_b（float64 解码 → 与编码同规则重采样）。"""
+    """geometry features + decoded anchor count n̂_b (float64 decoded → same resampling rule as encoding)."""
 
     @torch.no_grad()
     def both(self, c):
@@ -63,7 +63,7 @@ class GeoFeatDeg(CE.GeoFeat):
 
 
 def elevated(S, deg, rows):
-    """rows 这些分支的控制点升到 5 阶（(m, 6, 8)；无码的分支为 0）。"""
+    """raise control points of these branches to 5th order ((m, 6, 8); branches without code are 0)."""
     out = np.zeros((len(rows), NK, D))
     for i, b in enumerate(rows):
         d = deg[b]
@@ -73,7 +73,7 @@ def elevated(S, deg, rows):
 
 
 def features(an, k, rows, par, S, Se, deg, topo, geo, gstat, d):
-    """在 ctx_entropy.features 上改父分支块为升阶后的父控制点（Se），另加 d_b 的 one-hot 与父分支是否有码。"""
+    """Set the parent branch block of ctx_entropy.features to the upgraded parent control point (Se), and add the one-hot encoding of d_b with whether the parent branch has code."""
     X0 = CE.features(an, k, rows, par, S, topo, geo, gstat, d)
     o = len(CE.ANS) + NK + 4 + 5 + 2 * D; p = par[rows]; hp = p >= 0
     X0[:, o:o + NK * D] = 0.0
@@ -114,13 +114,13 @@ def cmd_train(a):
     cases = [c for r in a.runs for c in load_run(r)]
     t0 = time.monotonic(); gn = [GF.both(c) for c in cases]; geos = [g for g, _ in gn]; nh = [n for _, n in gn]
     agree = float(np.mean(np.concatenate([np.minimum(c["deg"], NK - 1) == np.minimum(NK - 1, n - 1) for c, n in zip(cases, nh)])))
-    print(f"Train {len(cases)} 例，几何特征与锚点 {time.monotonic() - t0:.0f}s；d_b 与解码端 n̂_b 推出的阶数一致 {100 * agree:.2f}%", flush=True)
+    print(f"Train {len(cases)} Example: geometric features and anchors {time.monotonic() - t0:.0f}s; d_b matches the order produced by the decoding end n̂_b {100 * agree:.2f}%", flush=True)
     G = np.concatenate(geos); gstat = (G.mean(0), G.std(0) + 1e-6)
     X, Y, W = build(cases, geos, gstat)
     rng = np.random.default_rng(0); hold = set(rng.choice(len(cases), max(1, len(cases) // 10), replace=False).tolist())
     mt = np.array([w not in hold for w in W])
     dev = torch.device(CE.pick_device(a.device, need_gb=3 * X.numel() * 4 / 2 ** 30 + 2)); Xd, Yd = X.to(dev), Y.to(dev); res = {}
-    print(f"样本 {len(X)}，特征 {X.shape[1]}，设备 {dev}", flush=True)
+    print(f"samples {len(X)}, features {X.shape[1]}, device {dev}", flush=True)
     ti = torch.as_tensor(np.flatnonzero(mt), device=dev); hi = torch.as_tensor(np.flatnonzero(~mt), device=dev)
     for H in (128, 256):
         torch.manual_seed(0); net = CE.Net(X.shape[1], H).to(dev); opt = torch.optim.Adam(net.parameters(), 1e-3)
@@ -139,12 +139,12 @@ def cmd_train(a):
                 bad += 1
                 if bad >= a.patience:
                     break
-        res[H] = best; print(f"  宽 {H}：留出 {best[0]:.4f} bit/符号（第 {best[2]} 轮最好）", flush=True)
+        res[H] = best; print(f"  width {H}: holdout {best[0]:.4f} bits/symbol (index {best[2]} best epoch)", flush=True)
     H = min(res, key=lambda h: res[h][0])
     torch.save(dict(state=res[H][1], H=H, d_in=int(X.shape[1]), gstat=[g.tolist() for g in gstat], anats=CE.ANS, deg=True,
                     deg_table=deg_table(cases, nh), held_out_bits={int(h): float(v[0]) for h, v in res.items()}, n_cases=len(cases),
                     runs=[str(r) for r in a.runs], codec=str(a.codec), geo_cfg=str(a.geo_cfg), section="EXPERIMENT_LOG §82.36"), a.out)
-    print(f"选宽 {H} → {a.out}")
+    print(f"selected width {H} → {a.out}")
 
 
 class Coder(CE.Coder):
@@ -191,7 +191,7 @@ class Coder(CE.Coder):
                 for d in range(D):
                     mu, b = self.params(features(an, k, act, par, Sd, Se, deg, tp, geo, self.gstat, d))
                     Sd[act, k, d] = dec.decode(Lq, mu, b)
-            Se[rows] = elevated(Sd, deg, rows)                              # 本层解完，子分支要用它的升阶控制点
+            Se[rows] = elevated(Sd, deg, rows)                              # Once this layer is solved, the child branch uses its elevated control point
         _, sc = self._rest(c)
         rest = dec.decode(Lq, np.zeros(len(sc)), sc) if len(sc) else np.zeros(0, np.int64)
         return Sd.astype(np.int64), deg, rest
@@ -209,18 +209,18 @@ def cmd_code(a):
         for c in cases:
             try:
                 geo, nh = GF.both(c); words, ideal = coder.encode(c, geo, nh)
-                geo_d, nh_d = GF.both(c)                                    # 解码端独立重算
+                geo_d, nh_d = GF.both(c)                                    # Decoding end independently recomputes
                 Sd, deg_d, rest = coder.decode(words, c, geo_d, nh_d)
                 r0, _ = coder._rest(c); S0 = c["S"].copy()
                 for b in range(len(S0)):
-                    S0[b, c["deg"][b] + 1:] = 0                             # 未传的控制点按 0 核对
+                    S0[b, c["deg"][b] + 1:] = 0                             # Untransmitted control points are verified against 0
                 ok = bool(np.array_equal(Sd, S0) and np.array_equal(deg_d, c["deg"]) and np.array_equal(rest, r0))
                 row = dict(uid=c["uid"], ds=c["ds"], bytes=int(words.nbytes), ideal=ideal, ok=ok, geo_bytes=c.get("geo_bytes"),
                            nb=len(c["S"]), n_ctrl=int((c["deg"] + 1).sum()), nhat_agree=float(np.mean(np.minimum(NK - 1, nh - 1) == c["deg"])))
             except Exception as e:
                 row = dict(uid=c["uid"], error=repr(e)[:300])
             fh.write(json.dumps(row) + "\n"); fh.flush()
-    print(f"{a.run} 第 {a.shard}/{a.shards} 片 {len(cases)} 例（{time.monotonic() - t0:.0f}s）→ {a.out}")
+    print(f"{a.run} index {a.shard}/{a.shards} shard {len(cases)} Example ({time.monotonic() - t0:.0f}s)→ {a.out}")
 
 
 def main():

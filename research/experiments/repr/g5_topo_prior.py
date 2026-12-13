@@ -1,30 +1,30 @@
 #!/usr/bin/env python3
-"""§82.42.69 第 1b 步（预登记见 EXPERIMENT_LOG §82.42.69「第 1b 步预登记」）：显式拓扑先验——「子树预算分裂」模型。
+"""Step 1b (pre-registered in EXPERIMENT_LOG §82.42.69 "Step 1b Pre-registration"): Explicit topological prior — "subtree budget splitting" model.
 
-生成过程（自上而下、广度优先；条件 = 解剖、数据集、总分支数 N）
-  虚根（深度 0）要分出 N 个分支。实现上记虚根的预算 n_0 = N + 1，使「待分配的后代数 D = n − 1」对所有结点统一
-  （预登记写「虚根的预算 = N」，指它分出去的分支总数 = N）。
-  预算 n 的结点：D = n − 1 = 0 → 叶；否则子数 k ~ Cat(π)，只取 1..min(D, K_max)（softmax 在允许范围内重新归一；
-  范围只有 {1} 时 k = 1 确定、概率 1）；D 个后代按兄弟槽位顺序分给 k 个子结点：R_1 = D；第 j 槽（j < k）
-  m_j − 1 ~ BetaBinomial(free_j, α_j, β_j)，free_j = R_j − (k − j + 1)（剩余数 − 尚待填的槽数，含本槽）；R_{j+1} = R_j − m_j；
-  最后一槽取余数 m_k = R_k；free_j = 0 时 m_j = 1 确定。
-  给定 N 时，兄弟有序的森林 ↔ 决策序列一一对应，所以 log p(树 | N) = 各决策对数概率之和，是精确值（不是界）。
-  K_max = G1.2 训练集（split.json 的 train）里观测到的最大子数（含虚根的根数）。
-条件特征：结点 [log n / 8, 深度 / 16, log n_父 / 8, n / n_父] + 解剖 one-hot + 数据集 one-hot；分裂事件另加
-  [k / 8, j / 8, (k − j) / 8, log R_j / 8, 1]（子数事件这 5 维为 0）。虚根的 n_父 := n_0；根的 n_父 = n_0。
-网络：一个 MLP（缺省 2 × 128，SiLU）→ K_max 个 π logits（k = 1..K_max）与 (log α, log β)（软限幅 ±7）；子数事件用前者，分裂事件用后者。
-训练（fit）：训练集 = G1.2 拓扑段的训练集（split.json 的 train；不含 sel_ref）；事件级小批量 Adam（余弦学习率）；每轮在 sel_ref 上算
-  精确负对数似然（float64，bit / 树），留最优（best.pt），连续 patience 轮不降即停；可续训状态 last.pt（权重 + 优化器 + 步数 + 随机数）。
-  结束时用 best.pt 写 bits_sel_ref.json（逐树 bit，及与 G1.2 的对照）。τ = 1，不调温度。
-采样（sample）：sel_ref 每个解剖每个序号 i：N = G1.2 τ = 1 同序号符号文件里的 N（抽 N 那一步的值；含 error 的序号跳过），
-  数据集 = 同一作业的分层（g0_common.strata(an, "sel_ref") 展开，与 g12_sample.py 相同）；每棵树独立随机流。
-  输出与 G1.2 符号文件同布局：<out>/symbols/tau_<an>_tp_<i>.npz（nchild、gpar、N、logp_topo、bits_topo、n_reject = 0）；
-  注意 logp_topo 以 bit 计（log2 p，负数；G1.2 文件里的 logp_topo 是 nat）。
-评估（eval）：g5_topo_stats 的 stats / desc / one_nna / js_sig / summarise，参照集与标准化与 g5_topo_stats.main 相同；
-  另报 11 个描述量的标准化均差（÷ 该解剖 Train 标准差，即 one_nna 用的 sd）与两样本 KS；按预登记的采用规则给出结论。
-只读 Train（bank_R12s_B3/Train、split.json、subsets.json），不读 Val / Test。解释器 nnunet_v4；缺省 CPU（--gpu N 用 GPU）。
-用法：
-  python experiments/repr/g5_topo_prior.py fit    --out outputs/gen5/topo_prior [--limit-per-anat 20 --max-epochs 3]（后者 = 小批量）
+Generation process (top-down, breadth-first; condition = anatomy, dataset, total branch count N)
+  The virtual root (depth 0) branches into N branches. Implementation sets the budget for the virtual root n_0 = N + 1, so that "the number of remaining descendants D = n − 1" holds uniformly for all nodes
+  (Pre-registration writes "Budget of virtual root = N", meaning the total number of its branches = N).
+  Budget node n: D = n − 1 = 0 → leaf; otherwise, child count k ~ Cat(π), only take 1..min(D, K_max) (softmax within allowed range);
+  When the range is only {1}, k = 1 is determined with probability 1; D offspring are distributed to k child nodes in brother slot order: R_1 = D; the j-th slot (j < k)
+  m_j − 1 ~ BetaBinomial(free_j, α_j, β_j), free_j = R_j − (k − j + 1) (remaining − slots yet to be filled, including current slot); R_{j+1} = R_j − m_j;
+  Last slot take remainder m_k = R_k; when free_j = 0, set m_j = 1 determined.
+  Given N, ordered sibling forest ↔ decision sequence is bijective, so log p(tree | N) = sum of log probabilities of each decision, exact value (not a bound).
+  K_max = G1.2 maximum number of branches observed (including virtual roots) in the training set (train portion of split.json).
+Condition feature: node [log n / 8, depth / 16, log n_parent / 8, n / n_parent] + anatomy one-hot + dataset one-hot; split event additionally added
+  [k / 8, j / 8, (k − j) / 8, log R_j / 8, 1] (five-dimensional child event is 0). Virtual root's n_parent := n_0; root's n_parent = n_0.
+Network: an MLP (default 2 × 128, SiLU) → K_max π logit outputs (k = 1..K_max) and (log α, log β) (soft clipping ±7); node events use the former, split events use the latter.
+Training (fit): Training set = training set of topological segment G1.2 (split.json's train; excluding sel_ref); event-level mini-batch Adam (cosine learning rate); compute on sel_ref per epoch
+  Negative log-likelihood (float64, bit/tree), best.pt, early stop if validation loss does not improve for patience rounds; resume training state last.pt (weights + optimizer + steps + random state).
+  Write bits_sel_ref.json at the end using best.pt (per-tree bits, compared with G1.2). τ = 1, no temperature tuning.
+Sampling (sample): sel_ref each anatomy each index i: N = G1.2 τ = 1 value N from same-index symbol file (sample step N; skip if error present),
+  dataset = hierarchical decomposition of g0_common.strata(an, "sel_ref"), identical to g12_sample.py; each tree independently random flow.
+  Output aligned with G1.2 symbol file: <out>/symbols/tau_<an>_tp_<i>.npz (nchild, gpar, N, logp_topo, bits_topo, n_reject = 0);
+  Note that logp_topo is in bits (log2 p, negative; logp_topo in G1.2 file is in nat).
+Evaluation (eval): g5_topo_stats's stats / desc / one_nna / js_sig / summarise, reference set and standardization same as g5_topo_stats.main;
+  Additionally report 11 standardized effect sizes (÷ anatomy train SD, i.e., one_nna SD) and two-sample KS; draw conclusions according to pre-registered criteria.
+Read only Train (bank_R12s_B3/Train, split.json, subsets.json), do not read Val / Test. Interpreter nnunet_v4; default CPU (--gpu N for GPU).
+Usage:
+  python experiments/repr/g5_topo_prior.py fit --out outputs/gen5/topo_prior [--limit-per-anat 20 --max-epochs 3] (latter = mini-batch)
   python experiments/repr/g5_topo_prior.py sample --ckpt outputs/gen5/topo_prior/best.pt --out outputs/gen5/topo_prior/gen_tau
   python experiments/repr/g5_topo_prior.py eval   --sym outputs/gen5/topo_prior/gen_tau/symbols --out outputs/gen5/topo_prior/eval_l1_train.json
 """
@@ -38,7 +38,7 @@ sys.path.insert(0, str(HERE))
 import g1_common as C1                                                               # noqa: E402
 
 if any(x == "--gpu" or x.startswith("--gpu=") for x in sys.argv):
-    GPU = C1.pin_gpu()                                                               # 先绑卡再 import torch
+    GPU = C1.pin_gpu()                                                               # Bind card first, then import torch
 else:
     os.environ["CUDA_VISIBLE_DEVICES"] = ""; GPU = None
 import torch                                                                         # noqa: E402
@@ -47,9 +47,9 @@ import torch.nn.functional as F                                                 
 
 ROOT = C1.ROOT
 BANK = ROOT / "outputs/gen4/bank_R12s_B3/Train"
-G12T1 = ROOT / "outputs/repr/g1/g12/arm_noro/gen_tau/t1/symbols"                     # G1.2 主臂 τ = 1 的 Train 阶段（sel_ref 分层）符号
+G12T1 = ROOT / "outputs/repr/g1/g12/arm_noro/gen_tau/t1/symbols"                     # G1.2 Main arm τ = 1 Train phase (sel_ref layer) symbol
 G12BITS = ROOT / "outputs/repr/g1/g12/bits_sel_ref.json"
-STATS1 = ROOT / "outputs/gen5/topo_stats_train.json"                                 # 第 1 步的落盘结果（G1.2 τ = 1 的分数 = 采用门槛）
+STATS1 = ROOT / "outputs/gen5/topo_stats_train.json"                                 # Save to disk result of step 1 (G1.2 τ = 1 score = threshold adopted)
 OUT = ROOT / "outputs/gen5/topo_prior"
 LOGA_MAX = 7.0
 SEED_SAMPLE = 20261022
@@ -59,10 +59,10 @@ COLS = ("tree", "typ", "n", "depth", "npar", "ai", "di", "kn", "j", "R", "free",
 
 
 # ------------------------------------------------------------------------------------------------
-# 数据：真实树（生成顺序）→ 决策事件
+# Data: Real tree (generation order) → Decision event
 # ------------------------------------------------------------------------------------------------
 def load_trees(part):
-    """split.json 的 part（train / sel_ref）→ [dict(uid, an, ai, ds, nchild, gpar, N)]，按 AN_ORDER、再按 split 顺序。"""
+    """split.json's part (train / sel_ref) → [dict(uid, an, ai, ds, nchild, gpar, N)], ordered by AN_ORDER, then by split order."""
     sp = C1.load_split()[part]; out = []
     for ai, an in enumerate(C1.AN_ORDER):
         for u in sp[an]:
@@ -83,13 +83,13 @@ def first_per_anat(trees, L):
 
 
 def tree_struct(nchild):
-    """生成顺序的子数（位置 0 = 虚根）→ (gpar, 第一个子结点的位置 start, 深度, 子树大小)。子树大小含自身；虚根 = N + 1。"""
+    """Generated order of child count (position 0 = virtual root) → (gpar, first child position start, depth, subtree size). Subtree size includes itself; virtual root = N + 1."""
     nc = np.asarray(nchild, np.int64); N = len(nc) - 1
-    assert N >= 1 and int(nc.sum()) == N, "子数之和必须等于分支数"
+    assert N >= 1 and int(nc.sum()) == N, "The sum of offspring must equal the branch count"
     gp = np.zeros(N + 1, np.int64); gp[1:] = np.repeat(np.arange(N + 1), nc)
     start = 1 + np.cumsum(nc) - nc
     depth = np.zeros(N + 1, np.int64); lev = []; lo, hi = 0, 1
-    while True:                                                                      # 广度优先：一层的子结点恰是下一层（连续位置）
+    while True:                                                                      # Breadth-first: the child nodes of one layer are exactly the next layer (consecutive positions)
         nlo, nhi = int(start[lo]), int(start[hi - 1] + nc[hi - 1])
         if nhi <= nlo:
             break
@@ -103,18 +103,18 @@ def tree_struct(nchild):
 
 
 def tree_events(nchild, ai, di, kmax, tree=0):
-    """一棵树 → 事件列（int64）。typ 0 = 子数事件（D ≥ 2 的结点；y = k）；typ 1 = 分裂事件（j < k 且 free ≥ 1；y = m_j − 1）。
-    确定的决策（D = 1 时 k = 1；free = 0 时 m_j = 1；最后一槽）概率为 1，不产生事件。"""
+    """A tree → event list (int64). typ 0 = child event (node with D ≥ 2; y = k); typ 1 = split event (j < k and free ≥ 1; y = m_j − 1).
+    Deterministic decision (D = 1 when k = 1; free = 0 when m_j = 1; last slot) probability is 1, no event generated."""
     nc = np.asarray(nchild, np.int64); N = len(nc) - 1
     gp, start, depth, size = tree_struct(nc)
     D = size - 1; npar = np.empty(N + 1, np.int64); npar[0] = size[0]; npar[1:] = size[gp[1:]]
     p = np.nonzero(D >= 2)[0]; kal = np.minimum(D[p], kmax)
-    assert (nc[p] >= 1).all() and (nc[p] <= kal).all(), "子数超出允许范围（K_max 不够）"
+    assert (nc[p] >= 1).all() and (nc[p] <= kal).all(), "Number of offspring exceeds allowed range (K_max insufficient)"
     c = np.arange(1, N + 1); q = gp[c]; j = c - start[q] + 1; k = nc[q]
     Sx = np.zeros(N + 2, np.int64); Sx[2:] = np.cumsum(size[1:])                     # Sx[c] = Σ_{1 ≤ i < c} size[i]
     R = D[q] - (Sx[c] - Sx[start[q]]); free = R - (k - j + 1); y = size[c] - 1
     last = j == k
-    assert (size[c][last] == R[last]).all(), "最后一槽 ≠ 余数"
+    assert (size[c][last] == R[last]).all(), "Last cleft ≠ remainder"
     assert (y[(j < k) & (free == 0)] == 0).all()
     s = (j < k) & (free >= 1)
     assert (y[s] >= 0).all() and (y[s] <= free[s]).all()
@@ -133,7 +133,7 @@ def build_events(trees, kmax, ds_names):
 
 
 # ------------------------------------------------------------------------------------------------
-# 模型与精确似然
+# Model and exact likelihood
 # ------------------------------------------------------------------------------------------------
 class Prior(nn.Module):
     def __init__(self, n_an, n_ds, kmax, width=128, depth=2):
@@ -158,13 +158,13 @@ def featurize(c, n_an, n_ds, dtype):
 
 
 def lbb(x, f, a, b):
-    """log BetaBinomial(x; f, a, b)（float64）。"""
+    """log BetaBinomial(x; f, a, b) (float64)."""
     lg = torch.lgamma
     return lg(f + 1) - lg(x + 1) - lg(f - x + 1) + lg(x + a) + lg(f - x + b) - lg(f + a + b) - lg(a) - lg(b) + lg(a + b)
 
 
 def event_logp(model, c):
-    """事件列（torch long）→ 每个事件的对数概率（nat，float64）。"""
+    """event_list (torch.long) → log probabilities of each event (nat, float64)."""
     dtype = next(model.parameters()).dtype
     logits, la, lb = model(featurize(c, model.n_an, model.n_ds, dtype))
     pi = c["typ"] == 0; K = model.kmax; one = torch.ones_like(c["y"]); zero = torch.zeros_like(c["y"])
@@ -181,7 +181,7 @@ def to_t(ev, sl, dev):
 
 @torch.no_grad()
 def tree_bits(model64, ev, n_tree, dev, chunk=200_000):
-    """→ 每棵树 −log2 p(树 | 解剖, 数据集, N)（float64 前向）。"""
+    """→ each tree −log2 p(tree | anatomy, dataset, N) (float64 forward)."""
     m = len(ev["typ"])
     lp = np.concatenate([event_logp(model64, to_t(ev, slice(s, s + chunk), dev)).cpu().numpy() for s in range(0, m, chunk)]) if m else np.zeros(0)
     return -np.bincount(ev["tree"], weights=lp, minlength=n_tree) / LN2
@@ -224,8 +224,8 @@ def cmd_fit(a):
     assert not {t["uid"] for t in tr} & {t["uid"] for t in ref} and {t["ds"] for t in ref} <= set(ds_names)
     ev_tr = build_events(tr, kmax, ds_names); ev_ref = build_events(ref, kmax, ds_names); n_ev = len(ev_tr["typ"])
     t_data = time.time() - t_start
-    print(f"训练树 {len(tr)}（{sum(t['N'] for t in tr)} 分支，事件 {n_ev}：子数 {int((ev_tr['typ'] == 0).sum())} / 分裂 {int((ev_tr['typ'] == 1).sum())}）；"
-          f"sel_ref {len(ref)} 棵（事件 {len(ev_ref['typ'])}）；K_max = {kmax}；数据集 {len(ds_names)}；建表 {t_data:.1f}s", flush=True)
+    print(f"training trees {len(tr)} ({sum(t['N'] for t in tr)} branch, event {n_ev}: child count {int((ev_tr['typ'] == 0).sum())} /split {int((ev_tr['typ'] == 1).sum())}); "
+          f"sel_ref {len(ref)} trees (events {len(ev_ref['typ'])}); K_max = {kmax}; dataset {len(ds_names)}; build table {t_data:.1f}s", flush=True)
     cfg = dict(n_an=len(C1.AN_ORDER), n_ds=len(ds_names), kmax=kmax, width=a.width, depth=a.depth, loga_max=LOGA_MAX)
     torch.manual_seed(a.seed); random.seed(a.seed); model = make_model(cfg).to(dev)
     opt = torch.optim.Adam(model.parameters(), lr=a.lr); rng = np.random.default_rng([a.seed, 1])
@@ -235,14 +235,14 @@ def cmd_fit(a):
         ck = torch.load(out / "last.pt", map_location="cpu", weights_only=False); assert ck["cfg"] == cfg
         model.load_state_dict(ck["model"]); opt.load_state_dict(ck["opt"]); st = ck["state"]
         rng.bit_generator.state = ck["rng_np"]; torch.set_rng_state(ck["rng_torch"]); random.setstate(ck["rng_py"])
-        print(f"续训：从第 {st['epoch']} 轮（步 {st['step']}）接着跑", flush=True)
+        print(f"Resuming at {st['epoch']} epochs (step {st['step']})resume", flush=True)
     npar = sum(p.numel() for p in model.parameters())
     if not (out / "config.json").exists() or not a.resume:
         (out / "config.json").write_text(json.dumps(dict(
-            section="EXPERIMENT_LOG §82.42.69 第 1b 步（子树预算分裂拓扑先验）", cfg=cfg, n_params=npar, ds_names=ds_names, an_order=list(C1.AN_ORDER),
+            section="EXPERIMENT_LOG §82.42.69 Step 1b (subtree budget split topology prior)", cfg=cfg, n_params=npar, ds_names=ds_names, an_order=list(C1.AN_ORDER),
             args={k: str(v) for k, v in vars(a).items()}, n_train_tree=len(tr), n_train_branch=int(sum(t["N"] for t in tr)), n_train_event=n_ev,
             n_train_event_pi=int((ev_tr["typ"] == 0).sum()), n_train_event_split=int((ev_tr["typ"] == 1).sum()), n_ref_tree=len(ref),
-            n_ref_event=int(len(ev_ref["typ"])), steps_per_epoch=spe, kmax_rule="G1.2 训练集（split.json 的 train）观测到的最大子数（含根数）",
+            n_ref_event=int(len(ev_ref["typ"])), steps_per_epoch=spe, kmax_rule="G1.2 Maximum number of children (including root) observed in the training set (from split.json’s train)",
             bank=str(BANK), split=str(C1.SPLIT), commit=commit_hash(), cmd=" ".join(sys.argv), device=str(dev), gpu=GPU,
             time=time.strftime("%Y-%m-%d %H:%M:%S")), indent=1, ensure_ascii=False))
     fh = open(out / "train_log.jsonl", "a"); log = lambda **kw: (fh.write(json.dumps(kw, ensure_ascii=False) + "\n"), fh.flush())
@@ -258,7 +258,7 @@ def cmd_fit(a):
                 g["lr"] = lr
             loss = -event_logp(model, c).mean()
             if not torch.isfinite(loss):
-                log(kind="stop", step=st["step"], reason="损失非有限"); raise SystemExit("损失非有限")
+                log(kind="stop", step=st["step"], reason="Nonfinite loss"); raise SystemExit("Nonfinite loss")
             opt.zero_grad(set_to_none=True); loss.backward(); opt.step(); st["step"] += 1; acc += float(loss) * len(idx)
         st["epoch"] += 1; t_ep = time.time() - t0
         m64 = copy.deepcopy(model).double().eval(); bits = tree_bits(m64, ev_ref, len(ref), dev); mb = float(bits.mean())
@@ -275,16 +275,16 @@ def cmd_fit(a):
                          rng_py=random.getstate(), ds_names=ds_names, an_order=list(C1.AN_ORDER), args=vars(a)), out / "last.pt")
         log(kind="epoch", epoch=st["epoch"], step=st["step"], lr=lr, train_nat_per_event=acc / n_ev, sel_ref_bits_per_tree=mb, sel_ref_by_anat=by,
             best=st["best"], best_epoch=st["best_epoch"], bad=st["bad"], sec_epoch=round(t_ep, 2), elapsed=round(time.time() - t_start, 1))
-        print(f"轮 {st['epoch']:3d} 步 {st['step']:6d} lr {lr:.2e} 训练 {acc / n_ev:.4f} nat/事件  sel_ref {mb:.2f} bit/树（最优 {st['best']:.2f} @ {st['best_epoch']}）"
+        print(f"epochs {st['epoch']:3d} steps {st['step']:6d} lr {lr:.2e} training {acc / n_ev:.4f} nat/event sel_ref {mb:.2f} bit/tree (optimal {st['best']:.2f} @ {st['best_epoch']})"
               f"  {t_ep:.1f}s", flush=True)
-    log(kind="stop", reason="早停" if st["done"] else "到达最大轮数", epoch=st["epoch"], best_epoch=st["best_epoch"], best=st["best"],
+    log(kind="stop", reason="early stopping" if st["done"] else "Reach maximum iteration count", epoch=st["epoch"], best_epoch=st["best_epoch"], best=st["best"],
         elapsed=round(time.time() - t_start, 1))
     write_bits(out, ref, ev_ref, dev)
-    print(f"结束：最优轮 {st['best_epoch']}，sel_ref {st['best']:.2f} bit/树，用时 {time.time() - t_start:.0f}s", flush=True)
+    print(f"End: optimal round {st['best_epoch']}, sel_ref {st['best']:.2f} bit/tree, time used {time.time() - t_start:.0f}s", flush=True)
 
 
 def write_bits(out, ref, ev_ref, dev):
-    """best.pt（float64）在 sel_ref 上的逐树精确 bit；与 G1.2（bits_sel_ref.json 的 bits_topo）同树对照。"""
+    """bit-wise exact per-tree bit on sel_ref for best.pt (float64); tree-wise comparison with G1.2 (bits_topo from bits_sel_ref.json)."""
     m64, ck = load_ckpt(out / "best.pt", dev); bits = tree_bits(m64, ev_ref, len(ref), dev)
     rows = {t["uid"]: dict(an=t["an"], ds=t["ds"], nb=t["N"], bits_topo=float(b)) for t, b in zip(ref, bits)}
     g12 = json.loads(G12BITS.read_text())["rows"] if G12BITS.exists() else {}
@@ -305,26 +305,26 @@ def write_bits(out, ref, ev_ref, dev):
     if all(u in g12 for u in allu):
         gg = np.array([g12[u]["bits_topo"] for u in allu]); tot["G12"] = agg(gg, nb)
         tot["paired_TP_minus_G12"] = dict(mean=float(np.mean(tp - gg)), median=float(np.median(tp - gg)), frac_TP_lower=float(np.mean(tp < gg)))
-    res = dict(note="sel_ref（Train 内留出，G1.2 拓扑段同一份）逐树精确负对数似然，bit / 树。TP（本模型）= −log2 p(兄弟有序森林 | 解剖, 数据集, N)，"
-                    "N = 真实分支数；给定 N 时分布归一化在恰好 N 个分支的森林上，精确值。G12 = outputs/repr/g1/g12/bits_sel_ref.json 的 bits_topo："
-                    "−log2 p_AR(生成顺序的子数序列 | 解剖, 数据集, N)，教师强制、N = 真实分支数；自回归模型不强制 Σ 子数 = N（概率质量会落到别的大小上），"
-                    "检查点 topo_n_es/best.pt 也按 sel_ref 似然选。两者是同一个对象（生成顺序的子数序列）的概率、条件相同（解剖、数据集、N）；"
-                    "都不含 log p(N)。似然不作选择依据（预登记）。per_branch = 总 bit ÷ 总分支数。",
+    res = dict(note="sel_ref (holdout in Train, G1.2 topology segment same instance) exact negative log-likelihood per tree, bit/tree. TP (this model) = −log2 p(brother-ordered forest) | anatomy, dataset, N), "
+                    "N = number of real branches; distribution normalized over exactly N branches forest given N, exact value. G12 = outputs/repr/g1/g12/bits_sel_ref.json’s bits_topo: "
+                    "−log2 p_AR(generated order subsequence count) | anatomy, dataset, N), teacher forcing, N = true branch count; autoregressive model does not enforce Σ child count = N (probability mass may fall on other sizes), "
+                    "Checkpoint topo_n_es/best.pt also selects based on sel_ref likelihood. The probability that both are the same object (subsequence of generation order) is identical (anatomy, dataset, N); "
+                    "do not include log p(N). likelihood not used for selection (pre-registration). per_branch = total bit ÷ total branch count.",
                ckpt=str(out / "best.pt"), ckpt_sha256=sha256(out / "best.pt"), best_epoch=int(ck["epoch"]), g12_source=str(G12BITS) if g12 else None,
                all=tot, by_anat=by, rows=rows, time=time.strftime("%Y-%m-%d %H:%M:%S"))
     (out / "bits_sel_ref.json").write_text(json.dumps(res, indent=1, ensure_ascii=False))
-    print("sel_ref bit / 树：TP %.2f" % tot["TP"]["mean"] + ("，G1.2 %.2f" % tot["G12"]["mean"] if "G12" in tot else ""), flush=True)
+    print("sel_ref bit / tree: TP %.2f" % tot["TP"]["mean"] + (", G1.2 %.2f" % tot["G12"]["mean"] if "G12" in tot else ""), flush=True)
     for an, d in by.items():
-        print(f"  {an:10s} n={d['n_tree']:3d} TP 均值 {d['TP']['mean']:.1f} 中位 {d['TP']['median']:.1f} 每分支 {d['TP']['per_branch']:.4f}"
-              + (f" | G1.2 均值 {d['G12']['mean']:.1f} 中位 {d['G12']['median']:.1f} 每分支 {d['G12']['per_branch']:.4f}"
-                 f" | 配对差均值 {d['paired_TP_minus_G12']['mean']:+.1f}" if "G12" in d else ""), flush=True)
+        print(f"  {an:10s} n={d['n_tree']:3d} TP mean {d['TP']['mean']:.1f} median {d['TP']['median']:.1f} per branch {d['TP']['per_branch']:.4f}"
+              + (f" | G1.2 Mean {d['G12']['mean']:.1f} median {d['G12']['median']:.1f} per branch {d['G12']['per_branch']:.4f}"
+                 f" | paired difference mean {d['paired_TP_minus_G12']['mean']:+.1f}" if "G12" in d else ""), flush=True)
 
 
 # ------------------------------------------------------------------------------------------------
 # sample
 # ------------------------------------------------------------------------------------------------
 def bb_sample(free, a, b, u):
-    """逆 CDF 抽 BetaBinomial(free, a, b)（float64，按段平铺）。→ (x, log pmf(x))。"""
+    """Inverse CDF sample BetaBinomial(free, a, b) (float64, piecewise flat) → (x, log pmf(x))."""
     from scipy.special import gammaln
     L = free + 1; off = np.cumsum(L) - L; seg = np.repeat(np.arange(len(free)), L); x = np.arange(int(L.sum())) - np.repeat(off, L)
     f, A, B = free[seg].astype(np.float64), a[seg], b[seg]; xf = x.astype(np.float64)
@@ -337,8 +337,8 @@ def bb_sample(free, a, b, u):
 
 @torch.no_grad()
 def sample_trees(model, jobs, seed):
-    """jobs：[dict(ai, di, N, i)] → (nchild 列表, gpar 列表, logp（nat）)。逐层成批（跨树）；每棵树的均匀数 = default_rng([seed, ai, i])
-    预抽 2(N + 1) 个：位置 p 的子数事件用 U[p]，决定位置 c 的子结点预算的分裂事件用 U[N + 1 + c]——与成批方式无关、可复现。"""
+    """jobs: [dict(ai, di, N, i)] → (list of nchild, list of gpar, logp (nat)). Batch by level (across trees); uniform count per tree = default_rng([seed, ai, i])
+    Pre-draw 2(N + 1) items: the number of child events at position p is denoted by U[p], and the splitting event determining the budget for the child node at position c is denoted by U[N + 1 + c]—independent of batching, reproducible."""
     dev = next(model.parameters()).device; K = model.kmax; T = len(jobs)
     Ns = np.array([j["N"] for j in jobs], np.int64); off = np.concatenate([[0], np.cumsum(Ns + 1)]); uoff = 2 * off
     Uf = np.concatenate([np.random.default_rng([seed, j["ai"], j["i"]]).random(2 * (j["N"] + 1)) for j in jobs])
@@ -354,7 +354,7 @@ def sample_trees(model, jobs, seed):
 
     while len(t):
         D = n - 1; k = (D >= 1).astype(np.int64); s = np.nonzero(D >= 2)[0]
-        if len(s):                                                                   # 子数
+        if len(s):                                                                   # child count
             logits, _, _ = mlp(s); kal = np.minimum(D[s], K)
             lg = logits.double().masked_fill(torch.arange(1, K + 1, device=dev)[None] > torch.as_tensor(kal, device=dev)[:, None], float("-inf"))
             lsm = torch.log_softmax(lg, -1).cpu().numpy(); cdf = np.cumsum(np.exp(lsm), 1)
@@ -362,9 +362,9 @@ def sample_trees(model, jobs, seed):
             k[s] = kk; np.add.at(logp, t[s], lsm[np.arange(len(s)), kk - 1])
         ncf[off[t] + p] = k
         ck = np.cumsum(k) - k; first = np.r_[True, t[1:] != t[:-1]]; base = np.maximum.accumulate(np.where(first, ck, 0))
-        fc = nxt[t] + ck - base; np.add.at(nxt, t, k)                              # 第一个子结点的生成位置
+        fc = nxt[t] + ck - base; np.add.at(nxt, t, k)                              # Generation position of the first child node
         R = D.copy(); kmx = int(k.max()); M = np.zeros((len(t), max(kmx, 1)), np.int64)
-        for j in range(1, kmx):                                                      # 槽位 j = 1..k − 1（最后一槽取余数）
+        for j in range(1, kmx):                                                      # Slot j = 1..k − 1 (last slot takes remainder)
             act = k > j; free = R - (k - j + 1)
             M[act & (free == 0), j - 1] = 1
             dr = np.nonzero(act & (free >= 1))[0]
@@ -376,10 +376,10 @@ def sample_trees(model, jobs, seed):
             R[act] -= M[act, j - 1]
         h = np.nonzero(k >= 1)[0]; M[h, k[h] - 1] = R[h]
         rep = np.repeat(np.arange(len(t)), k); slot = np.arange(len(rep)) - np.repeat(np.cumsum(k) - k, k)
-        cm = M[rep, slot]; assert (cm >= 1).all(), "子结点预算 < 1"
+        cm = M[rep, slot]; assert (cm >= 1).all(), "Child node budget < 1"
         ct, cp = t[rep], fc[rep] + slot; gpf[off[ct] + cp] = p[rep]
         t, p, n, dep, npar = ct, cp, cm, dep[rep] + 1, n[rep]
-    assert (nxt == Ns + 1).all(), "位置没有恰好用完"
+    assert (nxt == Ns + 1).all(), "Position not exactly exhausted"
     return [ncf[off[i]:off[i + 1]].copy() for i in range(T)], [gpf[off[i]:off[i + 1]].copy() for i in range(T)], logp
 
 
@@ -393,21 +393,21 @@ def cmd_sample(a):
         for i, ds in enumerate(dl[:a.limit] if a.limit else dl):
             f = G12T1 / f"tau_{an}_t1_{i:04d}.npz"
             if not f.exists():
-                skipped.append(dict(an=an, i=i, why="缺 G1.2 文件")); continue
+                skipped.append(dict(an=an, i=i, why="Missing G1.2 file")); continue
             z = np.load(f)
             if "error" in z.files:
                 skipped.append(dict(an=an, i=i, why=str(z["error"]))); continue
             jobs.append(dict(an=an, ai=ai, i=i, ds=ds, di=ds_names.index(ds), N=int(z["N"]), nb_g12=len(z["nchild"]) - 1, src=str(f)))
-    print(f"作业 {len(jobs)}，跳过 {len(skipped)}", flush=True)
+    print(f"jobs {len(jobs)}, skipped {len(skipped)}", flush=True)
     t0 = time.time(); ncs, gps, logp = sample_trees(model, jobs, a.seed); t_samp = time.time() - t0
-    # 核对：Σ 子数 = N、gpar 合规、可换回码流编号；教师强制重算对数概率与采样累计值一致
+    # Verify: Σ child count = N, gpar compliant, recoverable bitstream index; teacher-enforced recompute log probability and sampling cumulative value consistent
     kmax = model.kmax; trees = []
     for jb, nc, gp in zip(jobs, ncs, gps):
-        assert len(nc) == jb["N"] + 1 and int(nc.sum()) == jb["N"], f"Σ 子数 ≠ N：{jb['an']} {jb['i']}"
+        assert len(nc) == jb["N"] + 1 and int(nc.sum()) == jb["N"], f"Σ child count ≠ N: {jb['an']} {jb['i']}"
         assert np.array_equal(gp[1:], np.repeat(np.arange(jb["N"] + 1), nc)) and nc[0] >= 1
         C1.gen_to_stream(nc); trees.append(dict(nchild=nc, ai=jb["ai"], ds=jb["ds"], N=jb["N"]))
     ev = build_events(trees, kmax, ds_names); bits_tf = tree_bits(model, ev, len(trees), dev); bits_s = -logp / LN2
-    dmax = float(np.max(np.abs(bits_tf - bits_s))); assert dmax < 1e-6, f"采样累计与教师强制的对数概率不一致：{dmax}"
+    dmax = float(np.max(np.abs(bits_tf - bits_s))); assert dmax < 1e-6, f"Accumulated sampling and teacher-forcing log probabilities differ: {dmax}"
     for jb, nc, gp, b in zip(jobs, ncs, gps, bits_tf):
         f = sym / f"tau_{jb['an']}_tp_{jb['i']:04d}.npz"; tmp = Path(str(f)[:-4] + ".tmp.npz")
         np.savez_compressed(tmp, nchild=nc.astype(np.int16), gpar=gp.astype(np.int32), N=np.array(jb["N"]), logp_topo=np.array(-b), bits_topo=np.array(b),
@@ -420,8 +420,8 @@ def cmd_sample(a):
         if js:
             by[an] = dict(n=len(js), N_eq_nb_g12=int(sum(jobs[x]["N"] == jobs[x]["nb_g12"] for x in js)), bits_topo_mean=float(np.mean(bits_tf[js])),
                           n_root_median=float(np.median([ncs[x][0] for x in js])))
-    meta = dict(section="EXPERIMENT_LOG §82.42.69 第 1b 步", ckpt=str(a.ckpt), ckpt_sha256=sha256(a.ckpt), ckpt_epoch=int(ck["epoch"]), seed=a.seed, tau=1.0,
-                n_source="G1.2 τ = 1 同序号符号文件的 N（" + str(G12T1) + "）", ds_rule="g0_common.strata(an, 'sel_ref') 展开（= g12_sample.py 的作业表）",
+    meta = dict(section="EXPERIMENT_LOG §82.42.69 Step 1b", ckpt=str(a.ckpt), ckpt_sha256=sha256(a.ckpt), ckpt_epoch=int(ck["epoch"]), seed=a.seed, tau=1.0,
+                n_source="G1.2 τ = 1 same-number symbol file’s N (" + str(G12T1) + ")", ds_rule="g0_common.strata(an, ’sel_ref’) expand (= g12_sample.py’s worksheet)",
                 n_jobs=len(jobs), skipped=skipped, by_anat=by, max_abs_bits_diff_sample_vs_teacher=dmax, all_sum_nchild_eq_N=True,
                 sec_sample=round(t_samp, 2), sec_total=round(time.time() - t_start, 2), cmd=" ".join(sys.argv), commit=commit_hash(),
                 time=time.strftime("%Y-%m-%d %H:%M:%S"))
@@ -430,7 +430,7 @@ def cmd_sample(a):
 
 
 # ------------------------------------------------------------------------------------------------
-# eval：L1 全套（口径同 g5_topo_stats.main）
+# eval: L1 complete (protocol same as g5_topo_stats.main)
 # ------------------------------------------------------------------------------------------------
 def cmd_eval(a):
     import g0_common as G
@@ -441,15 +441,15 @@ def cmd_eval(a):
     arms = {"G12_t1": lambda an: sorted(glob.glob(str(TS.G12 / "t1" / "symbols" / f"tau_{an}_t1_*.npz"))),
             "TP": lambda an: sorted(glob.glob(str(Path(a.sym) / f"tau_{an}_tp_*.npz")))}
     def sk(Dg, Dr, _sd=None):
-        """各描述量：标准化均差 = (生成均值 − 参照均值) ÷ 参照（sel_ref 真实）标准差（ddof 0；与 §82.42.69 第 1 步结果里的快速核对相同，
-        复算 G1.2 τ1 气道 / 肺 不对称 +1.32 / +0.97、根 Strahler −0.73 / −0.60）；参照标准差为 0 时记 None。ks = 两样本 KS 统计量。"""
+        """Standardized difference = (mean_generated - mean_reference) / std_reference (ddof 0; same as quick check in step 1 of §82.42.69),
+        Recalculate G1.2 τ1 airway/lung asymmetry +1.32 / +0.97, root Strahler −0.73 / −0.60; record None when reference standard deviation is 0. ks = two-sample KS statistic."""
         out = {}
         for f, nm in enumerate(TS.DESC):
             s = float(Dr[:, f].std())
             out[nm] = dict(smd=round(float((Dg[:, f].mean() - Dr[:, f].mean()) / s), 3) if s > 0 else None, ks=round(float(ks_2samp(Dg[:, f], Dr[:, f]).statistic), 3))
         return out
     asym = {}
-    for an in C1.AN_ORDER:                                                           # 参照集、抽样与标准化同 g5_topo_stats.main（结果与第 1 步落盘逐字核对）
+    for an in C1.AN_ORDER:                                                           # Reference set, sampling, and standardization alongside g5_topo_stats.main (results verbatim comparison with step 1 save to disk)
         ok = lambda u: (B / f"{u}.npz").exists(); P = lambda u: np.load(B / f"{u}.npz")["par"]
         real_u = [u for u in sp[an] if ok(u)]
         sel = set(sp[an]); others = [u for u in G.by_anat("Train")[an] if u not in sel and ok(u)]
@@ -464,7 +464,7 @@ def cmd_eval(a):
                 if "error" not in z.files:
                     if arm == "TP":
                         assert int(z["nchild"].astype(np.int64).sum()) == int(z["N"]) == len(z["nchild"]) - 1
-                    pars[arm].append(z["gpar"][1:] - 1)                              # gpar：生成顺序的父位置，0 = 虚根
+                    pars[arm].append(z["gpar"][1:] - 1)                              # gpar: parent position in generation order, 0 = virtual root
         S = {arm: [TS.stats(p) for p in v] for arm, v in pars.items()}; real = S["real"]; Dref = np.array([TS.desc(r) for r in real])
         res[an] = dict(real=TS.summarise(real))
         for arm in ("real2", "G12_t1", "TP"):
@@ -472,10 +472,10 @@ def cmd_eval(a):
             if g:
                 Dg = np.array([TS.desc(r) for r in g])
                 res[an][arm].update(L1_1NNA=TS.one_nna(Dg, Dref, mu, sd), JS_sig2=TS.js_sig(g, real), smd_ks=sk(Dg, Dref, sd))
-        # 协调者追加（g5_topo_asym 的 topo_feats / agg，只读导入）：主分叉占比、逐代 / 按子树大小的最大子树占比
+        # Coordinator append (g5_topo_asym's topo_feats / agg, read-only import): main fork proportion, maximum subtree proportion per generation / by subtree size
         asym[an] = {arm: TA.agg([TA.topo_feats(np.asarray(p, np.int64))[0] for p in v]) for arm, v in pars.items() if v}
-    res["_asym"] = dict(source="experiments/repr/g5_topo_asym.py 的 topo_feats / agg（未改动）", note=TA.__doc__.split("\n")[1].strip(), by_anat=asym)
-    # 与第 1 步落盘结果核对（G1.2 τ = 1、真实对真实应逐字相同）
+    res["_asym"] = dict(source="topo_feats / agg (unmodified)", note=TA.__doc__.split("\n")[1].strip(), by_anat=asym)
+    # Verify with step 1 save result (G1.2 τ = 1, exact character-by-character match between true and true)
     s1 = json.loads(STATS1.read_text()); chk = {}
     for an in C1.AN_ORDER:
         for arm, k1 in (("G12_t1", "G12_t1"), ("real2", "real2")):
@@ -484,43 +484,43 @@ def cmd_eval(a):
     score = {arm: float(np.mean([abs(res[an][arm]["L1_1NNA"]["acc"] - 50) for an in C1.AN_ORDER])) for arm in ("real2", "G12_t1", "TP") if all(res[an][arm] for an in C1.AN_ORDER)}
     n_pass = {arm: int(sum(res[an][arm]["L1_1NNA"]["acc"] <= 60 for an in MAIN4)) for arm in score}
     adopt = bool(n_pass.get("TP", 0) >= 3 and score.get("TP", 1e9) < thr)
-    res["_adopt"] = dict(rule="§82.42.69 第 1b 步预登记：主解剖（气道、肺动静脉、冠脉、肝血管）中 ≥ 3 个 L1-1NNA ≤ 60，且 7 解剖 |L1-1NNA − 50| 均值 < "
-                              "G1.2 τ = 1 的值（第 1 步落盘 11.73，日志写作 11.7）→ 采用为拓扑层；否则保留 G1.2 τ = 1，本模型记负结果",
+    res["_adopt"] = dict(rule="Step 1b: L1-1NNA ≤ 60 for at least three of the four primary anatomies (airway, pulmonary, coronary, hepatic) and mean |L1-1NNA − 50| across seven anatomies < "
+                              "G1.2 τ = 1 value (Step 1 save to disk 11.73, log writing 11.7) → adopt as topological layer; otherwise retain G1.2 τ = 1, this model records negative result",
                          threshold_G12_t1=thr, score=score, n_main_pass=n_pass, verdict="ADOPT" if adopt else "NOT ADOPT",
                          check_vs_step1=chk, check_all_equal=all(chk.values()))
     res["_meta"] = dict(sym=str(a.sym), cmd=" ".join(sys.argv), commit=commit_hash(), sec=round(time.time() - t_start, 1), time=time.strftime("%Y-%m-%d %H:%M:%S"),
-                        note="参照 = Train sel_ref 真实树；L1-1NNA 的标准化 = 该解剖 Train 前 2000 例的均值 / 标准差（同 g5_topo_stats.main）；smd = (生成均值 − 参照均值) ÷ 参照（sel_ref 真实）标准差（ddof 0，同第 1 步结果的快速核对）；"
-                             "ks = 两样本 KS 统计量。real2 = Train 中 sel_ref 以外同解剖同数量的真实树（真实对真实）。")
+                        note="Reference = Train sel_ref true tree; Standardization of L1-1NNA = mean / std of the anatomy Train first 2000 cases (same as g5_topo_stats.main); smd = (generated mean − reference mean) ÷ reference (sel_ref true) std (ddof 0, same as quick validation from step 1); "
+                             "ks = KS statistic between two samples. real2 = trees in Train with sel_ref excluded, same anatomy and same size (real vs. real).")
     Path(a.out).parent.mkdir(parents=True, exist_ok=True); Path(a.out).write_text(json.dumps(res, indent=1, ensure_ascii=False))
-    print("与第 1 步落盘核对（G1.2 τ1、真实对真实）全部相同：", all(chk.values()), {k: v for k, v in chk.items() if not v})
-    print(f"\n{'解剖':10s} {'真实对真实':>18s} {'G1.2 τ1':>18s} {'TP':>18s}   JS(real2/G12/TP)")
+    print("Compare save to disk with step 1 (G1.2 τ1, real-to-real) entirely the same: ", all(chk.values()), {k: v for k, v in chk.items() if not v})
+    print(f"\n{'anatomy':10s} {'real to real':>18s} {'G1.2 τ1':>18s} {'TP':>18s}   JS(real2/G12/TP)")
     for an in C1.AN_ORDER:
         f = lambda arm: f"{res[an][arm]['L1_1NNA']['acc']:5.1f} [{res[an][arm]['L1_1NNA']['ci95'][0]:4.1f},{res[an][arm]['L1_1NNA']['ci95'][1]:5.1f}]"
         print(f"{an:10s} {f('real2'):>18s} {f('G12_t1'):>18s} {f('TP'):>18s}   {res[an]['real2']['JS_sig2']}/{res[an]['G12_t1']['JS_sig2']}/{res[an]['TP']['JS_sig2']}")
-    print("7 解剖 |L1 − 50| 均值：", {k: round(v, 2) for k, v in score.items()}, " 主解剖 ≤ 60 个数：", n_pass, " 门槛 <", round(thr, 4))
-    print("结论：", res["_adopt"]["verdict"])
+    print("seven anatomies |L1 − 50| mean: ", {k: round(v, 2) for k, v in score.items()}, " anatomy ≤ 60 count: ", n_pass, " threshold <", round(thr, 4))
+    print("conclusion: ", res["_adopt"]["verdict"])
     for an in C1.AN_ORDER:
-        print(f"\n== {an} 标准化均差 / KS（真实对真实 | G1.2 τ1 | TP）")
+        print(f"\n== {an} Standardized MAD / KS (real vs. real) | G1.2 τ1 | TP)")
         for nm in TS.DESC:
             print(f"  {nm:16s} " + " | ".join((f"{res[an][arm]['smd_ks'][nm]['smd']:+.2f}" if res[an][arm]['smd_ks'][nm]['smd'] is not None else "  —  ") + f" / {res[an][arm]['smd_ks'][nm]['ks']:.2f}" for arm in ("real2", "G12_t1", "TP")))
         for arm in ("real", "real2", "G12_t1", "TP"):
             s = res[an][arm]
-            print(f"  {arm:7s} n={s['n']:3d} N={s['N'][1]:.0f}[{s['N'][0]:.0f},{s['N'][2]:.0f}] 深度={s['max_depth'][1]:.0f}[{s['max_depth'][0]:.0f},{s['max_depth'][2]:.0f}] "
-                  f"叶深={s['mean_leaf_depth'][1]:.1f} 根Strahler={s['root_strahler'][1]:.0f}[{s['root_strahler'][0]:.0f},{s['root_strahler'][2]:.0f}] "
-                  f"不对称={s['asym_mean'][1]:.3f}[{s['asym_mean'][0]:.3f},{s['asym_mean'][2]:.3f}] 根分裂={s['asym_root'][1]:.2f} 根数={s['n_roots'][1]:.0f} "
-                  f"子数%={s['nch_pct']} 签名种类={s['n_distinct_sig2']} 最常见={s['top_sig2'][:2]}")
+            print(f"  {arm:7s} n={s['n']:3d} N={s['N'][1]:.0f}[{s['N'][0]:.0f},{s['N'][2]:.0f}depth={s['max_depth'][1]:.0f}[{s['max_depth'][0]:.0f},{s['max_depth'][2]:.0f}] "
+                  f"LeafDepth={s['mean_leaf_depth'][1]:.1f} Root Strahler ={s['root_strahler'][1]:.0f}[{s['root_strahler'][0]:.0f},{s['root_strahler'][2]:.0f}] "
+                  f"asymmetric={s['asym_mean'][1]:.3f}[{s['asym_mean'][0]:.3f},{s['asym_mean'][2]:.3f}branching ={s['asym_root'][1]:.2f} number_of_roots={s['n_roots'][1]:.0f} "
+                  f"offspring_count% ={s['nch_pct']} Signature type ={s['n_distinct_sig2']} most common={s['top_sig2'][:2]}")
         for arm, s in asym[an].items():
-            print(f"  [不对称] {arm:7s} 主分叉占比 p10/50/90 {s['main_share']}（所在代中位 {s['main_depth']:.0f}）")
-            print(f"            逐代 {s['bydepth']}")
-            print(f"            按子树大小 {s['bysize']}")
+            print(f"  [Asymmetric] {arm:7s} main bifurcation ratio p10/50/90 {s['main_share']}(median position in the current generation {s['main_depth']:.0f})")
+            print(f"            per generation {s['bydepth']}")
+            print(f"            by subtree size {s['bysize']}")
 
 
 @torch.no_grad()
 def cmd_diag(a):
-    """描述性诊断（只读已落盘的 best.pt 与样本；不训练、不采样、不改结论）：
-    ① 子数 = 1 的结点占比，拆成「预算 2 强制」（子树大小 = 2）与「π 选 1」（子树大小 ≥ 3）：sel_ref 真实 vs 本模型样本；另报偶数大小子树占比。
-    ② π 对 k = 1、2、3 的校准：真实 sel_ref 的子数事件（D ≥ 2）上，模型预测概率均值 vs 实测频率。
-    ③ 二分裂的离散度：真实 sel_ref 中 k = 2 的分裂事件，给定真实上下文时模型预测的「大子树占比」期望（BB 精确求和）vs 实测，按深度 / 大小分档。"""
+    """Descriptive diagnosis (read-only best.pt and sample; no training, no sampling, no conclusion modification):
+    ① Node count = 1 proportion split into "budget 2 mandatory" (subtree size = 2) and "π select 1" (subtree size ≥ 3): sel_ref vs model sample; also report even-sized subtree proportion.
+    Calibration of π for k = 1, 2, 3: mean predicted probability vs observed frequency on true sel_ref subevent (D ≥ 2).
+    Discrete dispersion of binary fission: expected "large subtree proportion" (BB exact summation) from model predictions vs. observed for k = 2 fission events in true sel_ref, categorized by depth/size tier."""
     from scipy.special import gammaln
     dev = torch.device("cpu"); torch.set_num_threads(16); model, ck = load_ckpt(a.ckpt, dev); ds_names = ck["ds_names"]; K = model.kmax
     ref = load_trees("sel_ref"); ev = build_events(ref, K, ds_names); an_of = np.array([t["ai"] for t in ref])[ev["tree"]]
@@ -528,7 +528,7 @@ def cmd_diag(a):
     pi = ev["typ"] == 0; kal = torch.as_tensor(np.where(pi, ev["kallow"], 1))
     P = torch.softmax(logits.double().masked_fill(torch.arange(1, K + 1)[None] > kal[:, None], float("-inf")), -1).numpy()
     A, Bb = np.exp(la.double().numpy()), np.exp(lb.double().numpy())
-    # ③ 二分裂：j = 1、k = 2 → R = D、free = D − 2、m_1 = x + 1；大子树占比 = max(m_1, D − m_1) / D
+    # Binary fission: j = 1, k = 2 → R = D, free = D − 2, m_1 = x + 1; large subtree proportion = max(m_1, D − m_1) / D
     s = np.nonzero((ev["typ"] == 1) & (ev["kn"] == 2))[0]; fr = ev["free"][s]; D = ev["R"][s]
     L = fr + 1; off = np.cumsum(L) - L; seg = np.repeat(np.arange(len(s)), L); x = (np.arange(int(L.sum())) - np.repeat(off, L)).astype(np.float64)
     f, a_, b_ = fr[seg].astype(np.float64), A[s][seg], Bb[s][seg]
@@ -563,11 +563,11 @@ def cmd_diag(a):
             d[name] = {k: dict(n=int((lab == k).sum()), obs=round(float(obs[g][lab == k].mean()), 3), model=round(float(e_model[g][lab == k].mean()), 3))
                        for k in keys if (lab == k).sum() >= 5}
         out["by_anat"][an] = d
-        print(f"== {an}  子数 1（强制 / 选择）% 真实 {rows['real']['pct_1child_forced_size2']} / {rows['real']['pct_1child_chosen']}  TP {rows['TP']['pct_1child_forced_size2']} / "
-              f"{rows['TP']['pct_1child_chosen']}；偶数大小子树 % 真实 {rows['real']['pct_even_size']} TP {rows['TP']['pct_even_size']}")
-        print(f"   π 校准（模型 / 实测）：" + "  ".join(f"{k} {v['model']}/{v['real']}" for k, v in d["pi_calib"].items() if k != "n_event"))
-        print(f"   二分裂大子树占比 按深度（实测 / 模型期望）：" + "  ".join(f"{k}: {v['obs']}/{v['model']} (n={v['n']})" for k, v in d["binary_share_by_depth"].items()))
-        print(f"   二分裂大子树占比 按大小（实测 / 模型期望）：" + "  ".join(f"{k}: {v['obs']}/{v['model']} (n={v['n']})" for k, v in d["binary_share_by_size"].items()))
+        print(f"== {an}  Child count 1 (forced / chosen) % real {rows['real']['pct_1child_forced_size2']} / {rows['real']['pct_1child_chosen']}  TP {rows['TP']['pct_1child_forced_size2']} / "
+              f"{rows['TP']['pct_1child_chosen']}; even-sized subtree % real {rows['real']['pct_even_size']} TP {rows['TP']['pct_even_size']}")
+        print(f"   π calibration (model / measured): " + "  ".join(f"{k} {v['model']}/{v['real']}" for k, v in d["pi_calib"].items() if k != "n_event"))
+        print(f"   Binary fission subtree proportion by depth (observed / model expected): " + "  ".join(f"{k}: {v['obs']}/{v['model']} (n={v['n']})" for k, v in d["binary_share_by_depth"].items()))
+        print(f"   Percentage of binary split subtrees by size (measured / model expected): " + "  ".join(f"{k}: {v['obs']}/{v['model']} (n={v['n']})" for k, v in d["binary_share_by_size"].items()))
     out["time"] = time.strftime("%Y-%m-%d %H:%M:%S"); out["cmd"] = " ".join(sys.argv)
     Path(a.out).write_text(json.dumps(out, indent=1, ensure_ascii=False))
 
@@ -581,7 +581,7 @@ def main():
     f.add_argument("--patience", type=int, default=20); f.add_argument("--seed", type=int, default=0); f.add_argument("--threads", type=int, default=16)
     f.add_argument("--resume", action="store_true"); f.add_argument("--gpu", default=None)
     s = sub.add_parser("sample"); s.add_argument("--ckpt", default=str(OUT / "best.pt")); s.add_argument("--out", default=str(OUT / "gen_tau"))
-    s.add_argument("--limit", type=int, default=0, help="每解剖只做前几个序号（小批量）"); s.add_argument("--seed", type=int, default=SEED_SAMPLE)
+    s.add_argument("--limit", type=int, default=0, help="Perform anatomy only for the first few indices (small batch)"); s.add_argument("--seed", type=int, default=SEED_SAMPLE)
     s.add_argument("--threads", type=int, default=16); s.add_argument("--gpu", default=None)
     e = sub.add_parser("eval"); e.add_argument("--sym", default=str(OUT / "gen_tau" / "symbols")); e.add_argument("--out", default=str(OUT / "eval_l1_train.json"))
     e.add_argument("--gpu", default=None)

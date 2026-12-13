@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
-"""混合训练的表征库 v1（EXPERIMENT_LOG §81.5 第 1–3 步）：每个病例一个 npz，CPU，可分片、可续跑。
+"""Representation bank v1 (EXPERIMENT_LOG §81.5 Steps 1–3): one npz per case, CPU, sharded, resumable.
 
-病例来源：`configs/experiments/splits_v2.json`（Train / Val / Test，已剔除正常形态 v1.1 不合格者），
-读取与前景规则沿用 `experiments/data_prep/probe_datasets.py`（manifest 里每例的 reader / rule）。
-病例统一编号 uid = "<数据集>__<病例>"（病例里的 "/" 换成 "~"），不再从文件名解析 id。
+Case roster: `configs/experiments/splits_v2.json` (Train / Val / Test after the morphology v1.1 exclusions),
+Read and apply foreground rules from `experiments/data_prep/probe_datasets.py` (reader/rule per case in manifest).
+case uniform ID = "<dataset>__<case>" (replace "/" in case with "~"), no longer parse id from filename.
 
-每例写入：
-  表征     U1 分解（全边锚点图 + graph_rep 入口根，环记为额外边，多棵树各自成根）；
-           Bernstein 阶按解剖（§78.6 / §79.3）；脑血管动脉 3 阶 + 弧长切段 kappa=10
-           字段与 prep_graph_bank.py 同名（curve / rprof / arity / parent_idx / junc_flat / junc_off /
-           extra / extra_bits / root_pos / root_frame / deg / rdeg / basis / n_branch），order_codec 可直接读
-  锚点     C, R（R = K·r，K=2）, E_all；读出的锚点特征 F / centroid / scale（与 prep_treebank 相同）
-  监督样本 只对 Train / Val：|SDF| < 2 体素带内取 N 点，y = EDT-SDF，y_mesh = 到 marching-cubes 网格的
-           有符号距离（与 add_ref_sidecar 同口径），以及每点的覆盖补丁 idx / wgt / off / rad
-  真值     预处理后掩膜（保留分量 → 填洞）按位压缩，评估时直接用
-预处理 v1（§81.2，冻结）：keep_components（≥max(100, 最大分量 1%)）→ binary_fill_holes → Lee 骨架；不重采样。
+Write one case:
+  Characterize U1 decomposition (complete edge anchor graph + graph_rep root entry, cyclic edges as extra edges, each tree as individual root);
+           Bernstein stages by anatomy (§78.6 / §79.3); cerebral arterial 3 stages + arc length segment kappa=10
+           Fields share the same names as in prep_graph_bank.py (curve / rprof / arity / parent_idx / junc_flat / junc_off /
+           extra / extra_bits / root_pos / root_frame / deg / rdeg / basis / n_branch), order_codec can be directly read
+  anchor C, R (R = K·r, K=2), E_all; extracted anchor features F / centroid / scale (same as prep_treebank)
+  Supervised sample only for Train / Val: |SDF| < 2 voxel band takes N points, y = EDT-SDF, y_mesh = distance to marching-cubes grid
+           signed distance (same protocol as add_ref_sidecar), plus per-point coverage patch idx / wgt / off / rad
+  ground truth    preprocessed mask (retain component → fill holes) bit-compressed, used directly during evaluation
+Preprocessing v1 (§81.2, freeze): keep_components(≥max(100, max_component_percent_1%)) → binary_fill_holes → Lee skeleton; no resampling.
 """
 import argparse, json, os, sys, time, traceback
 from pathlib import Path
@@ -34,8 +34,8 @@ ANATOMY = {"CrossAir": "airway", "ATM22": "airway",
            "TS-Aorta": "aorta", "AVT": "aorta",
            "ColonVessels-A": "mesenteric", "ColonVessels-V": "mesenteric"}
 DEG = {"airway": 4, "cerebral": 3, "pulmonary": 3, "coronary": 8, "liver": 3, "aorta": 6, "mesenteric": 5}
-KAPPA = {"cerebral": 10.0}                       # 其余解剖不切段
-BANK = Path(os.environ.get("ARBOR_BANK", "work/mixed_bank_v1"))   # 10-21：远端机可用 ARBOR_BANK 指定库路径；本机缺省不变
+KAPPA = {"cerebral": 10.0}                       # The remaining anatomy is not segmented
+BANK = Path(os.environ.get("ARBOR_BANK", "work/mixed_bank_v1"))   # 10-21: Remote machine available ARBOR_BANK to specify bank path; local default remains unchanged
 
 
 def items():
@@ -107,7 +107,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--shards", type=int, default=1); ap.add_argument("--shard", type=int, default=0)
     ap.add_argument("--n-points", type=int, default=60000)
-    ap.add_argument("--only", default="", help="逗号分隔的 uid，只跑这些（小批量检查用）")
+    ap.add_argument("--only", default="", help="comma-separated uid, only process these (for small batch checks)")
     a = ap.parse_args()
     BANK.mkdir(parents=True, exist_ok=True)
     its = items()
@@ -120,14 +120,14 @@ def main():
             continue
         try:
             d = one(it, a.n_points)
-            tmp = BANK / f"{it['uid']}.{os.getpid()}.tmp.npz"      # 进程独有：补跑与主构建撞同一例也不互相覆盖
+            tmp = BANK / f"{it['uid']}.{os.getpid()}.tmp.npz"      # Use a process-specific file to avoid overwriting concurrent results for the same case
             np.savez_compressed(tmp, **d); tmp.replace(dst)
             fl = BANK / f"FAILED_{it['uid']}.txt"
             if fl.exists():
                 fl.unlink()
-            print(f"[{n}/{len(its)}] {it['uid']} {it['split']} 分支 {int(d['n_branch'])} 锚点 {len(d['C'])} "
+            print(f"[{n}/{len(its)}] {it['uid']} {it['split']} branches {int(d['n_branch'])} anchors {len(d['C'])} "
                   f"{float(d['sec']):.0f}s", flush=True)
-        except Exception:                                    # 记下来，不静默丢
+        except Exception:                                    # Record it, do not silently discard
             (BANK / f"FAILED_{it['uid']}.txt").write_text(traceback.format_exc())
             print(f"[{n}/{len(its)}] {it['uid']} FAILED", flush=True)
 

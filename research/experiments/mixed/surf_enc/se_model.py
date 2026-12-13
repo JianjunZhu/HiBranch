@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""表面层编码器（§82.42.41）：网络、与逐例拟合同式的损失、码长项。训练（se_train.py）与出码（se_encode.py）共用。
+"""Surface layer encoder (§82.42.41): network, per-case loss with code length term. Shared between training (se_train.py) and coding (se_encode.py).
 
-编码器：每个站位（已解码几何的锚点）一个 token →  L 层空间近邻（k = 8）消息传递 → 两个输出头：
-  分支头：分支 b 的第 k 个控制点 = MLP([按该分支真实基函数 B[:, k] 加权汇聚的 token, 分支平均 token, k 的 one-hot, d_b 的 one-hot])，
-          k > d_b 的控制点恒为 0（与 encode_shape.cap_basis 的格式相同：多出的控制点不进码流）；
-  分叉头：缝合锚点各自一个 D 维码 = MLP(token)。
-输出 (Zs (n_branch, 4, D), Zj (max(n_junc, 1), D))，与 shape_readout.Tree.new_codes / fit_codes_multi 的码同格式。
-末层零初始化：初始输出 Z = 0（即逐例拟合的起点）。
+Encoder: one token per position (decoded geometry anchor) → L-layer spatial neighbors (k = 8) message passing → two output heads:
+  Branch head: k-th control point of branch b = MLP([weighted aggregation of tokens by branch true basis function B[:, k], branch average token, one-hot of k, one-hot of d_b]),
+          Control points where k > d_b are always 0 (consistent with encode_shape.cap_basis format: excess control points are not included in the bitstream);
+  Fork head: stitch one D-dimensional code = MLP(token).
+output (Zs (n_branch, 4, D), Zj (max(n_junc, 1), D)), in the same format as shape_readout.Tree.new_codes / fit_codes_multi.
+Final layer zero initialization: initial output Z = 0 (i.e., starting point of per-case fitting).
 """
 import math, sys
 from pathlib import Path
@@ -20,8 +20,8 @@ sys.path.insert(0, str(ROOT / "experiments/mixed")); sys.path.insert(0, str(ROOT
 sys.path.insert(0, str(ROOT / "experiments/mixed/surf_enc"))
 import se_common as SC  # noqa: E402
 
-NKC, D = 4, 8          # ③：阶数上限 3 → 4 个控制点；潜码 8 维
-Q = 0.1                # ③ 的形状码量化步长
+NKC, D = 4, 8          # Stage upper limit 3 → 4 control points; latent code 8D
+Q = 0.1                # Quantization step size for shape code of ③
 
 
 def mlp(i, h, o, n=2):
@@ -55,10 +55,10 @@ class Encoder(nn.Module):
             nn.init.zeros_(hd[-1].weight); nn.init.zeros_(hd[-1].bias)
 
     def forward(self, x):
-        """x：一棵树（或已并好下标的多棵树）的张量 dict（见 to_dev）。→ Zs (nb, 4, D), Zj (max(nj, 1), D)。"""
+        """x: a tree (or a batch of trees with aligned indices) represented as a tensor dict (see to_dev). → Zs (nb, 4, D), Zj (max(nj, 1), D)."""
         n = x["F"].shape[0]; own = x["owner"]; onb = own >= 0; oc = own.clamp(min=0)
-        db = x["deg_b"].long()                                                         # (nb,)，−1 = 无锚点
-        dcls = torch.where(onb, db[oc].clamp(min=0), torch.full_like(oc, 4)) + torch.where(onb, 1, 1)   # 分支锚点 1..4，缝合 5
+        db = x["deg_b"].long()                                                         # (nb,) , -1 = no anchor
+        dcls = torch.where(onb, db[oc].clamp(min=0), torch.full_like(oc, 4)) + torch.where(onb, 1, 1)   # branch anchor 1..4, suture 5
         r = x["R"] / x["K"]
         s = torch.cat([x["F"], x["t"][:, None], (~onb).float()[:, None], torch.log(r / x["vox"])[:, None],
                        (x["sp"] / x["vox"])[None].expand(n, 3), x["ctr"][:, None], nn.functional.one_hot(dcls, 6).float(),
@@ -72,7 +72,7 @@ class Encoder(nn.Module):
             h, _ = l(h, j, e)
         h = self.norm(h)
         nb = int(x["n_branch"]); nj = max(int(x["n_junc"]), 1)
-        w = x["B"] * onb[:, None]                                                      # (n, 4)：真实基函数（k > d_b 的列为 0）
+        w = x["B"] * onb[:, None]                                                      # (n, 4): true basis function (columns where k > d_b are 0)
         num = torch.zeros(nb, NKC, self.H, device=h.device).index_add_(0, oc, w[:, :, None] * h[:, None, :])
         den = torch.zeros(nb, NKC, device=h.device).index_add_(0, oc, w)
         pooled = num / den.clamp(min=1e-6)[..., None]
@@ -93,7 +93,7 @@ ENC_KEYS = ("ring", "axial", "ctr", "nn", "F", "C", "R", "owner", "jid", "B", "d
 
 
 def to_dev(inp, K, dev):
-    """se_common.enc_inputs 的 numpy dict → 设备上的张量 dict。"""
+    """numpy dict of se_common.enc_inputs → tensor dict on device."""
     x = {}
     for k in ENC_KEYS:
         v = torch.as_tensor(np.asarray(inp[k]))
@@ -103,7 +103,7 @@ def to_dev(inp, K, dev):
 
 
 def patches(P, idx, C, R):
-    """点 P (m, 3) 与覆盖锚点下标 idx (m, 8) → (idx, wgt, off, rad)，与 tree_graph.query_patches 同式。"""
+    """Point P (m, 3) and coverage anchor index idx (m, 8) → (idx, wgt, off, rad), same format as tree_graph.query_patches."""
     m = idx >= 0; ic = idx.clamp(min=0); Rr = R[ic]
     off = (P[:, None, :] - C[ic]) / Rr[..., None]; t2 = (off * off).sum(-1)
     w = torch.where(m & (t2 < 1.0), (1.0 - t2) ** 2, torch.zeros_like(t2)); w = torch.where(w > 1e-12, w, torch.zeros_like(w))
@@ -111,7 +111,7 @@ def patches(P, idx, C, R):
 
 
 def blend_sel(z, dec, idx, wgt, off, rad):
-    """shape_readout.blend_sel 原式。"""
+    """shape_readout.blend_sel original formula."""
     m = idx >= 0
     zi = torch.index_select(z, 0, idx.clamp(min=0).reshape(-1)).reshape(*idx.shape, z.shape[1])
     phi = dec(zi, off) * rad; w = wgt * m
@@ -119,16 +119,16 @@ def blend_sel(z, dec, idx, wgt, off, rad):
 
 
 def latent(gen, x, Zs, Zj):
-    """shape_readout.Tree.latent 原式。"""
+    """shape_readout.Tree.latent original formula."""
     own = x["owner"]; onb = own >= 0
     res_br = torch.einsum("nk,nkd->nd", x["B"], Zs[own.clamp(min=0)])
     return gen(None, x["F"]) + torch.where(onb[:, None], res_br, Zj[x["jid"].clamp(min=0)])
 
 
 def fit_loss(z, dec, x, s, A):
-    """逐例拟合 ③ 主阶段的同一损失（shape_readout.Tree.loss_from 同式；dense_w = 1、sign_w / sign_m / center_w 取读出检查点的训练值）：
-    薄壳 |Φ − y| + 表层内外号铰链 + 全域离表面符号铰链（边距 2 体素）+ 中心线在管内铰链 + 表层体素内外号铰链。
-    s：本步抽到的点（b_P, b_idx, b_y, f_P, f_idx, f_sgn, s_P, s_idx, s_sgn, c_idx）。返回 (总损失, 各项)。"""
+    """Per-case fitting ③ main stage same loss (shape_readout.Tree.loss_from same formula; dense_w = 1, sign_w / sign_m / center_w take training values from readout checkpoint):
+    thin shell |Φ − y| + Surface inner-outer hinge + Global off-surface symbol hinge (margin 2 voxels) + Centerline within tube hinge + Surface voxel inner-outer hinge.
+    s: the current sampled point (b_P, b_idx, b_y, f_P, f_idx, f_sgn, s_P, s_idx, s_sgn, c_idx). Return (total loss, components)."""
     C, R, vox = x["C"], x["R"], x["vox"]; sign_w, sign_m, center_w = A.get("sign_w", 0.0), A.get("sign_m", 0.25), A["center_w"]
     nb, nf, ns = len(s["b_y"]), len(s["f_sgn"]), len(s["s_sgn"])
     P = torch.cat([s["b_P"], s["f_P"], C, s["s_P"]]); I = torch.cat([s["b_idx"], s["f_idx"], s["c_idx"], s["s_idx"]])
@@ -144,11 +144,11 @@ def fit_loss(z, dec, x, s, A):
 
 
 class Rate:
-    """码长项（与 ③ 的 SGA 阶段同一个：分支码用 ctx_rate.CtxRate.bits + ctxd_v1.pt，分叉码用 P_v1 的离散 Laplace；系数 0.03 / kB）。
-    CtxRate.bits 原样调用（含 encode_sizes 的控制点补零）；静态上下文取自训练缓存（se_cache 用 CtxRate.tree_ctx 算好）或现算。"""
+    """Bit length (same as stage ③ SGA: branch code uses ctx_rate.CtxRate.bits + ctxd_v1.pt, fork code uses discrete Laplace of P_v1; coefficient 0.03 / kB).
+    CtxRate.bits is directly called (including zero-padding at control points with encode_sizes); static context is retrieved from training cache (se_cache uses CtxRate.tree_ctx to compute) or computed on the fly."""
 
     def __init__(self, dev, ctx_path=ROOT / "outputs/mixed/deg/ctxd_v1.pt", prior_path=ROOT / "outputs/mixed/v2/prior_v1.json"):
-        import encode_sizes  # noqa: F401（给 CtxRate.bits 打控制点补零的补丁）
+        import encode_sizes  # noqa: F401 (patch to pad zeros for CtxRate.bits)
         import ctx_rate as CR
         import ctx_entropy as CE
         import entropy_model as EM
@@ -173,7 +173,7 @@ class Rate:
                     nb=len(db), deg=db, act=torch.arange(self.NK, device=dev)[None, :] <= db[:, None])
 
     def bits(self, ctx, anatomy, ys, yj, nj):
-        """ys (nb, 4, D)、yj (·, D)：码 / q（松弛或加噪）。→ 比特（可导）。"""
+        """ys (nb, 4, D), yj (·, D): code / q (relaxation or noise). → bit (differentiable)."""
         rb = self.o.bits(ctx, ys)
         if nj:
             sc = torch.as_tensor(np.asarray(self.prior.get(anatomy, self.prior["_all"]), np.float32), device=self.dev)[self.NK * D:self.NK * D + D]
@@ -183,4 +183,4 @@ class Rate:
 
 def load_readout(path, dev):
     import encode_shape as ES
-    return ES.load_shape(path, dev)                        # (gen, dec, ck)，参数已冻结、eval
+    return ES.load_shape(path, dev)                        # (gen, dec, ck), parameters frozen, eval

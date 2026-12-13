@@ -48,8 +48,8 @@ from pathlib import Path
 import numpy as np
 import torch
 import torch.nn as nn
-import os as _os                                                # §82.42.43：缺省关掉 Transformer fast path（CUDA + eval + no_grad 下它与训练时的函数不同，§82.42.42.1）
-if _os.environ.get("ARBOR_FASTPATH", "0") != "1":              # ARBOR_FASTPATH=1 复现旧行为（不在此处动开关）
+import os as _os                                                # §82.42.43: Default disable Transformer fast path (under CUDA + eval + no_grad it differs from training functions, §82.42.42.1)
+if _os.environ.get("ARBOR_FASTPATH", "0") != "1":              # ARBOR_FASTPATH=1 Replay previous behavior (do not toggle here)
     torch.backends.mha.set_fastpath_enabled(False)
 import torch.nn.functional as F
 
@@ -183,24 +183,24 @@ class TreeContextPrior(nn.Module):
         return (-torch.log2(p) * w).sum()
 
 
-_FROM_ENCODE = object()        # decode() 的哨兵：要求增益来自配对的 encode()，缺了就报错
+_FROM_ENCODE = object()        # Sentinel for decode(): requires gain from paired encode(), errors if missing
 
 
 def quant_from_args(args):
-    """训练时是否量化——所有评估路径必须用同一条推导，不得各自猜。
+    """Quantize during training? All evaluation paths must use the same derivation; no guessing allowed.
 
-    EVIDENCE 53：`QUANT = [False]` 只在本脚本的 main() 里赋值，别的脚本 import 后
-    静默拿到 False，于是几何按未量化测、码率按量化算，报成了一个率-失真点。
-    根治办法是不让任何人从模块级状态里读这个值，而是从 checkpoint 自己的 args 推。
+    EVIDENCE 53: `QUANT = [False]` is assigned only within the main() function of this script, not in other scripts upon import
+    Silent gets False, so geometry is treated as unquantized, rate is calculated as quantized, and a rate-distortion point is reported.
+    The solution is to prevent anyone from reading this value from module-level state and instead derive it from the checkpoint's own args.
     """
     return float(args.get("rate_lambda", 0) or 0) > 0 and int(args.get("per_branch_dim", 0) or 0) > 0
 
 
 def gain_for(model, quant):
-    """`decode(..., gain=)` 的实参：量化过就用配对 encode 存下的增益，没量化就显式说「没有增益」。
+    """arguments of `decode(..., gain=)`: use the gain stored during pairing encode if quantized, otherwise explicitly state "no gain".
 
-    写成一个函数而不是让各调用点自己判断，是因为 (use_gain=True, quant=False) 这个组合
-    正是 EVIDENCE 53 的 bug 区间——它必须被显式写出来，不能靠默认值滑过去。
+    It is written as a function rather than having each call site judge independently because of the (use_gain=True, quant=False) combination
+    It is the bug interval of EVIDENCE 53—it must be explicitly written, not passed by default value.
     """
     return _FROM_ENCODE if (quant and model.use_gain) else None
 
@@ -315,9 +315,9 @@ class Codec2(nn.Module):
         return h
 
     def encode(self, x, A, mask, quant):
-        # `quant` 故意没有默认值：EVIDENCE 53 里忘了传它不会报错，只会把几何指标测在一个
-        # 比其码率所支付的更精确的瓶颈上。没有默认值，忘传就是 TypeError。
-        self._g = None          # 清掉上一次调用的残留，防止 decode 拿到不配对的增益
+        # `quant` intentionally has no default value: evidence 53 forgot to pass it, it won't throw an error, but will measure the geometry metric at one
+        # More precise than its rate paid at the bottleneck. No default value. Missing transmission causes TypeError.
+        self._g = None          # Clear residual from previous call to prevent decode from obtaining mismatched gains
         h = self.enc(self.geo_in(x) + self.embed_addr(A), src_key_padding_mask=~mask)
         if self.per_branch:
             y = self.to_pb(h) * mask[..., None]                  # (B, L, per_branch)
@@ -335,14 +335,14 @@ class Codec2(nn.Module):
         return self.to_code(z)                                   # (B, K, code_dim)
 
     def decode(self, z, A, mask, addr_drop=0.0, gain=_FROM_ENCODE):
-        """`gain` 三种取值，没有一种是静默的：
+        """`gain` has three values, none of which is silent:
 
-        - `_FROM_ENCODE`（默认）：用配对的 `encode(..., quant=True)` 刚存下的增益；
-          若 `use_gain` 为真而增益缺失或形状不符，**assert 失败**。
-          EXPERIMENT_LOG 30.5：`gen_full_tree` 从 `ctx_prior` 采样后直接 decode，
-          `_g` 是 None，旧守卫静默跳过除回增益，解码器收到的码大了约 4.14 倍。
-        - `None`：显式声明「这批码从未乘过增益」——`quant=False` 的路径用它。
-        - 张量：显式给定增益，形状 (B, L, 1)——生成路径用它（语料增益中位数）。
+        - `_FROM_ENCODE` (default): uses the gain saved just now by paired `encode(..., quant=True)`;
+          if use_gain is true and gain is missing or shape does not match, assert fails.
+          EXPERIMENT_LOG 30.5: `gen_full_tree` decodes directly after sampling from `ctx_prior`,
+          _g is None, the old guard silently skips except for back gain, decoder receives code about 4.14 times larger.
+        - `None`: explicitly declares "this batch has never been multiplied by gain" — used for paths with `quant=False`.
+        Tensor: explicitly given gain, shape (B, L, 1) — used in generation path (median gain from corpus).
         """
         if self.per_branch:
             # one small code per part, delivered to its own address -- no pooling, no retrieval
@@ -352,8 +352,8 @@ class Codec2(nn.Module):
                 g = getattr(self, "_g", None) if gain is _FROM_ENCODE else gain
                 if gain is _FROM_ENCODE:
                     assert g is not None and g.shape[1] == L, (
-                        "use_gain 的 codec：decode 需要配对 encode(..., quant=True) 存下的增益。"
-                        "若这批码本就没乘过增益请显式传 gain=None；生成路径请传 gain=<张量>。")
+                        "use_gain’s codec: decode requires pairing with encode(..., quant=True) to store the gain."
+                        "If this codebook has not been multiplied by gain, explicitly pass gain=None; for generation path, pass gain=<tensor>.")
                 if g is not None:
                     zc = zc * torch.exp(-g)                      # undo the gain before decoding
             h = self.embed_addr(A, addr_drop) + self.from_pb(zc)
@@ -440,8 +440,8 @@ def leverage(reps, sd, dev, max_len=2048):
     raw units; multiplying by these factors puts every dimension in the same millimetres.
     """
     B = len(reps); nb_max = max(r["n_branch"] for r in reps)
-    assert nb_max <= max_len, (f"分支数 {nb_max} 超过 leverage 的 max_len={max_len}；"
-                               f"与 pack 的 L 不一致会在 disp_mae 里直接形状不匹配")
+    assert nb_max <= max_len, (f"branch count {nb_max} exceeds leverage’s max_len={max_len}; "
+                               f"Inconsistency between pack’s L and disp_mae causes direct shape mismatch")
     L = min(nb_max, max_len)
     w = torch.zeros(B, L, feat_d())
     t = np.linspace(0.0, 1.0, 32)
@@ -465,8 +465,8 @@ def pack(reps, mu, sd, dev, max_len=2048):
     # branches.  The cap is raised past the largest case and the truncation is now an assertion,
     # so a bank that outgrows it fails loudly instead of quietly losing branches.
     B = len(reps); nb_max = max(r["n_branch"] for r in reps)
-    assert nb_max <= max_len, (f"分支数 {nb_max} 超过 pack 的 max_len={max_len}；"
-                               f"截断会静默丢分支，请提高 max_len")
+    assert nb_max <= max_len, (f"branch count {nb_max} exceeds pack’s max_len={max_len}; "
+                               f"Truncation silently drops branches; increase max_len")
     L = min(nb_max, max_len)
     x = torch.zeros(B, L, feat_d()); A = torch.zeros(B, L, 7); mk = torch.zeros(B, L, dtype=torch.bool)
     Mm = torch.zeros(B, L, L) if CHAIN[0] else None

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""表征 os2（EXPERIMENT_LOG §81.13）：短分支按过采样规则拟合，写旁路文件 `<uid>.rep_os2.npz`，主库不动。
+"""Characterize os2 (EXPERIMENT_LOG §81.13): fit short branches according to oversampling rule, write sidecar file `<uid>.rep_os2.npz`, main bank unchanged.
 
-从主库已存的锚点 C、R、E_all 重新编码（不重做 EDT / 骨架）：同一分解（U1 入口根、切段），
-同一解剖阶，只把 `curve_basis.fit` 的有效阶压到 max(1, n // 2 - 1)（每个系数至少 2 个不同的点），再精确升阶。
-断言分解与 v1 逐项相同（分支数、父指针、arity、锚点数、接缝、额外边、根坐标系），只有 curve / rprof 可以变；
-不相同就写 FAILED_os2_<uid>.txt，不静默写入。另存逐例的系数条件数统计，新旧并列，供 §81.13 汇报。
+Re-encode existing anchors C, R, E_all from main bank (without re-running EDT/skeleton): same decomposition (U1 entry root, segment cut),
+Within the same anatomy stage, restrict the effective order of `curve_basis.fit` to max(1, n // 2 - 1) (at least two distinct points per coefficient), then precisely raise the order.
+Assertion decomposition is identical to v1 in terms of branch count, parent pointers, arity, anchor count, seams, extra edges, and root coordinate system, except for curve / rprof;
+Write FAILED_os2_<uid>.txt if different, do not silently write; save per-case coefficient condition number statistics side by side for §81.13 report.
 """
 import argparse, os, sys, time, traceback
 from pathlib import Path
@@ -50,14 +50,14 @@ def one(uid):
                 **{f"old_{k}": np.float64(v) for k, v in old.items()}, **{f"new_{k}": np.float64(v) for k, v in new.items()})
 
 
-GROUP_OF = {"coronary": "coronary", "aorta": "aorta", "mesenteric": "mesenteric", "airway": "airway"}   # §81.14 / §81.15 重选的解剖
+GROUP_OF = {"coronary": "coronary", "aorta": "aorta", "mesenteric": "mesenteric", "airway": "airway"}   # §81.14 / §81.15 Re-selected anatomy
 VERSIONS = {"os2s": dict(base="os2", changed={"coronary", "aorta", "mesenteric"}),     # §81.14
-            "os2s2": dict(base="os2s", changed={"airway"})}                             # §81.15：os2s + 气道 (3, 20)
+            "os2s2": dict(base="os2s", changed={"airway"})}                             # §81.15: os2s + airway (3, 20)
 
 
 def one_os2s(uid, choice, version="os2s"):
-    """os2s（§81.14）/ os2s2（§81.15）：choice 里的解剖按 (d, kappa) 重新分解 + os2 拟合，旁路带全部表征字段；
-    本版本未改动的解剖断言与基准版本（os2s 对 os2，os2s2 对 os2s）的旁路逐项一致。"""
+    """os2s (§81.14)/ os2s2 (§81.15): re-decompose anatomy by (d, kappa) in choice + os2 fitting, sidecar carries all characterization fields;
+    The anatomy assertions unchanged in this version match the sidecar entries item by item with the baseline version (os2s to os2, os2s2 to os2s)."""
     from graph_rep import encode_anchor_graph, extra_edge_bits
     d = np.load(BANK / f"{uid}.npz")
     an = str(d["anatomy"]); C = d["C"].astype(np.float64); R = d["R"].astype(np.float64)
@@ -77,10 +77,10 @@ def one_os2s(uid, choice, version="os2s"):
                fit_oversample=np.int64(OVERSAMPLE), kappa=np.float64(np.nan if kap is None else kap),
                **{f"new_{k}": np.float64(v) for k, v in wild_stats(rep["curve"], deg, int(rep["n_branch"])).items()})
     v = VERSIONS[version]
-    if GROUP_OF.get(an) not in v["changed"]:              # 本版本未改动的解剖：必须与基准版本逐项相同
+    if GROUP_OF.get(an) not in v["changed"]:              # Anatomy unchanged from the baseline: must be identical item by item with the baseline version
         b = np.load(BANK / f"{uid}.rep_{v['base']}.npz")
         assert np.array_equal(out["curve"], b["curve"]) and np.array_equal(out["rprof"], b["rprof"]), f"{version} != {v['base']}"
-        ref = b if "parent_idx" in b.files else d        # os2 旁路只有 curve / rprof，拓扑字段看主库
+        ref = b if "parent_idx" in b.files else d        # os2 sidecar has only curve / rprof; topology field views the main bank
         for k in ("parent_idx", "arity", "n_anchor", "extra", "junc_flat"):
             assert np.array_equal(np.asarray(out[k]), np.asarray(ref[k])), k
     return out
@@ -92,7 +92,7 @@ def main():
     ap.add_argument("--version", default="os2", choices=["os2", "os2s", "os2s2"])
     ap.add_argument("--choice", type=Path, nargs="+",
                     default=[(Path(__file__).resolve().parents[2] / "configs/surface_split.json")],
-                    help="一个或多个 choice.json，合并（os2s2 = §81.14 的 choice + §81.15 气道的 choice）")
+                    help="One or more choice.json files merged (os2s2 = §81.14 choice + §81.15 airway choice)")
     a = ap.parse_args()
     import json
     choice = {}
@@ -111,14 +111,14 @@ def main():
                 out = one_os2s(u, choice, a.version)
                 tmp = BANK / f"{u}.rep_{a.version}.{os.getpid()}.tmp.npz"
                 np.savez_compressed(tmp, **out); tmp.replace(dst)
-                print(f"{u} d={int(out['deg'])} 段 {int(out['n_branch'])} 切点 {int(out['n_cuts'])} "
-                      f"失控 {float(out['new_frac_wild2']):.3f} {time.monotonic()-t0:.1f}s", flush=True)
+                print(f"{u} d={int(out['deg'])} segments {int(out['n_branch'])} cut point {int(out['n_cuts'])} "
+                      f"out of bounds {float(out['new_frac_wild2']):.3f} {time.monotonic()-t0:.1f}s", flush=True)
                 continue
             out = one(u)
             tmp = BANK / f"{u}.rep_os2.{os.getpid()}.tmp.npz"
             np.savez_compressed(tmp, **out); tmp.replace(dst)
-            print(f"{u} 失控 {float(out['old_frac_wild2']):.3f}->{float(out['new_frac_wild2']):.3f} "
-                  f"最大系数 {float(out['old_max_abs']):.0f}->{float(out['new_max_abs']):.0f} {time.monotonic()-t0:.1f}s", flush=True)
+            print(f"{u} out of bounds {float(out['old_frac_wild2']):.3f}->{float(out['new_frac_wild2']):.3f} "
+                  f"maximum coefficient {float(out['old_max_abs']):.0f}->{float(out['new_max_abs']):.0f} {time.monotonic()-t0:.1f}s", flush=True)
         except Exception:
             (BANK / f"FAILED_{a.version}_{u}.txt").write_text(traceback.format_exc())
             print(f"{u} FAILED", flush=True)

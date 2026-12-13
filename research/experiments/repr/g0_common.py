@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""T2a 第 0 关（G0，EXPERIMENT_LOG §82.42.1）共用：路径、解剖与划分、Train 子集、掩膜读写。
+"""T2a Stage 0 (G0, EXPERIMENT_LOG §82.42.1) Shared: Path, Anatomy and Segmentation, Train subset, mask read/write.
 
-只依赖 numpy（两个 conda 环境都能 import：nnunet_v4 采样 / 重建，baselines 跑 kimimaro 测量）。
-默认只读 Train / Val（splits_v2）；Test 必须由显式 allow_test=True 的最终冻结流程调用。
+Depends only on numpy (both conda environments can import: nnunet_v4 sampling/reconstruction / baselines running kimimaro measurement).
+Default read-only Train / Val (splits_v2); Test must be explicitly called by a final freeze process with allow_test=True.
 """
 import hashlib, json, sys
 from collections import defaultdict
@@ -17,13 +17,13 @@ from build_bank import ANATOMY                               # noqa: E402
 
 OUT = ROOT / "outputs/repr/g0"
 AN_ORDER = ["airway", "cerebral", "pulmonary", "coronary", "liver", "aorta", "mesenteric"]
-AN_ZH = {"airway": "气道", "cerebral": "脑动脉", "pulmonary": "肺动静脉", "coronary": "冠脉", "liver": "肝血管",
-         "aorta": "主动脉", "mesenteric": "肠系膜"}
+AN_ZH = {"airway": "Airway", "cerebral": "Cerebral arteries", "pulmonary": "Pulmonary vessels", "coronary": "Coronary arteries", "liver": "Hepatic vessels",
+         "aorta": "Aorta", "mesenteric": "Mesenteric vessels"}
 TAUS = (0.7, 0.85, 1.0)
-SUBSET_SEED = 20261001                     # Train 子集（τ 选择的参照集 / B0·R1 锚点集）的抽样种子
-SEED_BASE = {"smoke": 9_000_000, "tau": 0, "val": 1_000_000, "test": 2_000_000}   # 各阶段使用互不重叠的种子起点
-SMALL_N = 50                               # 生成数 < 50 的解剖照 GENERATION_PLAN_v1 §4.4 单独标注，只作描述
-# 同一受检者的动 / 静脉（或 CT / MR）放在同一组，Train 子集按组互不相交
+SUBSET_SEED = 20261001                     # Sampling seeds of Train subset (τ-selected reference set / B0·R1 anchor set)
+SEED_BASE = {"smoke": 9_000_000, "tau": 0, "val": 1_000_000, "test": 2_000_000}   # Each stage uses non-overlapping seed starting points
+SMALL_N = 50                               # Generate <50 anatomy photos, GENERATION_PLAN_v1 §4.4, isolated labeling, descriptive only
+# Same patient's arterial/venous (or CT/MR) are grouped together; training subset is mutually disjoint across groups
 FAMILY = {"Lung3D-A": "Lung3D", "Lung3D-V": "Lung3D", "AirRC-A": "AirRC", "AirRC-V": "AirRC", "HiPaS-A": "HiPaS",
           "HiPaS-V": "HiPaS", "HVM-PV": "HVM", "HVM-HV": "HVM", "HVA-CT-PV": "HVA-CT", "HVA-CT-HV": "HVA-CT",
           "ColonVessels-A": "ColonVessels", "ColonVessels-V": "ColonVessels", "TopBrain-CT-A": "TopBrain",
@@ -31,9 +31,9 @@ FAMILY = {"Lung3D-A": "Lung3D", "Lung3D-V": "Lung3D", "AirRC-A": "AirRC", "AirRC
 
 
 def by_anat(split, allow_test=False):
-    """{解剖: [uid…]}（splits_v2 顺序）。Test 仅允许最终冻结流程显式开启。"""
-    assert split in ("Train", "Val", "Test"), f"未知划分：{split}"
-    assert split != "Test" or allow_test, "G0 默认不读 Test；仅最终冻结流程可显式 allow_test=True"
+    """{anatomy: [uid...]} (splits_v2 order). Test allows explicit freeze flow only at final stage."""
+    assert split in ("Train", "Val", "Test"), f"Unknown split: {split}"
+    assert split != "Test" or allow_test, "G0 defaults to not reading Test; only the final freeze process explicitly allows_test=True"
     out = defaultdict(list)
     for ds, u in uids(split):
         out[ANATOMY[ds]].append(u)
@@ -41,7 +41,7 @@ def by_anat(split, allow_test=False):
 
 
 def train_by_ds():
-    """{数据集: [Train uid…]}（splits_v2 顺序）。供体按数据集分层抽取。"""
+    """{Dataset: [Train uid...]} (splits_v2 order). Donor stratified by dataset."""
     out = defaultdict(list)
     for ds, u in uids("Train"):
         out[ds].append(u)
@@ -53,7 +53,7 @@ def ds_of(u):
 
 
 def strata(an, which="val"):
-    """解剖 an 的分层：[(数据集, 例数)]，按 splits_v2 的数据集顺序。which = val（Val 各数据集的例数）或 sel_ref（选 τ 参照集）。"""
+    """Anatomy an layering: [(dataset, count)], ordered by splits_v2 dataset sequence. which = val (number of cases per val dataset) or sel_ref (selected τ reference set)."""
     if which in ("val", "test"):
         lst = by_anat("Val" if which == "val" else "Test", allow_test=(which == "test"))[an]
     else:
@@ -79,9 +79,9 @@ def group_of(u):
 
 
 def make_subsets():
-    """每个解剖：Train 按受检者组随机分成两半，各从中无放回取 n_val(a) 例 → sel_ref（选 τ 的参照集）与 anchor（B0 / R1 的源）。"""
+    """Each anatomy: Train randomly splits by patient group into two halves, each drawing n_val(a) cases without replacement → sel_ref (selects τ reference set) and anchor (B0 / R1 source)."""
     tr, va = by_anat("Train"), by_anat("Val")
-    out = dict(seed=SUBSET_SEED, rule="按受检者组（FAMILY + subject）随机对半分，两半各无放回取 n_val(a) 例；两份互不相交、组不相交",
+    out = dict(seed=SUBSET_SEED, rule="Randomly split cases (FAMILY + subject) into two halves, each half randomly samples n_val(a) cases without replacement; the two halves are mutually exclusive and group-disjoint",
                n_val={a: len(va[a]) for a in AN_ORDER}, sel_ref={}, anchor={}, n_train={a: len(tr[a]) for a in AN_ORDER})
     for ai, a in enumerate(AN_ORDER):
         rng = np.random.default_rng([SUBSET_SEED, ai]); n = len(va[a])
@@ -90,7 +90,7 @@ def make_subsets():
             grp[group_of(u)].append(u)
         keys = sorted(grp); perm = rng.permutation(len(keys)); half = len(keys) // 2
         side = [[u for k in perm[:half] for u in grp[keys[k]]], [u for k in perm[half:] for u in grp[keys[k]]]]
-        assert min(len(s) for s in side) >= n, f"{a}：Train 不够分两份"
+        assert min(len(s) for s in side) >= n, f"{a}: Train is not divisible into two parts"
         pick = [sorted(rng.choice(sorted(s), n, replace=False).tolist()) for s in side]
         out["sel_ref"][a], out["anchor"][a] = pick
         assert not set(pick[0]) & set(pick[1])
@@ -101,16 +101,16 @@ def load_subsets():
     return json.loads((OUT / "subsets.json").read_text())
 
 
-# R1 的编码来源（2026-10-01 协调者要求：GPU 显存紧张，编码进程降到每卡至多 1 个，优先复用现成产物）：
-#   outputs/mixed/rate13/train_0.03   定稿方法在 Train 413 例（每数据集前 20 例）上的符号（§82.37）
-#   outputs/repr/g0/r1_encode         本任务按锚点子集 anchor 起的编码（中途按组停止，已完成部分可用）
-#   outputs/repr/g0/r1_encode_topup   冠脉补编（每卡至多 1 个进程）
-# 三者旗标相同（final_method.json 的 encoder.flags + --split Train --no-score）。
+# Encoding source of R1 (2026-10-01 Coordinator request: GPU memory pressure; encoding process reduced to one per card; prioritize reusing existing outputs):
+# outputs/mixed/rate13/train_03 final method on Train 413 cases (first 20 cases per dataset) symbol (§82.37)
+# outputs/repr/g0/r1_encode         Encoding started from anchor subset anchor (stopped by group, completed parts available)
+# outputs/repr/g0/r1_encode_topup coronary top-up (one process per card)
+# All three flags are identical (final_method.json's encoder.flags + --split Train --no-score).
 R1_RUNS = [ROOT / "outputs/mixed/rate13/train_0.03", OUT / "r1_encode", OUT / "r1_encode_topup"]
 
 
 def r1_rows():
-    """{uid: (运行目录, 行)}：三个来源里成功编码、有 q = 0.1 符号文件的病例（后列的来源覆盖前列的同一 uid）。"""
+    """{uid: (run_dir, line)}: cases with successful encoding from three sources, possessing a symbol file with q = 0.1, where the later source covers the same uid as the earlier one."""
     out = {}
     for run in R1_RUNS:
         for f in sorted(run.glob("val_s*.jsonl")):
@@ -126,12 +126,12 @@ def load_r1_subset():
 
 
 def sid_seed(sid):
-    """点云抽样种子：样本 id 的 sha256 前 8 位（GENERATION_PLAN_v1 §3.2）。"""
+    """Point cloud sampling seed: first 8 characters of SHA256 of sample id (GENERATION_PLAN_v1 §3.2)."""
     return int(hashlib.sha256(sid.encode()).hexdigest()[:8], 16)
 
 
 def save_mask(path, P, **extra):
-    """掩膜（bits = packbits，shape）+ 附加字段（体素间距等），原子写入。"""
+    """mask (bits = packbits, shape) + auxiliary fields (voxel spacing, etc.), atomic write."""
     path = Path(path); path.parent.mkdir(parents=True, exist_ok=True); tmp = path.with_suffix(".tmp.npz")
     np.savez(tmp, bits=np.packbits(np.asarray(P, bool).ravel()), shape=np.array(P.shape), **extra)
     tmp.replace(path)

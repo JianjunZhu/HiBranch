@@ -1,33 +1,33 @@
 #!/usr/bin/env python3
-"""E4b（reports/paper_design_cvpr2027.md §3 E4；EXPERIMENT_LOG「E4」各节）：几何属性的无训练引导。新文件；不改任何冻结文件
-（configs/experiments/freeze_gen_G9_1a.json 所列文件一律只 import、不改）。
+"""E4b (reports/paper_design_cvpr2027.md §3 E4; EXPERIMENT_LOG"E4"each section): geometry attribute without training guidance. new file; no modification to frozen files
+(Files listed in configs/experiments/freeze_gen_G9_1a.json shall be imported only, not modified.
 
-基础生成器 = 冻结 G9-1a：g7_gen.G7Adapt（TA03 + 挤引导 / 冻结罚项 w 12，η 1，DDIM 50）。本模块的 E4Adapt 包在 G7Adapt 外面：
-  knobs 里不含 "attr" 时逐运算等同 G7Adapt（不打补丁）。
-  含 "attr" 时，在冻结 ddim（g5_guide.make_ddim）每一步「挤 / 互斥引导」之后，紧接一步属性引导（同一框架：替换 g5_guide.guide_step 为
-  「原 guide_step → 属性步」；之后的截断、已知元素置回、自条件特征、η 更新都是冻结代码原样）。
+Base Generator = freeze G9-1a: g7_gen.G7Adapt(TA03 + squeeze guidance / freeze penalty w 12, η 1, DDIM 50). This module's E4Adapt package is outside G7Adapt:
+  when "attr" is not contained in knobs, element-wise operations are equivalent to G7Adapt (without patch).
+  when "attr" is present, after each "squeeze / mutual guidance" step in freezing ddim (g5_guide.make_ddim), immediately follow with attribute guidance (same framework: replace g5_guide.guide_step with
+  "original guide_step → attribute step; subsequent truncation, known element reset, self-condition features, η update are all frozen code as-is.
 
-属性（每棵树；全部在根坐标系 Pl 上算，对刚体位姿不变；Pl、s_b 由冻结的 g5_torch.R12Decoder 从 token 解码，与互斥引导同一解码）：
-  size   器官尺度：中心线点的回转半径（mm）。每分支三次 Bézier 在 t ∈ [0, 1] 上取 NPTS 点，相邻点连成小段；以小段长为权（权不求导），
-         段中点到加权质心距离平方的加权平均再开方。（设计稿写「根系外框尺度」；外框只由极端点决定、梯度只落在少数分支上，
-         改用全部点参与的回转半径，作为同一「器官大小」概念的光滑量；预登记里写明此偏离。）
-  rootr  根分支半径：各根分支 s_b（mm；s_b 是 R12n-s 的管径尺度，g4_common 的 rho = 测得半径 ÷ s_b ≈ 1）的最大值。
-  length 总中心线长度：各分支 Bézier 折线长（NPTS 点）之和（mm）。
-  tort   平均迂曲度：Σ_b 折线长 ÷ Σ_b 弦长 |P0 − P3|（弦长加权的分支迂曲度均值；短分支弦长近 0 时比值不稳定，按弦长加权避免）。
-  angle  主分叉角（度）：最大根（子树分支数最多的根）沿单子链下行到第一个 ≥ 2 子的结点，取子树最大的两个子分支，
-         两者弦向量（P0 − P3）的夹角。拓扑无分叉时为 NaN（不引导、不计分）。
-属性引导（每一 DDIM 步）：e_j = (A_j(x̂₀) − a*_j) / σ_j（σ_j = 该解剖 Train 生成器训练池的标准差），G = ∂(A/σ)/∂x̂₀（只在 em 掩码内的
-  几何维 z、log s_b 上；表面码 u 不动——引导不经表面解码器），
-  δ = −γ · Gᵀ (G Gᵀ + λI)⁻¹ e（k 个属性的最小范数线性化牛顿步，k = 1 时即 −γ e ∇A / ‖∇A‖²；λ = 1e-8·tr(GGᵀ)/k），
-  再逐元素截到 |δ| ≤ cap（标准化单位；防爆）；x̂₀ ← x̂₀ + δ。γ = attr_gamma（每步消去线性化误差的比例），cap = attr_cap（缺省 0.5）。
-  目标缺失（NaN）的树 / 属性不引导。
-knobs（另加的键；其余原样传给 G7Adapt）：
-  attr = ["size", …]；attr_gamma（缺省 0.3）；attr_cap（缺省 0.5）；attr_targets = <json 路径>：{sid: {属性: 原值}}；
-  attr_stats = <json 路径>（缺省 outputs/e4/attr_stats.json）：{解剖: {属性: {sd, …}}}；attr_tmin（缺省 0：所有步都引导；> 0 时只在 t ≥ tmin 的步引导）。
-子命令（解释器 nnunet_v4）：
-  real   ：真实属性（码库 B4 token，Train / Val）→ outputs/e4/attrs_real_<集合>.json；Train 池统计 → outputs/e4/attr_stats.json
-  targets：目标文件（sel_ref / val 按数据集分层配对；sweep = Train 池 p10–p90 五档轮换）
-  check  ：CPU 核对：属性函数对真实树与 numpy 参考（g4_common.build_rr 锚点）同量级；梯度有限
+Properties (per tree; all calculated in root coordinate system Pl; rigid body pose invariant; Pl, s_b decoded from tokens by frozen g5_torch.R12Decoder, same decoding as exclusive guidance):
+  size Organ scale: the radial distance from the centerline point (mm). For each branch, take NPTS points on three Bézier curves over t ∈ [0, 1]; connect adjacent points to form small segments; use segment length as weight (weight not differentiated),
+         sqrt(average(weight * distance^2 from midpoint to weighted centroid)),
+         Switch to the rotary radius involving all points as a smooth measure of the same "organ size" concept; explicitly note this deviation in the pre-registration
+  rootr  branch radius: maximum value of s_b (mm; s_b is the tube diameter scale of R12n-s, g4_common's rho = measured radius ÷ s_b ≈ 1).
+  length total centerline length: sum of Bézier polyline lengths (NPTS points) of each branch (mm).
+  tort: Σ_b (line length) ÷ Σ_b (chord length) |P0 − P3|(Weighted mean branch tortuosity by chord length; ratio unstable when short branch chord length approaches 0, mitigated by chord length weighting.
+  angle main branch angle (degrees): at the maximum root (the root with the most child subtrees), follow a single path downward to the first node with ≥ 2 children, take the two largest child branches,
+         The angle between the two chord vectors (P0 − P3). NaN when topology is non-branching (no guidance, not counted).
+Attribute guidance (per each DDIM step): e_j = (A_j(x̂₀) − a*_j) / σ_j (σ_j = standard deviation of the anatomy training generator training pool), G = ∂(A/σ)/∂x̂₀ (only within em mask)
+  geometry dimension z, log s_b; surface code u stationary — guidance bypasses surface decoder),
+  δ = −γ · Gᵀ (G Gᵀ + λI)⁻¹ e (k-dimensional minimum norm linearized Newton step, k = 1 implies −γ e ∇A / ‖∇A‖²; λ = 1e-8 · tr(GGᵀ)/k),
+  Cut stepwise to element |δ| ≤ cap (standardized units; explosion-proof); ŷ₀ ← ŷ₀ + δ. γ = attr_gamma (proportion of linearization error elimination per step), cap = attr_cap (default 0.5).
+  Tree with missing (NaN) target / attribute lacks guidance.
+knobs (additional keys; other keys passed unchanged to G7Adapt):
+  attr = ["size", ...]; attr_gamma (default 0.3); attr_cap (default 0.5); attr_targets = <json path>: {sid: {attribute: original_value}};
+  attr_stats = <json path> (default outputs/e4/attr_stats.json): {anatomy: {attributes: {sd, ...}}}; attr_tmin (default 0: guide all steps; > 0: guide only steps with t ≥ tmin).
+sub-command (interpreter nnunet_v4):
+  real : real attributes (code bank B4 token, Train / Val) → outputs/e4/attrs_real_<set>.json; Train pool statistics → outputs/e4/attr_stats.json
+  targets: target file (sel_ref / val paired by dataset tier; sweep = Train pool p10–p90 5-tier rotation)
+  check: CPU core: attribute function matches reference tree and numpy (g4_common.build_rr anchor) in scale; gradient finite
 """
 import argparse, hashlib, json, math, sys, time
 from pathlib import Path
@@ -39,7 +39,7 @@ sys.path.insert(0, str(ROOT / "experiments/repr"))
 import torch                                                                         # noqa: E402
 
 ATTRS = ["size", "rootr", "length", "tort", "angle"]
-NAME = {"size": "器官尺度（回转半径，mm）", "rootr": "根分支半径（mm）", "length": "总中心线长（mm）", "tort": "平均迂曲度", "angle": "主分叉角（度）"}
+NAME = {"size": "Organ scale (revolution radius, mm)", "rootr": "Root branch radius (mm)", "length": "Total central line length (mm)", "tort": "Average tortuosity", "angle": "Main bifurcation angle (degrees)"}
 SCALE_ATTRS = ["size", "rootr", "length"]
 NPTS = 16
 OUT = ROOT / "outputs/e4"
@@ -53,12 +53,12 @@ def _sha(p):
 
 
 # ------------------------------------------------------------------------------------------------
-# 拓扑辅助（numpy，生成顺序：位置 0 = 超根）
+# Topological assistance (numpy, generation order: position 0 = root)
 # ------------------------------------------------------------------------------------------------
 def main_bif(gpar):
-    """生成顺序父指针 (n + 1,) → (c1, c2) 主分叉的两个子分支位置；无分叉 → (-1, -1)。"""
+    """Generation order parent pointer (n + 1,) → (c1, c2) main fork's two child branch positions; no fork → (-1, -1)."""
     gpar = np.asarray(gpar, np.int64); n1 = len(gpar); size = np.ones(n1, np.int64); size[0] = 0
-    for j in range(n1 - 1, 0, -1):                                                   # 广度优先：子在父之后
+    for j in range(n1 - 1, 0, -1):                                                   # Breadth-first: child after parent
         if gpar[j] > 0:
             size[gpar[j]] += size[j]
     kids = [[] for _ in range(n1)]
@@ -77,10 +77,10 @@ def main_bif(gpar):
 
 
 # ------------------------------------------------------------------------------------------------
-# 属性（torch，成批，可微）
+# property (torch, batch, differentiable)
 # ------------------------------------------------------------------------------------------------
 def attrs_geom(Pl, sb, br, isroot, c12):
-    """Pl (B, T, 4, 3) 根坐标系控制点，sb (B, T)，br / isroot (B, T) bool，c12 (B, 2) long（-1 = 无）→ dict 名 → (B,)。"""
+    """Pl (B, T, 4, 3) root coordinate system control points, sb (B, T), br / isroot (B, T) bool, c12 (B, 2) long (-1 = none) → dict name → (B,)."""
     import g5_torch as GT
     f = br.to(Pl.dtype); X = GT.inner_points(Pl, NPTS, (0.0, 1.0))                  # (B, T, m, 3)
     seg = torch.linalg.vector_norm(X[:, :, 1:] - X[:, :, :-1], dim=-1) * f[..., None]  # (B, T, m − 1)
@@ -104,7 +104,7 @@ _DEC = {}
 
 
 def raw_decoder(dev="cpu"):
-    """只用 geometry()（z、log s_b 原值 → 控制点）的解码器：mean / std 不参与，给占位。"""
+    """Decoder using only geometry() (z, original log s_b values → control points): mean / std not involved, placeholder."""
     import g5_torch as GT
     if dev not in _DEC:
         D = ZD + 1 + 4; _DEC[dev] = GT.R12Decoder(np.zeros(D), np.ones(D), "asinh", 4, None).to(dev)
@@ -113,7 +113,7 @@ def raw_decoder(dev="cpu"):
 
 @torch.no_grad()
 def attrs_raw(tok_gen, gpar, an, dev="cpu"):
-    """单棵树：生成顺序原值 token (n + 1, D)（行 0 = 超根；掩码外任意）+ 生成顺序父指针 → {属性: float}。"""
+    """Single tree: generate sequential original value token (n + 1, D) (row 0 = superroot; any outside mask) + generate sequential parent pointer → {properties: float}."""
     import g1_common as C1
     tok = np.asarray(tok_gen, np.float64); gpar = np.asarray(gpar, np.int64); n1 = len(gpar)
     droot = np.zeros(n1, bool); droot[1:] = gpar[1:] == 0
@@ -127,20 +127,20 @@ def attrs_raw(tok_gen, gpar, an, dev="cpu"):
 
 
 def stream_to_gen_tok(tok_stream, order):
-    """码流编号 (n, D) → 生成顺序 (n + 1, D)（= g4_common.gen_to_stream_tok 的逆）。"""
+    """Bitstream index (n, D) → generation order (n + 1, D) (= inverse of g4_common.gen_to_stream_tok)."""
     t = np.asarray(tok_stream, np.float64); out = np.zeros((len(order) + 1, t.shape[1])); out[1:] = t[np.asarray(order, np.int64)]
     return out
 
 
 # ------------------------------------------------------------------------------------------------
-# 引导
+# guidance
 # ------------------------------------------------------------------------------------------------
 CFG = dict(names=[], gamma=0.3, cap=0.5, tmin=0)
-REC = []                                                                             # 每批：首步 / 末步的标准化误差
+REC = []                                                                             # Per batch: standardized error of first step / last step
 
 
 def attr_step(dec, b, x0, em, sig):
-    """x0 (B, T, D) 标准化 → 属性引导后的 x0（同形状）。b 带 e4_tgt (B, k) 原值目标、e4_sd (B, k)、e4_c (B, 2)。"""
+    """x0 (B, T, D) normalized → attribute-guided x0 (same shape). b with e4_tgt (B, k) original target, e4_sd (B, k), e4_c (B, 2)."""
     names = CFG["names"]; k = len(names); tgt = b["e4_tgt"].double(); sd = b["e4_sd"].double(); ok = torch.isfinite(tgt)
     if not bool(ok.any()):
         return x0
@@ -179,7 +179,7 @@ def make_guide_step(orig):
 
 
 def make_collate(orig, targets, stats):
-    """包 g5_diff.collate_g5：批里附上每棵树的目标（原值）、σ、主分叉子分支。树 dict 带 sid（g5_gen_adapt._topo 写入）。"""
+    """pack g5_diff.collate_g5: attach per-tree targets (original values), σ, main branch sub-branches. tree dict with sid (written by g5_gen_adapt._topo)."""
     def collate_g5(trees, codec, ns, ds_drop=None, quant=False):
         out = orig(trees, codec, ns, ds_drop, quant); names = CFG["names"]; B = len(trees)
         tg = np.full((B, len(names)), np.nan); sd = np.ones((B, len(names))); c = np.full((B, 2), -1, np.int64)
@@ -221,8 +221,8 @@ class E4Adapt:
         if not names:
             self.last = dict(attr=None); out = self.base.sample(items, seed, k); self.steps = self.base.steps
             return out
-        assert all(n in ATTRS for n in names), names; assert float(k.get("guide_w", 0)) > 0, "属性步挂在冻结引导步上，需 guide_w > 0"
-        assert tmin == 0, "attr_tmin 未实现"
+        assert all(n in ATTRS for n in names), names; assert float(k.get("guide_w", 0)) > 0, "Attribute step hangs on frozen guidance step, requires guide_w > 0"
+        assert tmin == 0, "attr_tmin not implemented"
         targets = self._json(tp); stats = self._json(sp)["by_anat"]
         CFG.update(names=list(names), gamma=gamma, cap=cap, tmin=tmin); REC.clear()
         self.last = dict(attr=list(names), gamma=gamma, cap=cap, targets=tp, targets_sha256=_sha(ROOT / tp), stats=sp, stats_sha256=_sha(ROOT / sp))
@@ -243,7 +243,7 @@ def load_generator(ckpt, dev, **kw):
 
 
 # ------------------------------------------------------------------------------------------------
-# 真实属性与目标
+# Real attributes vs. target
 # ------------------------------------------------------------------------------------------------
 def _real_one(args):
     split, u, an = args
@@ -287,7 +287,7 @@ def cmd_real(a):
         out.setdefault(an, {})[u] = r
     OUT.mkdir(parents=True, exist_ok=True); f = OUT / f"attrs_real_{a.set}.json"
     f.write_text(json.dumps(dict(set=a.set, split=split, time=time.strftime("%F %T"), script_sha256=_sha(__file__), bad=bad, attrs=out), indent=0))
-    print(a.set, {an: len(v) for an, v in out.items()}, "失败", len(bad), bad[:3])
+    print(a.set, {an: len(v) for an, v in out.items()}, "failure", len(bad), bad[:3])
     if a.set == "pool":
         st = {}
         for an, d in out.items():
@@ -295,12 +295,12 @@ def cmd_real(a):
             for n in ATTRS + ["L", "n"]:
                 v = np.array([r[n] for r in d.values()], np.float64); v = v[np.isfinite(v)]
                 st[an][n] = dict(mean=float(v.mean()), sd=float(v.std(ddof=1)), n=int(len(v)), **{f"p{q}": float(np.percentile(v, q)) for q in (1, 5, 10, 25, 30, 50, 70, 75, 90, 95, 99)})
-        STATS.write_text(json.dumps(dict(source="Train 生成器训练池（Train − sel_ref − B0），码库 B4", script_sha256=_sha(__file__), time=time.strftime("%F %T"), **{"by_anat": st}), indent=1))
-        print("统计 →", STATS)
+        STATS.write_text(json.dumps(dict(source="Train generator training pool (Train − sel_ref − B0), code bank B4", script_sha256=_sha(__file__), time=time.strftime("%F %T"), **{"by_anat": st}), indent=1))
+        print("Statistics →", STATS)
 
 
 def pair_slots(an, which, uids):
-    """分层配对：样本位 i（G.strata(an, which) 展开）↔ 同数据集里第 k 个真实病例（uids 原顺序）。→ [(i, ds, uid)]。"""
+    """Stratified pairing: sample at index i (G.strata(an, which) expanded) ↔ true case k from the same dataset (uids in original order) → [(i, ds, uid)]."""
     import g0_common as G
     dl = [d for d, c in G.strata(an, which) for _ in range(c)]; byds = {}
     for u in uids:
@@ -331,7 +331,7 @@ def cmd_targets(a):
 
 
 def cmd_check(a):
-    """核对：attrs_raw 与 numpy 参考（g4_common.build_rr → 锚点 C 的折线长、外框）同量级；引导梯度有限、方向使误差下降。"""
+    """Verification: attrs_raw is on the same scale as the NumPy reference (g4_common.build_rr → anchor C's polyline length and bounding box); guidance gradient is finite, and its direction reduces error."""
     import g4_common as G4
     import g1_common as C1
     torch.manual_seed(0); S = sets_of("pool"); rows = []

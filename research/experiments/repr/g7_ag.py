@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""G7 §82.42.96 AG 臂：自引导（autoguidance）——用同配方只训 2,000 步的「坏」D 引导冻结 D（不改任何冻结文件）。
-v̂ = v̂_bad + w_ag·(v̂_good − v̂_bad)（v 参数化下与 x̂₀ / ε 上做同一线性组合等价）；其余每一步与 g5_guide 的引导版 DDIM 逐行相同
-（x̂₀ 截断、已知元素替换、互斥罚项引导、自条件特征由引导后的 x̂₀ 算并同时喂给两个模型、η 噪声）。w_ag = 1 时逐运算等同 g5_guide。
-knobs：ag_ckpt = <坏模型检查点>，ag_w = w_ag；其余（eta、guide_w、steps）原样传给 g5_guide。解释器 nnunet_v4。只读 Train。
+"""G7 §82.42.96 AG arm: autoguidance — use the "bad" D trained with same recipe for only 2,000 steps to guide freeze D (without modifying any frozen files).
+v̂ = v̂_bad + w_ag·(v̂_good − v̂_bad) (v parameterization equivalent to linear combination with x̂₀ / ε); all other steps identical to g5_guide's guidance version of DDIM
+(x̂₀ truncation, known element replacement, exclusive penalty guidance, self-conditioned features computed from guided x̂₀ and fed to both models, with η noise). When w_ag = 1, element-wise operation is equivalent to g5_guide.
+knobs: ag_ckpt = <bad model checkpoint>, ag_w = w_ag; remaining (eta, guide_w, steps) passed unchanged to g5_guide. Interpreter nnunet_v4. Read-only Train.
 """
 import hashlib, sys
 from pathlib import Path
@@ -23,7 +23,7 @@ def make_ddim_ag(GD, w, bad, wag):
     DF, ZD, amp, sc_feats = GD.DF, GD.ZD, GD.amp, GD.sc_feats
 
     def ddim(model, dec, sc, b, xT, steps, eta=0.0, zs=None, cv=None, known=None, kmask=None, keps=None, geo_exact=False):
-        assert not geo_exact, "AG 臂只用于 L2 / L3（无 geo_exact）"
+        assert not geo_exact, "AG arm is used only for L2 / L3 (no geo_exact)"
         dev = xT.device; m = b["em"].double(); x = xT.double() * m; B = x.shape[0]; ts = DF.ddim_steps(steps, sc.T); cl = model.clip
         with amp(dev):
             model.set_topo(b); bad.set_topo(b)
@@ -38,11 +38,11 @@ def make_ddim_ag(GD, w, bad, wag):
             with amp(dev):
                 vg = model(b, x.float(), tt, sc=feats, cv=cv, geo_known=None, topo_ready=True)
                 vb = bad(b, x.float(), tt, sc=feats, cv=cv, geo_known=None, topo_ready=True)
-            vh = vb.double() + wag * (vg.double() - vb.double())                       # ★ 自引导
+            vh = vb.double() + wag * (vg.double() - vb.double())                       # ★ Self-guidance
             a, s = sc.sa[t], sc.sn[t]; x0 = torch.minimum(torch.maximum(a * x - s * vh, -cl), cl)
             if known is not None:
                 x0 = torch.where(kmask, known, x0)
-            if w > 0:                                                                  # 互斥罚项引导（= g5_guide）
+            if w > 0:                                                                  # Exclusive penalty guidance (= g5_guide)
                 x0, _, _ = G5G.guide_step(dec, b, x0 * m, s, w, m)
                 x0 = torch.minimum(torch.maximum(x0, -cl), cl) * m
                 if known is not None:
@@ -74,7 +74,7 @@ class AGAdapt:
 
     def _load_bad(self, p):
         if p not in self._bad:
-            g = GA.load_generator(ROOT / p, self.dev); self._bad[p] = g.g.model                # DAdapt.g = g5_diff.Generator；.model = EMA 权重
+            g = GA.load_generator(ROOT / p, self.dev); self._bad[p] = g.g.model                # DAdapt.g = g5_diff.Generator; .model = EMA weights
             self._bad[p].eval()
         return self._bad[p]
 

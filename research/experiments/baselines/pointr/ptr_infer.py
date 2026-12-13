@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""E3 × PoinTr / AdaPoinTr 推理与点云→掩膜（EXPERIMENT_LOG §82.42.158）。
-  model --split S --cfg <cfgs/*.yaml> --ckpt <ckpt-best.pth> --arm <名>：E3 残缺输入的表面池（ptr_data.py inputs）→ np.random.seed(crc32(cid)) 后官方
-        RandomSamplePoints(2,048) → 官方模型 → 稠密输出 ret[-1] → ptr_convert.points_to_mask（f = convert_select.json 的 chosen_f）→ 掩膜。K = 1。
-  gt    --split S --arm ptr_gt：转换上限参照——完整真值掩膜 L 的表面 16,384 点（种子 crc32(uid)，与训练真值同一采样）→ 同一转换 → 掩膜。
-输出 outputs/e3/runs/<split>/<arm>/masks/<cid>_k0.npz（bits / shape）、points/<cid>.npy（模型输出点，归一化坐标）、rows_s<shard>.jsonl。
-解释器 pointr（model）/ nnunet_v4 或 pointr（gt，CPU）。"""
+"""E3 × PoinTr / AdaPoinTr inference → mask (EXPERIMENT_LOG §82.42.158).
+  model --split S --cfg <cfgs/*.yaml> --ckpt <ckpt-best.pth> --arm <name>: sample the E3 input surface pool from ptr_data.py with np.random.seed(crc32(cid))
+        RandomSamplePoints(2,048) → official model → dense output ret[-1] → ptr_convert.points_to_mask(f = convert_select.json's chosen_f) → mask. K = 1.
+  gt --split S --arm ptr_gt: transform upper limit reference — complete ground truth mask L's surface 16,384 points (seeds crc32(uid), same sampling as training ground truth) → same transformation → mask.
+outputs/e3/runs/<split>/<arm>/masks/<cid>_k0.npz (bits / shape), points/<cid>.npy (model output points, normalized coordinates), rows_s<shard>.jsonl.
+Interpreter pointr (model) / nnunet_v4 or pointr (gt, CPU)."""
 import argparse, json, os, sys, time, zlib
 from pathlib import Path
 
@@ -53,7 +53,7 @@ def main():
     ap.add_argument("--only", default="")
     a = ap.parse_args()
     f = chosen_f(); O = ROOT / "outputs/e3/runs" / a.split / a.arm; (O / "masks").mkdir(parents=True, exist_ok=True); (O / "points").mkdir(exist_ok=True)
-    meta = dict(cmd=a.cmd, f=f, convert="ptr_convert.points_to_mask 闭运算式", K=1)
+    meta = dict(cmd=a.cmd, f=f, convert="ptr_convert.points_to_mask dilation_operation", K=1)
     if a.cmd == "model":
         import torch
         sys.path.insert(0, str(ROOT / "third_party/pointr"))

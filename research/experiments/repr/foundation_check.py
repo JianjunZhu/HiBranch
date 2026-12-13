@@ -1,34 +1,34 @@
 #!/usr/bin/env python3
-"""生成地基核对（PLAN_REPR_LEARNING 里程碑 M2，2026-10-01）：逐例统计，只读、只用 CPU、不写库目录。
+"""Generate foundation validation (PLAN_REPR_LEARNING milestone M2, 2026-10-01): per-case statistics, read-only, CPU-only, no write to library directory.
 
-GENERATION_PLAN_v1 §2.1 列了三处「不修则生成数字无效」的问题（分解截断、伪环与填洞、各向异性）。
-本脚本在**当前表示**（表征库 data/mixed_bank_v1，os2s2 旁路，graph_rep U1 分解）上逐例量它们。
-只跑 Train + Val（splits_v2），不读 Test。
+GENERATION_PLAN_v1 §2.1 lists three issues of "unmodified generation results in invalid numerical output": (truncation decomposition, pseudo-ring and filling holes, anisotropy).
+This script evaluates per case on the current representation (data/mixed_bank_v1, os2s2 sidecar, graph_rep U1 decomposition).
+Only run Train + Val (splits_v2), do not read Test.
 
-每例：
-  A. 骨架与锚点图复现：由库中预处理后掩膜（mask_bits）重算 Lee 骨架与物理 EDT，按 build_bank 的同一调用
-     build_anchor_graph(skel, edt, sp, 1.0, 2.0) 重建锚点图，核对与库中 C / R / E_all 逐位相同（same_graph）。
-     Val 另核对与 evaluate.py 缓存的参照骨架 refskel 逐位相同（skel_eq_cache）。
-  B. 锚点保留率（同一锚点图上新旧两种分解）：
-       旧 tree_codec.branch_tree（GENERATION_PLAN_v1 §2.1 的截断缺陷；口径同 experiments/audit_2026-09-24/
-       crossair_retention.py：保留分支的锚点数 / 全部分支锚点数，junction 锚点不计）
-         old_frac       分母 = 全部分支锚点
-         old_frac_comp  分母 = 根锚点所在连通块的分支锚点（隔离「根落在分叉团」这一缺陷，去掉多连通块的影响）
-       新 graph_rep.encode_anchor_graph（U1：全边锚点图、每个连通块以入口为根、环记补边；os2s2 的 d / kappa）
-         new_frac       同 old_frac 口径
-         new_frac_all   进入分解的锚点 / 锚点图全部节点（含 junction 锚点与孤立锚点）
-  C. 骨架覆盖率：参照骨架体素（物理坐标）落在某个锚点支撑球内（|p − c| < K·r）的比例。
-       cov_all2   全部原始锚点，K=2（锚点图本身的上限）
-       cov_new2   当前分解保留的原始锚点，K=2
-       cov_old2   旧分解保留的原始锚点（+ 与之相邻的 junction 锚点），K=2
-       cov_rep2   os2s2 表示经 decode_graph_meta(alpha=1, K=2, synth_junc=True) 解码的锚点，K=2（读出的定义域）
-       cov_rep1   同上，K=1（管腔半径，更严）
-       *_k        Val：参照骨架换成 kimimaro TEASAR（outputs/baselines/refcache，与编码器的 Lee 骨架无关）
-     另报逐连通分量的表示覆盖率（掩膜 26 连通分量），以检出「整片分量丢失」。
-  D. 拓扑：掩膜 β0 / β1 / β2（与 experiments/baselines/eval_masks.betti 同定义：β0 前景 26 连通，β2 背景 6 连通且不触边界的
-     空腔，β1 = β0 + β2 − χ，χ 取 skimage euler_number(connectivity=3)）；骨架 β1；锚点图环秩；表示的补边数、连通块数；
-     父子挂接端（子头 ~ 父尾以外的父子关系数）；补全 junc 所需的端点对数（同 geo_bitstream.links_needed）。
-  E. 体素间距、裁剪框、根位姿、解码锚点落在裁剪框外的比例、锚点图总长（mm）。
+per case:
+  A. Skeleton and anchor map reconstruction: recompute Lee skeleton and physical EDT from preprocessed mask (mask_bits) in the bank, following the same build_bank call
+     build_anchor_graph(skel, edt, sp, 1.0, 2.0) reconstructs anchor graph, verifies bit-by-bit alignment with bank C / R / E_all (same_graph).
+     Val also checks if the current skeleton is bit-by-bit identical to the reference skeleton cached in evaluate.py (skel_eq_cache).
+  B. Anchor retention rate (new and old decompositions on the same anchor map):
+       old tree_codec.branch_tree (truncation defect of GENERATION_PLAN_v1 §2.1; protocol same as experiments/audit_2026-09-24/)
+       crossair_retention.py: number of anchor points in branches retained / total number of anchor points in all branches (junction anchors are not counted)
+         old_frac       denominator = total_branch_anchor
+         old_frac_comp denominator = branch anchors of the connected block containing the root anchor (isolates the defect of "root lying in a fork group", removes the impact of multi-connected blocks)
+       graph_rep.encode_anchor_graph(U1: complete-edge anchor graph, each connected block rooted at entry, cycles recorded with complement edges; os2s2's d / kappa)
+         new_frac       = old_frac protocol
+         new_frac_all = number of anchors entered into decomposition / total number of anchor nodes (including junction anchors and isolated anchors)
+  C. Skeleton coverage: refer to skeleton voxels (physical coordinates) falling within a certain anchor support sphere (|p − c| the ratio of < K·r).
+       cov_all2 all original anchors, K=2 (upper limit of anchor graph itself)
+       cov_new2 current decomposition retained original anchors, K=2
+       cov_old2 old decomposition preserved original anchors (+ adjacent junction anchors), K=2
+       cov_rep2 os2s2 represents the anchors decoded by decode_graph_meta(alpha=1, K=2, synth_junc=True), K=2 (readout domain)
+       cov_rep1 same as above, K=1 (lumen radius, more strict)
+       _k        Val: Refer to skeleton replaced with kimimaro TEASAR (outputs/baselines/refcache, independent of encoder's Lee skeleton)
+     Also report coverage of individual connected components (mask 26 connected components) to detect "complete component loss".
+  Topology: mask β0 / β1 / β2 (same definition as in experiments/baselines/eval_masks.betti: β0 foreground 26-connected, β2 background 6-connected and not touching boundary)
+     Cavity, β1 = β0 + β2 − χ, χ = skimage.euler_number(connectivity=3); skeleton β1; anchor map ring rank; number of represented complementary edges, number of connected components;
+     Number of parent-child connections (excluding child head ~ parent tail); number of endpoint pairs needed to complete junc (same as geo_bitstream.links_needed).
+  E. voxel spacing, clipping box, root pose, proportion of decoded anchors falling outside the clipping box, total anchor map length (mm).
 """
 import argparse, json, os, sys, time, traceback
 from pathlib import Path
@@ -49,9 +49,9 @@ _ITEMS = None
 
 
 def orig_spacing(uid):
-    """建库时实际用的 float64 体素间距（库里只存了 float32；HiPaS 等的十进制 spacing 在 float32 下差 ~1e-8，
-    足以改变 build_anchor_graph 里「弧长 < 下一个锚点位置」的并列判定，使锚点数不同）。
-    规则与 probe_datasets.load 相同，但只读头信息、不读体素。"""
+    """float64 voxel spacing actually used during library building (library only stores float32; HiPaS et al. decimal spacing differs by ~1e-8 in float32),
+    enables alternative judgment in build_anchor_graph regarding "arc length < next anchor position", leading to different anchor counts.
+    Rules are the same as probe_datasets.load, but only read header information and not voxel data."""
     global _ITEMS
     if _ITEMS is None:
         from build_bank import items
@@ -77,7 +77,7 @@ def orig_spacing(uid):
 
 
 def coverage(P, C, R):
-    """P (n,3) 骨架点（mm）；锚点 C (m,3)、支撑半径 R (m,)。返回 bool (n,)：是否落在某个 |p − c| < R 的球内。"""
+    """P (n,3) skeleton points (mm); anchor C (m,3), support radius R (m); return bool (n,): whether falls within any |p − c| < R's intra-capsular."""
     from scipy.spatial import cKDTree
     cov = np.zeros(len(P), bool)
     if len(P) == 0 or len(C) == 0:
@@ -90,7 +90,7 @@ def coverage(P, C, R):
 
 
 def betti(m):
-    """与 experiments/baselines/eval_masks.betti 同定义。"""
+    """Defined the same as experiments/baselines/eval_masks.betti."""
     import cc3d
     from skimage.measure import euler_number
     m = np.asarray(m, bool)
@@ -107,7 +107,7 @@ def betti(m):
 
 
 def graph_cycle_rank(n, E):
-    """无向图（去重、去自环）的环秩 = 边数 − 有边节点数 + 有边节点的连通块数；另返回有边节点数。"""
+    """cycle rank of an undirected graph (deduplicated, without self-loops) = edge count - number of nodes with edges + number of connected blocks containing nodes with edges; also return number of nodes with edges."""
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
     E = np.asarray(E, np.int64).reshape(-1, 2)
@@ -123,7 +123,7 @@ def graph_cycle_rank(n, E):
 
 
 def links_needed_count(par, junc):
-    """与 geo_bitstream.links_needed 同规则：父子「子头 ~ 父尾」之外、还原 junc 还需要的端点对数；并数不是「子头 ~ 父尾」的父子关系。"""
+    """Same rule as geo_bitstream.links_needed: the number of endpoint pairs required for junction restoration outside of "child_head ~ parent_tail" parent-child relationships; and the count is not for "child_head ~ parent_tail" parent-child relationships."""
     p = {}
 
     def find(x):
@@ -180,7 +180,7 @@ def one(uid):
                aniso=q(sp.max() / sp.min()), n_anchor=N, n_isolated_bank=int(d["n_isolated"]),
                n_branch_v1=int(d["n_branch"]))
 
-    # ---- A. 骨架、EDT、锚点图复现 ----
+    # ---- A. Skeleton, EDT, anchor map reconstruction ----
     skel = skeletonize(mk, method="lee").astype(bool); tm["skel"] = time.monotonic() - t0
     if out["split"] == "Val" and (BANK / f"{uid}.refskel.npz").is_file():
         sc = np.unpackbits(np.load(BANK / f"{uid}.refskel.npz")["bits"])[: mk.size].reshape(mk.shape).astype(bool)
@@ -193,7 +193,7 @@ def one(uid):
     S_idx = np.argwhere(skel); P = S_idx * sp
     out["n_skel"] = int(len(P))
 
-    # ---- B. 新旧分解的锚点保留率（同一锚点图）----
+    # ---- B. Retention rate of anchors in new and old decompositions (same anchor map)----
     br = G["branch"].astype(np.int64); is_br = br >= 0
     n_br_anc = int(is_br.sum())
     Gd = {k: G[k] for k in ("branch", "parent", "order_in_branch", "root")}
@@ -201,7 +201,7 @@ def one(uid):
     kept_o = np.zeros(len(G["C"]), bool)
     for b in order:
         kept_o[members_o[b]] = True
-    # 锚点图连通块（全边），根锚点所在块
+    # anchor graph connected block (all edges), block containing root anchor
     Eg = np.asarray(G["E_all"], np.int64).reshape(-1, 2)
     Ng = len(G["C"])
     A = coo_matrix((np.ones(len(Eg)), (Eg[:, 0], Eg[:, 1])), shape=(Ng, Ng)) if len(Eg) else coo_matrix((Ng, Ng))
@@ -213,7 +213,7 @@ def one(uid):
                old_frac=q(kept_o[is_br].sum() / max(n_br_anc, 1)),
                old_frac_comp=q(kept_o[is_br & in_root].sum() / max(int((is_br & in_root).sum()), 1)),
                n_branch_anchor=n_br_anc, n_anchor_graph_comp=int(len(np.unique(lab_g[np.unique(Eg)]))) if len(Eg) else 0)
-    # 旧分解保留的锚点 + 与之相邻的 junction 锚点（decode_root 会在那里合成接点）
+    # anchors preserved from previous decomposition + adjacent junction anchors (which will be synthesized into a junction by decode_root)
     keep_old = kept_o.copy()
     if len(Eg):
         jn = G["is_junction"].astype(bool)
@@ -238,7 +238,7 @@ def one(uid):
                deg=int(r["deg"]), kappa=kap, n_branch=int(r["n_branch"]), n_components_rep=int(r["n_components"]))
     tm["decomp"] = time.monotonic() - t0
 
-    # ---- C. 骨架覆盖率 ----
+    # -- Bone coverage ratio --
     rr = dict(r); rr["junc"] = junc_of(r)
     Cd, Rd, own, _ = decode_graph_meta(rr, alpha=1.0, K=2.0, synth_junc=True)
     cov = {}
@@ -251,7 +251,7 @@ def one(uid):
     cov["all1"] = coverage(P, C, R / 2.0)
     for k, v in cov.items():
         out[f"cov_{k}"] = q(v.mean()) if len(v) else None
-    # 逐连通分量（掩膜 26 连通）的表示覆盖率
+    # Coverage representation per connected component (mask 26-connected)
     import cc3d
     lab = cc3d.connected_components(mk.astype(np.uint8), connectivity=26)
     nlab = int(lab.max())
@@ -263,7 +263,7 @@ def one(uid):
     out.update(n_mask_comp=nlab, n_comp_noskel=int((tot == 0).sum()),
                comp_cov_min=q(np.nanmin(fr)) if np.isfinite(fr).any() else None,
                n_comp_cov_lt50=int(np.nansum(fr < 0.5)), vox_frac_comp_cov_lt50=q(vox[fr < 0.5].sum() / max(vox.sum(), 1)))
-    # Val：kimimaro 参照骨架
+    # Val: reference skeleton from kimimaro
     kf = KIMI / f"{uid}.kimi.npz"
     if kf.is_file():
         ks = np.unpackbits(np.load(kf)["bits"])[: mk.size].reshape(mk.shape).astype(bool)
@@ -272,7 +272,7 @@ def one(uid):
                    cov_all2_k=q(coverage(Pk, C, R).mean()), cov_new2_k=q(coverage(Pk, C[kept_n], R[kept_n]).mean()))
     tm["cov"] = time.monotonic() - t0
 
-    # ---- D. 拓扑 ----
+    # ---- D. Topology ----
     b0, b1, b2 = betti(mk)
     s0, s1, s2 = betti(skel)
     cr, n_on, c_on = graph_cycle_rank(N, E_all)
@@ -285,7 +285,7 @@ def one(uid):
                extra_bytes=q(float(r["extra_bits"]) / 8.0, 2))
     tm["topo"] = time.monotonic() - t0
 
-    # ---- E. 根位姿、裁剪框、长度 ----
+    # -- E. Root pose, clip volume, length --
     box_hi = (np.asarray(d["crop_shape"], np.float64) - 1.0) * sp
     outside = ((Cd < -1e-6) | (Cd > box_hi + 1e-6)).any(1)
     if len(E_all):
@@ -305,10 +305,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--shards", type=int, default=1); ap.add_argument("--shard", type=int, default=0)
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--only", default="", help="逗号分隔的 uid（小批量）")
+    ap.add_argument("--only", default="", help="comma-separated uid (small batch)")
     a = ap.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
-    ids = [u for s in ("Train", "Val") for _, u in uids(s)]              # 不读 Test
+    ids = [u for s in ("Train", "Val") for _, u in uids(s)]              # Do not read Test
     if a.only:
         keep = set(a.only.split(",")); ids = [u for u in ids if u in keep]
     ids = [u for i, u in enumerate(ids) if i % a.shards == a.shard]

@@ -1,28 +1,28 @@
 #!/usr/bin/env python3
-"""E4 外部基线「VesselTok EDM + 拒绝采样」的掩膜 / 骨架层属性读数（EXPERIMENT_LOG E4-VT 预登记节）。新文件；不改任何冻结文件。
+"""Mask / skeleton layer attribute readings for external baseline "VesselTok EDM + rejection sampling" (EXPERIMENT_LOG E4-VT pre-registration node). New file; do not modify any frozen files.
 
-为什么在掩膜层：E4 的码层面属性（e4_attr.attrs_geom）要本方法的分支码（Bézier 控制点 + s_b），VesselTok 输出只有占据掩膜，无此码。
-于是在掩膜 / 骨架层面用**同一个**测量函数重算两边（本方法各臂、VesselTok 各臂、真实目标、σ），输入一律是冻结 CMP 测量
-（gen_eval.measure_mask：填洞 → 最大 26 连通分量 → kimimaro 骨架 → 去毛刺 → 根 = 最粗末端分支 → BFS；逐分支长 L、平均半径 rbar、
-迂曲度 DM = L / 弦长；逐分叉角 theta；沿骨架按弧长均匀 2048 点 pc（mm）），本脚本只做如下映射，不重跑骨架：
-  size   器官尺度：pc 的回转半径 sqrt(mean |x − x̄|²)（mm）。pc 按弧长均匀取点 ≈ 码层面「以小段长为权」的回转半径。
-  rootr  根分支半径：根分支（BFS 第 0 个 = 最粗的末端分支）的 rbar（mm）。
-  length 总中心线长：total_len（mm，各分支 3 点滑动平均折线长之和）。
-  tort   平均迂曲度：Σ L ÷ Σ (L / DM)（只用 DM 有限的分支；= 弦长加权，同码层面定义）。
-  angle  主分叉角：theta[0] = BFS 中第一个有 ≥ 2 子分支的分支（通常即根）处、两个最粗子分支起始方向的夹角（度）；无分叉 → NaN。
-测量失败（ok = False：空掩膜、体素数超计算保护、骨架失败等）→ 全部属性 NaN。
-σ：Train 生成器训练池（Train − sel_ref − B0，同 e4_attr 的 pool）真实掩膜的同一测量的标准差（逐解剖）。
-目标：同 E4 的配对（outputs/e4/targets_<sel_ref|val>_src.json：样本位 → 真实病例），取该真实病例掩膜的同一测量。
-拒绝采样：候选 m = 0..K−1，取 |a − a*| / σ 最小者；属性非有限的候选距离 = +∞（全部非有限 → 取 m = 0）。
-  （本方法 E4 的 e4_read.reject 对非有限给 0；本方法的码层面属性几乎总有限，掩膜层测量会失败，故此处显式排除，预登记写明。）
-子命令（解释器 nnunet_v4）：
-  real    --set pool|sel_ref|val ：真实掩膜属性 → outputs/e4/vt/mattrs_real_<set>.json（pool 另写 σ → mattr_stats.json）
-  targets --mode sel_ref|val     ：→ outputs/e4/vt/mtargets_<mode>.json
-  check                           ：码层面 vs 掩膜层属性的 Spearman（sel_ref 真实、本方法 Train U），只描述
-  control --stage tau|val --arms 名=目录[:属性] … --cands 名=前缀 … --K 2,4,8 --tag T
-                                  → outputs/e4/vt/read/control_<T>.{json,md}、choice_<T>.json（e4_read.compose 可直接用）
-  copy    --stage tau|val --cands 前缀 --choice <json> --tag T ：由逐候选的 s9（g5_decide s9）拼出各拒绝采样臂的复制率 / 最近邻比 / 数据复制检验 p
-不读 Test。
+Why in mask layer: E4's code level attributes (e4_attr.attrs_geom) require this method's branch code (Bézier control points + s_b), while VesselTok outputs only mask occupancy without this code?.
+Thus, at the mask/skeleton level, recompute both sides using the same measurement function (this method's arm, VesselTok's arm, true target, σ), with input being frozen CMP measurements
+(gen_eval.measure_mask: fill holes → max 26-connected components → kimimaro skeleton → deburr → root = thickest terminal branch → BFS; iterate branch length L, average radius rbar,
+Curvature DM = L / chord_length; branching angle theta; along skeleton with arc-length uniform 2048 points (mm); this script only performs the following mapping, without re-running skeleton:
+  size organ scale: pc rotation radius sqrt(mean) |x − x̄|²) (mm). pc sampled uniformly along arc length ≈ code level "with small segment length as weight" rotational radius.
+  rootr  root branch radius: rbar (mm) of root branch (BFS index 0 = thickest terminal branch).
+  length total centerline length: total_len (mm, sum of 3-point sliding average polyline lengths for each branch).
+  tort   average tortuosity: Σ L ÷ Σ (L / DM) (using only DM-limited branches; = chord-length weighted, as defined at the same code level).
+  angle: main branch angle: theta[0] = angle between the starting directions of the two thickest subtending branches at the first branch (typically the root) in BFS with ≥2 sub-branches (degrees); no branching → NaN.
+Measurement failed (ok = False: empty mask, voxel count exceeds computational limit, skeletonization failed, etc.) → all properties NaN.
+σ: Standard deviation of the true mask at the same measurement (per anatomy) during generator training pool (Train - sel_ref - B0, same as e4_attr's pool).
+Target pairing with E4 (outputs/e4/targets_<sel_ref|val>_src.json: sample position → true case), take the same measurement from the true case mask.
+Rejection sampling: candidate m = 0..K−1, take |a − a*| / σ smallest; attribute non-finite candidate distance = +∞ (all non-finite → take m = 0).
+  (This method E4's e4_read.reject sets non-finite values to 0; almost all code level attributes are finite, mask layer measurements fail, thus explicitly excluded, as noted in pre-registration
+sub-command (interpreter nnunet_v4):
+  real    --set pool|sel_ref|val: real mask attribute → outputs/e4/vt/mattrs_real_<set>.json (pool alternatively writes σ → mattr_stats.json)
+  targets --mode sel_ref|val     : → outputs/e4/vt/mtargets_<mode>.json
+  check : Spearman correlation between code level and mask level attributes (sel_ref true, our method Train U) – only description
+  control --stage tau|val --arms name=directory[:attributes] ... --cands name=prefix ... --K 2,4,8 --tag T
+                                  → outputs/e4/vt/read/control_<T>.{json,md}, choice_<T>.json (e4_read.compose can be used directly)
+  copy    --stage tau|val --cands prefix --choice <json> --tag T: computes replication rate / nearest neighbor ratio / data replication test p for each rejected sampling arm derived from s9 (g5_decide s9)
+Do not read Test.
 """
 import argparse, glob, hashlib, json, sys, time
 from pathlib import Path
@@ -45,7 +45,7 @@ def _sha(p):
 
 
 def mask_attrs(f):
-    """冻结 CMP 测量 npz → {属性: float}（失败 → 全 NaN）。"""
+    """freeze CMP measurement npz → {property: float} (failure → all NaN)."""
     f = Path(f)
     if not f.exists():
         return {n: NAN for n in ATTRS} | dict(ok=False)
@@ -72,7 +72,7 @@ def _real_job(u):
 def cmd_real(a):
     from multiprocessing import Pool
     if a.set == "val":
-        assert (ROOT / "configs/experiments/freeze_e4_vt.json").exists(), "Val 真实属性只在 E4-VT 冻结之后读"
+        assert (ROOT / "configs/experiments/freeze_e4_vt.json").exists(), "Val real properties are read only after E4-VT freeze"
     S = sets_of(a.set)
     with Pool(a.workers) as p:
         res = {an: dict(p.map(_real_job, S[an], chunksize=8)) for an in MAIN}
@@ -86,7 +86,7 @@ def cmd_real(a):
             for n in ATTRS:
                 v = np.array([r[n] for r in d.values()], float); v = v[np.isfinite(v)]
                 st[an][n] = dict(mean=float(v.mean()), sd=float(v.std(ddof=1)), n=int(len(v)), **{f"p{q}": float(np.percentile(v, q)) for q in (10, 50, 90)})
-        (OUT / "mattr_stats.json").write_text(json.dumps(dict(source="Train 生成器训练池真实掩膜（冻结 CMP 测量）", script_sha256=_sha(__file__), by_anat=st), indent=1))
+        (OUT / "mattr_stats.json").write_text(json.dumps(dict(source="Train generator training pool real mask (freeze CMP measurement)", script_sha256=_sha(__file__), by_anat=st), indent=1))
         for an in MAIN:
             print(an, {n: round(st[an][n]["sd"], 3) for n in ATTRS})
 
@@ -97,7 +97,7 @@ def cmd_targets(a):
     src = json.loads((ROOT / f"outputs/e4/targets_{a.mode}_src.json").read_text())
     R = json.loads((OUT / f"mattrs_real_{a.mode}.json").read_text())["attrs"]; flat = {u: r for d in R.values() for u, r in d.items()}
     tg = {sid: {n: flat[u][n] for n in ATTRS} for sid, u in src.items()}
-    (OUT / f"mtargets_{a.mode}.json").write_text(json.dumps(tg, indent=0)); print(a.mode, len(tg), "目标非有限：", {n: sum(not np.isfinite(t[n]) for t in tg.values()) for n in ATTRS})
+    (OUT / f"mtargets_{a.mode}.json").write_text(json.dumps(tg, indent=0)); print(a.mode, len(tg), "Objective is not finite: ", {n: sum(not np.isfinite(t[n]) for t in tg.values()) for n in ATTRS})
 
 
 def spearman(x, y):
@@ -120,7 +120,7 @@ def arm_attrs(d, sids):
 
 
 def cmd_check(a):
-    """码层面 vs 掩膜层：sel_ref 真实（attrs_real_sel_ref.json vs 本测量）与本方法 Train U（jsonl attrs vs 本测量）的 Spearman。"""
+    """Code level vs mask level: sel_ref real (attrs_real_sel_ref.json vs current measurement) vs current method Train U (jsonl attrs vs current measurement) Spearman."""
     C = json.loads((ROOT / "outputs/e4/attrs_real_sel_ref.json").read_text())["attrs"]; M = json.loads((OUT / "mattrs_real_sel_ref.json").read_text())["attrs"]
     U = rows_of("outputs/e4/r/U_m0"); out = {}
     for an in MAIN:
@@ -149,7 +149,7 @@ def control_table(A, T, st, ctrl, real):
 
 
 def reject(C, K, names, T, st):
-    """C：[{sid: 属性}]（m = 0..）→ ({sid: 选中属性}, {sid: m})。非有限 → +∞；全 +∞ → m = 0。"""
+    """C: [{sid: attribute}] (m = 0..) → ({sid: selected attribute}, {sid: m}). Infinite → +∞; Full +∞ → m = 0."""
     out, ch = {}, {}
     for sid in C[0]:
         an = sid.split("_")[1]; best = (np.inf, 0)
@@ -161,7 +161,7 @@ def reject(C, K, names, T, st):
             for n in names:
                 t, v = T[sid][n], r[n]
                 if not np.isfinite(t):
-                    continue                                                         # 目标缺失：该属性不参与
+                    continue                                                         # Target missing: this property is not involved
                 d = d + ((v - t) / st[an][n]["sd"]) ** 2 if np.isfinite(v) else np.inf
             if d < best[0]:
                 best = (d, m)
@@ -190,7 +190,7 @@ def cmd_control(a):
             if not (ROOT / d).exists():
                 break
             C.append(arm_attrs(d, S))
-        print(nm, "候选", len(C), [sum(r["ok"] for r in c.values()) for c in C], flush=True)
+        print(nm, "candidates", len(C), [sum(r["ok"] for r in c.values()) for c in C], flush=True)
         res[f"{nm}_cand_ok"] = dict(per_m=[sum(r["ok"] for r in c.values()) for c in C])
         for n in ATTRS:
             for K in map(int, a.K.split(",")):
@@ -202,8 +202,8 @@ def cmd_control(a):
     RD.mkdir(parents=True, exist_ok=True)
     (RD / f"control_{a.tag}.json").write_text(json.dumps(dict(time=time.strftime("%F %T"), script_sha256=_sha(__file__), stage=a.stage, arms=res), indent=1, ensure_ascii=False))
     (RD / f"choice_{a.tag}.json").write_text(json.dumps(choices))
-    L = [f"# E4-VT 掩膜层控制读数 {a.tag}（stage {a.stage}；目标 mtargets_{mode}；σ = 池真实掩膜）", "",
-         "| 臂 | 属性 | 有效测量 | " + " | ".join(f"{an} ρ / 误差÷σ" for an in MAIN) + " | 未控属性 KS 均值（气 / 肺 / 冠 / 肝） |", "|---|---|---:|" + "---|" * 5]
+    L = [f"# E4-VT mask layer control reading {a.tag} (stage {a.stage}; target mtargets_{mode}; σ = (pool true mask)", "",
+         "| arm| attribute| Effective measurement| " + " | ".join(f"{an} ρ / error ÷ σ" for an in MAIN) + " | Uncontrolled attribute KS mean (airway / pulmonary / coronary / hepatic) |", "|---|---|---:|" + "---|" * 5]
     for nm, r in res.items():
         if "table" not in r:
             continue
@@ -216,7 +216,7 @@ def cmd_control(a):
 
 
 def cmd_copy(a):
-    """逐候选 s9（outputs/e4/vt/s9/<stage>_m<m>.json）→ 各拒绝采样臂的 J4 复制率、最近邻比、数据复制检验 p（g5_decide 同式）。"""
+    """Iterate over candidate s9 (outputs/e4/vt/s9/<stage>_m<m>.json) → J4 replication rate, nearest neighbor ratio, data replication test p (same as g5_decide formula)."""
     import g5_decide as D
     ref = json.loads(D.REF_PREP.read_text())["by_anat"]; S9 = {}
     for m in range(8):

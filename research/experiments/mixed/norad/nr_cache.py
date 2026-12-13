@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""§82.42.53 读出网络重训的数据：与读出库 v2（build_rb2.py，rb2_K3）同格式、同规则的旁路，只换锚点来源——
-锚点取「去半径几何」（nr_common.norad_geometry：原几何码流的拓扑 / 位姿 + 中心线编解码器 N24 的不量化解码 + 每分支 s_b）
-经 decode_graph_meta 解码出的锚点（α = 1、K = 3，补丁半径 K·s_b）。监督点规则、条数、种子与 build_rb2.one 逐项相同。
-只处理 Train（本任务冻结前不读 Val）。写 <--cache>/<uid>.<--tag>.npz，已存在的跳过（续跑）；失败写 FAILED_<tag>_<uid>.txt。
-几何解码在 CPU 上做（--device cpu），与 GPU 上的评估端只差浮点末位。
+"""Readout network retraining data: sidecar with same format and rules as readout bank v2 (build_rb2.py, rb2_K3), only changed anchor source——
+anchor takes 'nr_common.norad_geometry': original geometry bitstream's topology/pose + centerline codec N24's non-metric decoding + per-branch s_b
+anchors decoded from decode_graph_meta (α = 1, K = 3, patch radius K·s_b). supervision points rules, count, seeds are identical to build_rb2.one.
+Process only Train (not read Val before freezing). Write <--cache>/<uid>.<--tag>.npz, skip if exists (resume); on failure write FAILED_<tag>_<uid>.txt.
+Geometry decoding is done on CPU (--device cpu), differing from GPU evaluation only in floating-point precision bits.
 """
 import argparse, hashlib, os, sys, time, traceback
 from pathlib import Path
@@ -15,7 +15,7 @@ import nr_common as NC  # noqa: E402
 
 
 def one(rr, uid, K, keep, n_far, seed):
-    """build_rb2.one 的函数体，表征 r 换成已解码的 rr（其余逐行相同）。"""
+    """function body of build_rb2.one, representing r replaced by decoded rr (rest identical line by line)."""
     from scipy import ndimage as ndi
     from graph_rep import decode_graph_meta
     from tree_graph import query_patches
@@ -49,7 +49,7 @@ def main():
     ap.add_argument("--codec", type=Path, default=NC.ROOT / "outputs/mixed/codec_os2s2/codec_l1e-3/ckpt_300000.pt")
     ap.add_argument("--geo-cfg", type=Path, default=NC.ROOT / "outputs/mixed/geo/geo_cfg.json")
     ap.add_argument("--shards", type=int, default=1); ap.add_argument("--shard", type=int, default=0)
-    ap.add_argument("--limit", type=int, default=0, help="每个数据集只取前 N 例（小批量用）")
+    ap.add_argument("--limit", type=int, default=0, help="Only take the first N cases (for small batches)")
     ap.add_argument("--uids-file", type=Path, default=None)
     ap.add_argument("--device", default="cpu")
     a = ap.parse_args()
@@ -78,13 +78,13 @@ def main():
             r = load_rep(u, codec.rep_version); prepare([r], stats)
             rr, info, g = NC.norad_geometry(codec, stats, cfg, P64, r, dev, new, new_stats)
             if not info["ok"]:
-                raise RuntimeError(f"几何码流核对失败 {info['ok_detail']}")
+                raise RuntimeError(f"Geometry bitstream kernel verification failed {info['ok_detail']}")
             out = one(rr, u, a.K, a.keep, a.n_far, int(hashlib.sha1(u.encode()).hexdigest()[:8], 16))
             out["s_b"] = g["sb"]; out["cl_disp_mean"] = np.float32(g["cl_new"]["disp_mean"])
             tmp = a.cache / f"{u}.{a.tag}.{os.getpid()}.tmp.npz"
             np.savez_compressed(tmp, **out); tmp.replace(dst)
-            print(f"{u} 锚点 {len(out['C'])} 薄壳 {len(out['b_y'])} 离表面 {len(out['f_y'])} 支撑覆盖 {float(out['support_cover']):.4f} "
-                  f"中心线偏移 {g['cl_new']['disp_mean']:.3f}r {time.monotonic()-t0:.0f}s", flush=True)
+            print(f"{u} anchors {len(out['C'])} thin shell {len(out['b_y'])} off-surface {len(out['f_y'])} support coverage {float(out['support_cover']):.4f} "
+                  f"central ray shift {g['cl_new']['disp_mean']:.3f}r {time.monotonic()-t0:.0f}s", flush=True)
         except Exception:
             (a.cache / f"FAILED_{a.tag}_{u}.txt").write_text(traceback.format_exc())
             print(f"{u} FAILED", flush=True)

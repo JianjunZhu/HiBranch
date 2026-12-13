@@ -1,30 +1,30 @@
 #!/usr/bin/env python3
-"""曲线的多项式基：单项式（现状）与 Bernstein（新）。
+"""Polynomial basis of curves: monomial (current) and Bernstein (new).
 
-为什么换基（EXPERIMENT_LOG 41.2 / 41.5）：系数是**被独立量化**的，而单项式基在高阶
-条件极差——系数又大又正负相消，量化破坏抵消，8 阶的量化偏移达 5.7 个管半径，
-于是编码器只能（正确地）拒绝用高阶，动态阶无从谈起。
+Why change basis (EXPERIMENT_LOG 41.2 / 41.5): coefficients are *independently quantified*, while monomial basis at higher orders
+Poor conditions—large coefficients with cancellation, quantization damage offset, 8th-order quantization shift reaches 5.7 tube radii,
+Thus the encoder can only (correctly) reject higher-order, dynamic order is infeasible.
 
-四个候选同判据实测（COSTA 454 分支，量化后曲线 RMS 偏移，归一化单位，管半径 0.016）：
+Four candidate same-criterion measured (COSTA 454 branch, quantified curve RMS offset, normalized unit, tube radius 0.016):
 
-| deg | 单项式 | Chebyshev | Legendre | **Bernstein** |
+| deg | monomial | Chebyshev | Legendre | **Bernstein** |
 |----:|-------:|----------:|---------:|--------------:|
 |   2 | 0.00862| 0.00981   | 0.01154  | **0.00659**   |
 |   8 | 0.08084| 0.00989   | 0.01226  | **0.00612**   |
 
-Bernstein 每个阶数都最好且几乎不随阶数变。原因是它**非负且和为 1**（单位分解），
-故 sum_k B_k(t)^2 <= 1，误差**逐点不放大**；Legendre 的各向同性只在 L^2 平均意义上，
-端点处 sum_k P_k^2 可达 d+1，逐点放大到 sqrt(d+1)。我们的误差是逐点敏感的
-（曲线偏了管子就放错位置），所以 Bernstein 合适。
+Each degree of Bernstein is optimal and nearly independent of degree because it is non-negative and sums to 1 (unit decomposition),
+thus sum_k B_k(t)^2 <= 1, error does not amplify pointwise; Legendre's isotropy holds only in L^2 average sense,
+At endpoint, sum_k P_k^2 reaches d+1, and we zoom pointwise to sqrt(d+1). Our error is pointwise sensitive
+(The curve is offset, so the tube is placed incorrectly); thus, Bernstein is appropriate.
 
-另外三个白捡的性质：
-  · P(0) = b_0、P(1) = b_d **就是系数本身**——端点损失与零比特分叉缝合直接读系数；
-  · 所有系数同量纲（都是控制点，单位 mm）且平均基函数相同 1/(d+1)，
-    故 `leverage()` 的逐维权重退化为常数——EXPERIMENT_LOG 33/34 的「损失未对齐」自动消失；
-  · 凸包性质：解码曲线必在控制多边形内，一个坏系数不会把曲线甩到无穷远。
+Another three randomly acquired properties:
+  · P(0) = b_0, P(1) = b_d **are the coefficients themselves** — endpoint loss and zero-bit fork seam directly read coefficients;
+  All coefficients are dimensionally consistent (all control points, unit mm) and share the same average basis function 1/(d+1),
+    Thus, the weighted leverage() of each node degrades to a constant — the "misaligned loss" in EXPERIMENT_LOG 33/34 automatically vanishes;
+  Convexity property: decoded curve must lie within the control polygon; no bad coefficient will drive the curve to infinity.
 
-**基随 rep 走**（`rep["basis"]`）与随 checkpoint args 走，不设模块级开关——
-EVIDENCE 53/56 记录了模块级可变状态被 import 时静默退回默认值的八处实例。
+Follows rep["basis"] and checkpoint args, no block-level switch—
+EVIDENCE 53/56 records eight instances where module-level variable states silently revert to defaults upon import.
 """
 from __future__ import annotations
 
@@ -37,32 +37,32 @@ BASES = (MONO, BERN)
 
 
 def design(t, deg, basis=MONO):
-    """(n, deg+1) 设计矩阵。列序与 `np.vander` 一致（高次在前），以便单项式路径逐位不变。"""
+    """(n, deg+1) design matrix. Column order consistent with `np.vander` (higher degrees first) to preserve monomial path alignment bit by bit."""
     t = np.asarray(t, np.float64)
     if basis == MONO:
         return np.vander(t, deg + 1)
     if basis == BERN:
-        # 同样把高次放前面：第 j 列对应 k = deg - j
+        # Put higher orders first: the j-th column corresponds to k = deg - j
         return np.stack([comb(deg, deg - j) * t ** (deg - j) * (1.0 - t) ** j
                          for j in range(deg + 1)], 1)
-    raise ValueError(f"未知的基 {basis!r}，可选 {BASES}")
+    raise ValueError(f"unknown base {basis!r}, optional {BASES}")
 
 
 def elevate(coef, deg_to, basis=MONO):
-    """把 deg_from 阶的系数**精确**改写成 deg_to 阶（deg_to >= deg_from）的同一条曲线。
+    """Rewrite the deg_from degree coefficients exactly as deg_to degree (deg_to >= deg_from) coefficients of the same curve.
 
-    单项式：高次项补零（`np.vander` 高次在前，故在前面补行）。
-    Bernstein：标准升阶递推 b'_k = (k/d') b_{k-1} + (1 - k/d') b_k（此处按 k = deg - j 换算列序）。
+    Monomial: higher-order terms padded with zeros (np.vander has higher orders first, thus pad rows at the front).
+    Bernstein: standard degree recursion b'_k = (k/d') b_{k-1} + (1 - k/d') b_k (here, sequence index is converted as k = deg - j).
     """
     coef = np.atleast_2d(np.asarray(coef, np.float64))
     d = coef.shape[0] - 1
     if deg_to == d:
         return coef
-    assert deg_to > d, f"不支持降阶 {d} -> {deg_to}"
+    assert deg_to > d, f"Degree reduction is unsupported {d} -> {deg_to}"
     if basis == MONO:
         return np.vstack([np.zeros((deg_to - d, coef.shape[1])), coef])
-    for dd in range(d, deg_to):                   # 每次升一阶
-        b = coef[::-1]                            # 换成 k 升序：b[k]
+    for dd in range(d, deg_to):                   # Go up one level each time
+        b = coef[::-1]                            # change to k-th order: b[k]
         nb = np.empty((dd + 2, coef.shape[1]))
         for k in range(dd + 2):
             lo = b[k - 1] if k >= 1 else 0.0
@@ -74,29 +74,29 @@ def elevate(coef, deg_to, basis=MONO):
 
 
 def fit(P, deg, basis=MONO, oversample=None):
-    """弧长参数化的逐坐标最小二乘；返回 (coef, arclen)。与 `tree_codec._fit` 同语义。
+    """Chord-length parameterized coordinate-wise least squares; return (coef, arclen). Semantically equivalent to `tree_codec._fit`.
 
-    欠定分支（锚点数 <= deg）按**数据支持的最高阶** deg_eff = n-1 拟合，再精确升阶到 deg。
-    这替换了原来的「补两端点行」：补行后系统仍然缺秩，`lstsq` 退到**最小范数**解，
-    而最小范数解随基而变——deg 2、2 锚点时 Bernstein 会把中间控制点取 0，
-    曲线被拉向原点（实测单锚点/双锚点分支让重采样锚点数翻倍）。
-    升阶写法在两种基下都是**同一条曲线**，故 `fit` 的结果与基无关（升阶前后逐点相等）。
+    Underdetermined branches (number of anchors <= deg) are fitted to deg_eff = n-1 based on data support, then precisely promoted to deg.
+    This replaces the original "complete endpoints row": after completing the row, the system remains rank-deficient, `lstsq` falls back to the **minimum norm** solution,
+    The minimum norm solution varies with the basis—deg 2, 2 anchor points: Bernstein sets the middle control point to 0,
+    The curve is pulled toward the origin (realized single-anchor or double-anchor branch makes resampling anchor count double).
+    B-spline interpolation yields the same curve in both bases, hence the `fit` result is base-independent (nodal values remain equal before and after refinement).
 
-    `oversample`（EXPERIMENT_LOG §81.13）：给定时有效阶再压到 max(1, n // oversample - 1)，即每个系数
-    至少 oversample 个不同的点。n - 1 阶是穿过全部锚点的插值，骨架锚点有噪声，高次插值在点间振荡、
-    控制点被甩出去（冠脉 8 阶最大系数 15 m，§81.12）；曲线仍过锚点，零学习重建看不到，编码时才出事。
-    缺省 None 与原行为逐位相同。
+    oversample (EXPERIMENT_LOG §81.13): set to max(1, n // oversample - 1), i.e., each coefficient
+    Oversample at least n - 1 distinct points. n - 1 order interpolation passes through all anchors; skeletal anchor points have noise, and high-order interpolation oscillates between points,
+    control points are pushed out (coronary 8th order max coefficient 15 m, §81.12); curve still passes through anchors, not visible in zero-learning reconstruction, only appears during encoding.
+    Default None matches the original behavior bit by bit.
     """
     P = np.asarray(P, np.float64)
     n = len(P)
     if n == 1:
-        # 常数函数：单项式只有常数项非零；Bernstein **所有控制点都等于该常数**（单位分解）。
+        # Constant function: a monomial has only a non-zero constant term; Bernstein: all control points equal this constant (unit decomposition).
         c = np.zeros((1, P.shape[1])); c[0] = P[0]
         return elevate(c, deg, basis), 0.0
     s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
     L = float(s[-1]); t = s / max(L, 1e-9)
-    # 阶数由**不同的 t 的个数**决定，不是锚点数：重合锚点（弧长退化、L ~ 0）让设计矩阵缺秩，
-    # `lstsq` 又会退回最小范数解，而那是随基变的。实测 245 个分支里有 7 个半径剖面因此分叉。
+    # The order is determined by the number of different t values, not the number of anchors: overlapping anchors (arc length degeneration, L ~ 0) cause the design matrix to be rank-deficient,
+    # `lstsq` will fall back to the minimum-norm solution, which varies with the basis. Empirical data from 245 branches show that 7 have radius profiles thus branching.
     n_t = len(np.unique(np.round(t, 12)))
     deg_eff = min(deg, n_t - 1)
     if oversample is not None:
@@ -106,9 +106,9 @@ def fit(P, deg, basis=MONO, oversample=None):
 
 
 def endpoint_rows(deg, basis=MONO):
-    """P(0) 与 P(1) 关于系数的线性组合，(2, deg+1)。
+    """P(0) and P(1) as a linear combination with respect to coefficients, (2, deg+1).
 
-    Bernstein 下这两行是单位向量（端点即控制点），单项式下 P(1) 是全 1（各项求和）。
-    端点损失与分叉缝合都只需要这两行，不必再对基做特判。
+    Bernstein's two lines are unit vectors (endpoints are control points), in monomial case P(1) is all 1 (sum of all terms).
+    Endpoint loss and bifurcation suturing only require these two lines, no special handling needed for the base.
     """
     return design(np.array([0.0, 1.0]), deg, basis)

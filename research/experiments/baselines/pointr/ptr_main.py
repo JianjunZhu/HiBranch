@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""E3 × PoinTr / AdaPoinTr 启动脚本（EXPERIMENT_LOG §82.42.158）：把官方仓库 third_party/pointr 放上 sys.path，注册本项目数据集类 E3Pairs（以 "PCN" 之名覆盖注册：官方 tools/runner.py 只认 PCN / Completion3D / Projected_ShapeNet / ShapeNet 这几个名字），
-然后原样调用官方 main.main()（训练循环 tools/runner.py、损失、优化器、调度、选 ckpt-best 全部是官方代码）。不改官方文件。
-用法：cd <运行目录> && python ptr_main.py --config <本目录 cfgs/*.yaml> --exp_name <名> [官方其余参数]
-E3Pairs：train = IF-Net 臂 4,280 棵训练树，每次随机取一份可行残缺的表面点池（= PCN 每物体随机取一份渲染）；
-         test（官方把 test 当 val 用）= 225 棵留出 Train 树，固定用第一份可行残缺（s0t10、s0t25、s0t50、s1… 顺序），
-         RandomSamplePoints 前按 crc32(uid) 设 np.random 种子（固定输入）。变换与 PCN 官方相同。"""
+"""E3 × PoinTr / AdaPoinTr launch script (EXPERIMENT_LOG §82.42.158): append third_party/pointr from official repository to sys.path, register this project's dataset class E3Pairs (override registration with "PCN": official tools/runner.py only recognizes PCN / Completion3D / Projected_ShapeNet / ShapeNet),
+Then directly call the official main.main() (the training loop in tools/runner.py, loss, optimizer, scheduler, and checkpoint selection are all from official code). Do not modify official files.
+Usage: cd <run directory> && python ptr_main.py --config <current directory cfgs/*.yaml> --exp_name <name> [official other parameters]
+E3Pairs: train = IF-Net arm 4,280 trees, each randomly sample a feasible incomplete surface point pool (= PCN per object randomly render);
+         test = 225 holdout train trees, fixed using first feasible incomplete (s0t10, s0t25, s0t50, s1... order),
+         RandomSamplePoints: set np.random seed via crc32(uid) (fixed input). Transformation and PCN official same."""
 import json, os, random, sys, zlib
 from pathlib import Path
 
@@ -19,7 +19,7 @@ DATA = (Path(__file__).resolve().parents[3] / "data/e3_pointr")
 ORDER = [f"s{si}{t}" for si in range(2) for t in ("t10", "t25", "t50")]
 
 
-@DATASETS.register_module(name="PCN", force=True)   # 官方 runner 按 NAME == "PCN" 走 (partial, gt) 分支；以 PCN 之名注册本类（覆盖官方 PCN 类），数据走 PCN 官方代码路径
+@DATASETS.register_module(name="PCN", force=True)   # Official runner takes branch (partial, gt) if NAME == "PCN"; register this class as "PCN" (override official PCN class), data follows official PCN code path
 class E3Pairs(data.Dataset):
     def __init__(self, config):
         self.subset = config.subset; self.npoints = config.N_POINTS
@@ -64,5 +64,5 @@ class E3Pairs(data.Dataset):
 
 if __name__ == "__main__":
     os.chdir(Path(__file__).resolve().parents[3])  # Resolve nested YAML paths from research/.
-    import main as M                                                                 # 官方 main.py
+    import main as M                                                                 # official main.py
     M.main()

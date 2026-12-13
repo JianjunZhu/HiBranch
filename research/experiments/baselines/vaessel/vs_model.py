@@ -1,21 +1,21 @@
-"""VAEsselSparse 网络（按论文 arXiv 2605.01382v1 第 3 节与 Implementation Details 重写；非官方实现）。
+"""VAEsselSparse network (rewritten according to Section 3 and Implementation Details of arXiv 2605.01382v1; unofficial implementation).
 
-须在 conda 环境 pcgc 中运行（MinkowskiEngine 0.5.4，torch 1.13.1）。论文用的是 TorchSparse++，本实现用 MinkowskiEngine。
+Must be run in conda environment pcgc (MinkowskiEngine 0.5.4, torch 1.13.1). The paper uses TorchSparse++, this implementation uses MinkowskiEngine.
 
-结构（论文给的照做；论文没给的取值写在 outputs/baselines/vaessel/PREREG.md，这里只按 PREREG 实现）
-  编码器  stem：3³ 稀疏卷积 1→32 + GN + ReLU（只在前景体素上）（通道宽度见 PREREG 追加 A1：全分辨率 32，其余 128 / 256）
-          三个「残差稀疏块 → 步长 2 稀疏卷积下采样」（式 (1)）：Res(32)→Down(32→128)，Res(128)→Down(128→256)，Res(256)→Down(256→384)
-          → 瓶颈体素当 token，加 3D 坐标正弦位置编码 → 3 个稀疏窗口自注意力块（384 通道、8 头）→ LN → 两个线性层给出 μ、log σ²（各 c 维）
-  解码器  线性 c→384 + 位置编码 → 3 个稀疏窗口自注意力块 → LN →
-          三个「稀疏转置卷积上采样 → 残差稀疏块」（式 (4)）：Up(384→256)→Res(256)，Up(256→128)→Res(128)，Up(128→32)→Res(32)
-          → 1×1×1 稀疏卷积给出占据 logit
-          上采样用 MinkowskiGenerativeConvolutionTranspose（每个坐标生成全部 2³ 个子坐标、不剪枝），所以全分辨率的求值坐标
-          = 每个瓶颈坐标对应的 r_s³ 块内的全部体素；真值前景必在其中（瓶颈坐标 = 前景坐标按 r_s 量化）。
-  残差块  y = ReLU(GN(conv3³(x)))；y = GN(conv3³(y))；out = ReLU(x + y)
-  GN      逐例、逐组（8 组）在该例全部活跃体素上求均值方差（稀疏版 GroupNorm）
-  注意力  非重叠 3D 窗口（窗口边长 W 个瓶颈格），第 2 个块窗口平移 W/2（Swin 式）；按窗口内 token 数分桶补齐后做普通多头注意力
-          （torch 1.13 没有 scaled_dot_product_attention）。pre-LN，MLP 扩张 4 倍、GELU，无 dropout。
-  位置编码  瓶颈格整数坐标 q（= 体素坐标 / r_s），每轴 64 个频率 1/10000^(k/64) 的 sin、cos，三轴拼成 384 维（TRELLIS 的绝对位置编码同式）。
+Structure (follow the paper's instructions; for items not specified in the paper, use values listed in outputs/baselines/vaessel/PREREG.md; implement only according to PREREG)
+  Encoder stem: 3^3 sparse convolution 1→32 + GN + ReLU (only on foreground voxels) (channel width see PREREG appendix A1: full resolution 32, others 128 / 256)
+          Three "residual sparse blocks → stride 2 sparse convolution downsample" (Eq. (1)): Res(32)→Down(32→128), Res(128)→Down(128→256), Res(256)→Down(256→384)
+          → bottleneck voxel as token, add 3D sinusoidal positional encoding → 3 sparse window self-attention blocks (384 channels, 8 heads) → LN → two linear layers outputting μ, log σ² (each of dimension c)
+  Decoder: Linear c→384 + Positional Encoding → 3 Sparse Window Self-Attention Blocks → LN →
+          Three "sparse transpose conv upsample → residual sparse block" (Eq. (4)): Up(384→256)→Res(256), Up(256→128)→Res(128), Up(128→32)→Res(32)
+          → 1×1×1 sparse convolution yields occupancy logit
+          Upsampling uses MinkowskiGenerativeConvolutionTranspose (generates all 2³ child coordinates per coordinate, no pruning), so the evaluation coordinates at full resolution
+          = all voxels within the r_s³ block corresponding to each bottleneck coordinate; ground truth foreground must be contained within it (bottleneck coordinate = foreground coordinate quantized by r_s).
+  Residual block: y = ReLU(GN(conv3³(x))); y = GN(conv3³(y)); out = ReLU(x + y)
+  GN per case, per group (8 groups) compute mean and variance over all active voxels in this case (sparse version of GroupNorm)
+  Attention, non-overlapping 3D window (window side length W bottleneck cells), second block window shifted by W/2 (Swin-style); bucketized and padded by token count within window, then apply standard multi-head attention
+          (PyTorch 1.13 does not have scaled_dot_product_attention. Pre-LN, MLP expansion by 4 times, GELU, no dropout.
+  Positional encoding: bottleneck integer coordinates q (= voxel coordinates / r_s), 64 frequencies per axis of sin, cos at 1/10000^(k/64), concatenated into 384-dimensional (same as TRELLIS absolute positional encoding).
 """
 import math
 
@@ -29,13 +29,13 @@ def _st(F, like):
 
 
 def onehot_batch(b, B):
-    """[N] 批下标 → [N, B] 浮点独热矩阵。逐例求和与回填都用它做矩阵乘：
-    index_add_ / 高级索引的反向会把几百万行原子加到 B×G 个位置上，争用极重（实测一步反向 15 s）。"""
+    """[N] batch index → [N, B] float one-hot matrix. Use it for per-case summation and filling via matrix multiplication:
+    index_add_ / Reverse advanced indexing will add millions of atomic rows to B×G positions, causing severe contention (measured reverse step takes 15 s)."""
     return torch.zeros(len(b), B, device=b.device, dtype=torch.float32).scatter_(1, b[:, None], 1.0)
 
 
 class SGN(nn.Module):
-    """稀疏 GroupNorm：统计量逐例（坐标第 0 列为批下标）、逐组。"""
+    """Sparse GroupNorm: statistics per case (coordinate column 0 is batch index), per group."""
     def __init__(self, C, G=8, eps=1e-5):
         super().__init__()
         assert C % G == 0
@@ -66,7 +66,7 @@ class Res(nn.Module):
         self.c2 = ME.MinkowskiConvolution(C, C, kernel_size=3, stride=1, dimension=3)
         self.n2 = SGN(C)
 
-    ckpt = False                                                             # §82.42.61：训练时激活重算（只省显存；坐标不变，前向同式）
+    ckpt = False                                                             # §82.42.61: Re-calculate activation during training (memory-saving only; coordinates unchanged, forward computation identical)
 
     def _body(self, F, x):
         xx = _st(F, x)
@@ -100,7 +100,7 @@ class Up(nn.Module):
 
 
 def sincos_pe(q, dim=384):
-    """q：[N, 3] 浮点格坐标 → [N, dim]。每轴 dim/6 个频率。"""
+    """q: [N, 3] float grid coordinates → [N, dim]. Each axis has dim/6 frequencies."""
     fd = dim // 6
     freqs = 1.0 / (10000.0 ** (torch.arange(fd, device=q.device, dtype=torch.float32) / fd))
     a = q[:, :, None].float() * freqs                                # N, 3, fd
@@ -108,7 +108,7 @@ def sincos_pe(q, dim=384):
 
 
 def window_groups(b, q, W, shift):
-    """按窗口分组：返回 [(idx [nW, L] long, valid [nW, L] bool), …]，L 取 2 的幂分桶（同桶窗口补齐到同长）。"""
+    """Group by window: return [(idx [nW, L] long, valid [nW, L] bool), ...], L is power-of-2 bucketed (windows in same bucket padded to same length)."""
     w = torch.div(q + shift, W, rounding_mode="floor")
     key = torch.cat([b[:, None], w], 1)
     _, inv = torch.unique(key, dim=0, return_inverse=True)
@@ -117,7 +117,7 @@ def window_groups(b, q, W, shift):
     inv_s, order = torch.sort(inv, stable=True)
     starts = torch.cumsum(counts, 0) - counts
     pos = torch.arange(len(inv), device=b.device) - starts[inv_s]
-    lp = (2 ** torch.ceil(torch.log2(counts.float().clamp_min(1)))).long()  # 每窗口补齐长度
+    lp = (2 ** torch.ceil(torch.log2(counts.float().clamp_min(1)))).long()  # Pad length per window
     out = []
     for L in torch.unique(lp).tolist():
         sel = torch.nonzero(lp == L).squeeze(1)
@@ -149,7 +149,7 @@ class WinAttn(nn.Module):
             o = torch.matmul(att, t[2]).permute(0, 2, 1, 3).reshape(nW, L, C)
             res.append(o[valid]); perm.append(idx[valid])
         res, perm = torch.cat(res), torch.cat(perm)
-        return self.proj(res[torch.argsort(perm)])                        # 每个 token 恰出现一次：按原次序放回
+        return self.proj(res[torch.argsort(perm)])                        # Each token appears exactly once: placed back in original order
 
 
 class Block(nn.Module):
@@ -184,10 +184,10 @@ class VAEsselSparse(nn.Module):
         self.c, self.dim, self.widths = c, dim, tuple(widths)
         w0, w1, w2 = widths
         self.down4 = down4
-        # extra = 在三次步长 2 下采样之外再加几级（§82.42.61：r_s = 8·2^extra）；缺省按 down4（0 或 1 级），与旧检查点逐名相同
+        # extra = additional levels beyond three downsampling steps of 2; default is down4 (0 or 1 level), matching old checkpoint names exactly (§82.42.61: r_s = 8·2^extra)
         self.n_extra = int(extra) if extra is not None else (1 if down4 else 0)
-        self.rs = 8 * 2 ** self.n_extra                                      # 四次/三次步长 2 下采样（§82.42.26 4K 档）
-        # 编码器
+        self.rs = 8 * 2 ** self.n_extra                                      # 4/3 step size 2 downsample (§82.42.26 4K tier)
+        # encoder
         self.stem = ME.MinkowskiConvolution(1, w0, kernel_size=3, stride=1, dimension=3); self.stem_n = SGN(w0)
         self.e0, self.d0 = Res(w0), Down(w0, w1)
         self.e1, self.d1 = Res(w1), Down(w1, w2)
@@ -196,7 +196,7 @@ class VAEsselSparse(nn.Module):
             setattr(self, f"e{3 + k}", Res(dim)); setattr(self, f"d{3 + k}", Down(dim, dim))
         self.enc_tf = Transformer(dim, heads, depth_enc, window)
         self.mu = nn.Linear(dim, c); self.logvar = nn.Linear(dim, c)
-        # 解码器
+        # decoder
         self.z_in = nn.Linear(c, dim)
         self.dec_tf = Transformer(dim, heads, depth_dec, window)
         for k in range(self.n_extra):
@@ -207,7 +207,7 @@ class VAEsselSparse(nn.Module):
         self.head = ME.MinkowskiConvolution(w0, 1, kernel_size=1, stride=1, bias=True, dimension=3)
 
     def encode(self, x):
-        """x：前景体素的 SparseTensor（特征恒为 1）→ (瓶颈 SparseTensor, μ, log σ²)。"""
+        """x: foreground voxel SparseTensor (feature constant 1) → (bottleneck SparseTensor, μ, log σ²)."""
         h = relu(self.stem_n(self.stem(x)))
         h = self.d0(self.e0(h)); h = self.d1(self.e1(h)); h = self.d2(self.e2(h))
         for k in range(self.n_extra):
@@ -217,7 +217,7 @@ class VAEsselSparse(nn.Module):
         return h, self.mu(t), self.logvar(t).clamp(-30.0, 20.0)
 
     def decode(self, z, like):
-        """z：[N, c]，like：瓶颈坐标（tensor_stride = r_s）的 SparseTensor → 全分辨率占据 logit 的 SparseTensor。"""
+        """z: [N, c], like: bottleneck coordinates (tensor_stride = r_s) of SparseTensor → full-resolution occupancy logit of SparseTensor."""
         C = like.C; b = C[:, 0].long(); q = torch.div(C[:, 1:], self.rs, rounding_mode="floor")
         u = self.dec_tf(self.z_in(z) + sincos_pe(q, self.dim), b, q)
         y = _st(u, like)
@@ -227,7 +227,7 @@ class VAEsselSparse(nn.Module):
         return self.head(y)
 
     def enable_dec_ckpt(self):
-        """§82.42.61：解码端各残差块训练时做激活重算（反向时重算前向，不存中间激活）。参数、state_dict、前向数值不变。"""
+        """§82.44.61: During training of each residual block at the decoding end, recompute activations (recompute forward values during backward pass, do not store intermediate activations). Parameters, state_dict, and forward computation values remain unchanged."""
         for k in [0, 1, 2] + [3 + j for j in range(self.n_extra)]:
             getattr(self, f"r{k}").ckpt = True
 
@@ -238,7 +238,7 @@ class VAEsselSparse(nn.Module):
 
 
 def latent_tensor(q_list, z_list, rs, device):
-    """从存下的潜码重建瓶颈 SparseTensor：q_list 为每例瓶颈格坐标 [N_i, 3]（整数），z_list 为 [N_i, c]。"""
+    """Reconstruct bottleneck as SparseTensor: q_list are bottleneck grid coordinates [N_i, 3] (integers), z_list are [N_i, c]."""
     coords = ME.utils.batched_coordinates([torch.as_tensor(q, dtype=torch.int32) * rs for q in q_list], dtype=torch.int32, device=device)
     feats = torch.cat([torch.as_tensor(z, dtype=torch.float32) for z in z_list]).to(device)
     return ME.SparseTensor(feats, coordinates=coords, tensor_stride=rs, device=device)

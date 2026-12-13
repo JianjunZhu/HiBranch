@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
-"""E3 拓扑修正臂（ours_tf；EXPERIMENT_LOG E3 §82.42.140 预登记）：截桩子树叶数 m 的后验 = v3 精确后验 × 截桩信息的似然比（只用 Train 拟合）。
+"""E3 topology correction arm (ours_tf; EXPERIMENT_LOG E3 §82.42.140 pre-registered): posterior number of stub leaf nodes m = v3 exact posterior × likelihood ratio of stub information (fitted only on Train).
 
-动机（§82.42.138）：v3 只看拓扑、不知道截桩半径，补出的子树约为真值的 2.5–2.8 倍；拓扑取真值时 clDice_H 6.33（> nn 4.29）。
-做法（贝叶斯组合，不改 v3、不重训生成器）：
-  p_tf(m | 观测拓扑, 截桩特征 x) ∝ p_v3(m | 观测拓扑, 截桩非叶) · q(b(m) | x) / π(b(m))
-  b(m)：叶数分箱 {1, 2, 3–4, 5–8, 9–16, 17–32, 33–64, ≥ 65}；q(b | x)：每解剖一个多项逻辑回归（sklearn LogisticRegression，C = 1，标准化特征）；
-  π(b)：同一训练集的箱频率（q 的训练先验）——q / π 即「截桩特征对箱的似然比」，箱内各 m 不另加权（箱内形状仍由 v3 决定）。
-  训练样本：生成器训练集（outputs/repr/g1/split.json 的 train；不含 sel_ref 及其同组；Val / Test 不碰）每棵树中全部「内部分支且深度 ≥ 2」
-    （不加半径条件），目标 = 该分支子树的叶数分箱。π = 这一总体的箱频率，于是 q / π = p(x | 箱) / p(x) 是截桩特征的似然比；
-    v3 对一般内部结点的叶数先验 × 该似然比 = 带截桩半径信息的后验（切断规则的「细支」选择效应经半径特征进入）。
-    （第一版只在切断候选上拟合，q / π 只剩特征内的细微差别、选择效应被 π 抵消，CV 对数损失仅比箱频率好 0.01–0.09；读任何补全结果之前改为本版。）
-  特征 x（残缺树上同样可算，且不受删去远端细支的影响）：log s_b、log(s_b / s_b(父))、log(s_b / 本树最大 s_b)、深度（根 = 0）、
-    父分支的子数、截桩到根的弧长（r12n 曲线弦长之和，mm，取 log1p）。
-  一致性：残缺树上截桩特征取自其码库树（R12s_B4 码的 s_b、par，r12n 解码曲线），训练特征取自 Train 码库树的同一量。
-子命令：fit（CPU）→ outputs/e3/topofix/model.pkl、fit.json（每解剖：样本数、箱频率、5 折交叉验证对数损失 vs 只用箱频率）。
-接口：TF = load(); TF.logw(an, feats) → (8,) 箱的对数似然比；TF.logw_m(an, feats, ms) → 每个 m 的对数权重。解释器 nnunet_v4。
+Motivation (§82.42.138): v3 only considers topology and is unaware of stub radius; reconstructed subtrees are approximately 2.5–2.8 times the ground truth; when topology is used, clDice_H = 6.33 (> nn = 4.29).
+Method (Bayesian combination, no change to v3, no retraining of generator):
+  p_tf(m | Observe topology, stub feature x) ∝ p_v3(m) | Observe topology, stub not leaf) · q(b(m)) | x) / π(b(m))
+  b(m): leaf count bin {1, 2, 3–4, 5–8, 9–16, 17–32, 33–64, ≥ 65}; q(b | x): anatomy one multi-logistic regression (sklearn LogisticRegression, C = 1, standardized features);
+  π(b): box frequency (q's training prior) on the same training set — q / π is the "stub feature likelihood ratio" for the box; no weighting for individual m values within the box (box shape remains determined by v3).
+  Training sample: generator training set (train in outputs/repr/g1/split.json; excluding sel_ref and its group; Val / Test untouched) all 'internal branches' with depth ≥ 2 in each tree
+    (Without radius constraint), target = number of leaves in this branch subtree. π = frequency of this overall box, thus q / π = p(x) | stub feature likelihood ratio is p(x) / p(x);
+    v3 prior leaf count at general internal nodes × this likelihood ratio = posterior with stub radius information (cutting rule's "fine branching" selection effect enters via radius feature).
+    (Version 1 only fits on cut candidates; q/π retains only subtle differences within features, selection effects are canceled by π, CV log loss is only 0.01–0.09 better than box frequencies; read completion results from this version before any previous one
+  Feature x (applicable to incomplete trees as well, unaffected by removal of distal branches): log s_b, log(s_b / s_b(parent)), log(s_b / max s_b in this tree), depth (root = 0),
+    number of children of parent branch, arc length from stub to root (sum of chord lengths of r12n curve, mm, take log1p).
+  Consistency: stub features on incomplete trees are taken from their code bank tree (R12s_B4 code's s_b, par, r12n decoding curve), training features are taken from the same quantity in the Train code bank tree.
+subcommand: fit (CPU) → outputs/e3/topofix/model.pkl, fit.json (per anatomy: sample count, box frequency, 5-fold cross-validation log loss vs box frequency only).
+Interface: TF = load(); TF.logw(an, feats) → (8,) log-likelihood ratio of the box; TF.logw_m(an, feats, ms) → log-weight for each m. Interpreter nnunet_v4.
 """
 import json, pickle, sys
 from pathlib import Path
@@ -27,7 +27,7 @@ for _p in ("experiments/mixed/norad", "experiments/mixed", "experiments/spectral
     sys.path.insert(0, str(ROOT / _p))
 OUT = ROOT / "outputs/e3/topofix"
 BANK_TR = ROOT / "outputs/gen4/bank_R12s_B4/Train"
-EDGES = np.array([1, 2, 3, 5, 9, 17, 33, 65])                                         # 箱下沿
+EDGES = np.array([1, 2, 3, 5, 9, 17, 33, 65])                                         # bottom of box
 
 
 def bin_of(m):
@@ -35,7 +35,7 @@ def bin_of(m):
 
 
 def tree_feats(par, sb, z, an):
-    """码库树（码流编号）→ 每分支的特征 (n, 6)、深度、子数、子树叶数。"""
+    """Code bank tree (bitstream ID) → feature per branch (n, 6), depth, child count, child leaf count."""
     import r12n_common as RN
     par = np.asarray(par, np.int64); n = len(par); sb = np.asarray(sb, np.float64)
     dep = np.zeros(n, np.int64)
@@ -56,7 +56,7 @@ def tree_feats(par, sb, z, an):
 
 
 def candidates(par, sb, dep, nch):
-    """训练样本：内部分支且深度 ≥ 2（不加半径条件——半径信息由特征带入似然比；切断规则里的「半径低于中位数」正是 v3 不知道、要靠似然比补上的选择效应）。"""
+    """Training sample: internal branch with depth ≥ 2 (no radius condition—radius information is introduced via likelihood ratio; the "radius below median" cutoff in the pruning rule is exactly the selection effect that v3 originally lacked and is now corrected by the likelihood ratio)."""
     return np.nonzero((nch > 0) & (dep >= 2))[0]
 
 
@@ -107,5 +107,5 @@ def load():
 
 
 if __name__ == "__main__":
-    assert sys.argv[1:] == ["fit"], "用法：e3_topo_fix.py fit"
+    assert sys.argv[1:] == ["fit"], "Usage: e3_topo_fix.py fit"
     cmd_fit()

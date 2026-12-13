@@ -1,28 +1,28 @@
 #!/usr/bin/env python3
-"""G5 判定脚本（EXPERIMENT_LOG §82.42.70 预登记「G5 评估与判定协议」P0；设计稿 experiments/repr/g5_DESIGN.md §4–§5）。
-只读 Train（sel_ref、G1 训练集、Train 全部）；不读 Val / Test。本脚本不训练、不采样、不渲染。解释器：baselines（与 g4_eval gen-sel 同；scipy 版本写进输出）。
+"""G5 determination script (EXPERIMENT_LOG §82.42.70 Pre-registration "G5 Assessment and Determination Protocol" P0; design draft experiments/repr/g5_DESIGN.md §4–§5).
+Read only Train (sel_ref, G1 training set, Train all); do not read Val / Test. This script does not train, sample, or render. Interpreter: baselines (same as g4_eval gen-sel; scipy version written in output).
 
-子命令
-  ref-prep   参照侧的一次性量 → outputs/gen5/decide/ref_prep.json：
-             · R1′(sel_ref) 的 S6（= G1 render_select/gen_real_selref 的 cap 渲染，即 sel_ref 真实几何码经同一渲染器；tau_cc = 0，同 g4_eval gen-sel）；
-             · sel_ref 每例到该解剖全部 Train（排除自身）与到 G1 训练集的最近邻 CD（mm、去质心；= g1_eval.dist_to_train）；
-             · τ_copy（每解剖）= G0 R1 块（Train 病例：真实 vs R1 重建）往返 CD 的 p95，按 gen_eval.cmd_metrics 同式在 Train 上重算（不读任何 Val 文件）。
-  s9         一个生成目录的一个模式（如 u_sample）→ 每个样本到全部 Train / G1 训练集的最近邻 CD（无效样本记 NaN）、复制率 → --out JSON。
-             生成样本须已测量（g4_eval measure）；有未测的样本则拒绝（同 g1_eval.Ctx.assert_complete）。
-  decide     读清单（manifest JSON，格式见 MANIFEST_DOC）→ 姿态 / 布局层 NLL 选择、P3 框架内选择、P4 资格守门、P5 D 对 V、P5b 对现任
-             → --out 目录下 decision.json / decision.md。--stage val：P6（Val 只读一次），不选择、不守门，只报整链比较（R15）。
+Subcommands
+  ref-prep   unilateral reference quantity → outputs/gen5/decide/ref_prep.json:
+             S6 for R1′(sel_ref): render the reference geometry codes with the same cap renderer as G1 render_select/gen_real_selref, with tau_cc = 0 as in g4_eval gen-sel;
+             · sel_ref: for each case, compute distance to all anatomy train (excluding itself) and to nearest neighbor in G1 training set (mm, decentered; = g1_eval.dist_to_train);
+             · τ_copy (per anatomy) = G0 R1 block (Train case: true vs R1 reconstruction) p95 round-trip CD, recalculated on Train using the same formula as in gen_eval.cmd_metrics (no Val files read).
+  s9: a pattern for generating a directory (e.g., u_sample) → nearest neighbor CD from each sample to the entire Train / G1 training set (NaN for invalid samples), replication rate → --out JSON.
+             Sample generation requires prior measurement (g4_eval measure); reject if any sample is unmeasured (same as g1_eval.Ctx.assert_complete).
+  decide → read manifest JSON (format see MANIFEST_DOC) → posture/layout layer NLL selection, P3 framework selection, P4 qualification validation, P5 D vs V, P5b vs incumbent
+             → --out directory decision.json / decision.md. --stage val: P6 (Val read only once), no selection, no validation, only report chain comparison (R15).
 
-判定口径（逐条对应 §82.42.70；未写明处的取法见 RESOLUTIONS，同样写进冻结文件）：
-  L2 主键   condT 每例 M 个样本的能量分数（g5_eval_l2 eval 的 per_case.ES，mm）；4 个主解剖（airway、pulmonary、coronary、liver）按例数加权
-            = 这 4 个解剖全部病例的 ES 简单平均；技能分 = 1 − ES / ES_现任（同一组病例）；配对 Wilcoxon（按例，4 个主解剖合并，双侧 α = 0.05）。
-  整链主键  每个种子一个值：4 个主解剖 |P1a − 50| 的等权平均（P1a 取 g4_eval gen-sel 的 <解剖>.json[<集合>].P1a.acc）。
-  小解剖守门 cerebral、aorta、mesenteric 各自 |P1a − 50|：种子均值 − 现任种子均值 ≤ 2 × 合并种子标准差（合并 SD = √(((n1−1)s1² + (n2−1)s2²)/(n1+n2−2))）。
-  1-SE      每个配置 ≥ 2 个种子，每种子一个 L2 主键；最优 = 均值最小；候选 = 均值 ≤ 最优均值 + 最优的种子标准误；候选中取「非简单档个数」最少者，
-            并列取均值小者（简单档：λ_abs = 0、η = 0、温度 1）。
-  D 对 V    7 对 7 双侧 Mann–Whitney U（精确），U = min(U1, U2) ≤ 8 为显著；Cliff δ = P(D > V) − P(D < V)（主键越小越好，δ < 0 偏向 D）；
-            均值差（D − V）的种子自助 95% 区间（各臂种子有放回重抽，B = 10000，种子 20261022）；L2 门：胜者在 L2 上不得显著更差。
-  现任对照  胜者（或按 L2 点估计取的主框架）对现任：整链 U ≤ 8 且均值更小、L2 配对 Wilcoxon p < 0.05 且 ES 更小、小解剖守门全过 → G5 优于现任；
-            否则 G5 记负结果（生成保留 G4，换 v3 拓扑）。
+Determine protocol (item by item corresponding to §82.42.70; for unspecified cases, refer to RESOLUTIONS, and include in the freeze file):
+  L2 primary key: condT, energy fraction of M samples per case (g5_eval_l2 eval's per_case.ES, mm); 4 main anatomy (airway, pulmonary, coronary, liver) weighted by case count
+            = Simple average of ES across 4 anatomies for all cases; skill score = 1 − ES / ES_current (same group of cases); paired Wilcoxon (by case, 4 main anatomies combined, two-sided α = 0.05).
+  Primary key for the entire chain: one value per seed: 4 main anatomies |P1a − 50| equal-weight average (P1a takes g4_eval gen-sel's <anatomy>.json[<set>].P1a.acc).
+  validation check anatomy cerebral, aorta, mesenteric each |P1a − 50|: mean_seed − current_mean_seed ≤ 2 × combined_seed_std_dev (combined_std_dev = √(((n1−1)s1² + (n2−1)s2²)/(n1+n2−2))).
+  1-SE: each configuration ≥ 2 seeds, one L2 primary key per seed; optimal = minimum mean; candidates = mean ≤ optimal mean + optimal seed SE; select candidate with fewest non-simple tiers,
+            Take the average of the smaller values (simple tier: λ_abs = 0, η = 0, temperature 1).
+  D vs V: 7 vs 7 bilateral Mann–Whitney U (exact), U = min(U1, U2) ≤ 8 is significant; Cliff δ = P(D > V) − P(D < V) (smaller key is better, δ < 0 indicates bias toward D);
+            Bootstrap 95% CI of mean difference (D − V) (with replacement across arms, B = 10000, seed 20261022); L2 gate: winner not significantly worse on L2.
+  Current control vs. winner (or L2-point-estimated main frame): entire chain U ≤ 8 and smaller mean, L2 paired Wilcoxon p < 0.05 and smaller ES, small anatomy validation passed throughout → G5 superior to current;
+            Otherwise G5 records negative result (retain G4, switch v3 topology).
 """
 import argparse, hashlib, json, math, os, sys, time
 from pathlib import Path
@@ -48,83 +48,83 @@ SIMPLE = dict(lambda_abs=0, eta=0, l_temp=1.0)
 GLOBAL_L2 = ("ES", "nna_centred", "nna_rigid", "cross_W1", "sibling_absdiff", "split_geo_vol_W1")
 
 PROTOCOL = dict(
-    source="EXPERIMENT_LOG §82.42.70（预登记，2026-10-22 13:5x）；设计稿 experiments/repr/g5_DESIGN.md v1 §4–§5",
+    source="EXPERIMENT_LOG §82.42.70 (pre-registered, 2026-10-22 13:5x); design draft experiments/repr/g5_DESIGN.md v1 §4–§5",
     seeds=dict(select=list(SEEDS_SELECT), final=list(SEEDS_FINAL), val=list(SEEDS_VAL),
-               rule="第 i 例的种子 = SEED_BASE + 100000·s + i；D、V、现任共用同一供体 / 分层流",
-               seed_base="g0_common.SEED_BASE[阶段]：Train（选择与判定，s ∈ {0..6} ∪ {100..106}）用 'tau' = 0；Val（s ∈ {200..206}）用 'val' = 1,000,000",
-               m_samples="condT 每例 M = 4 个样本：第 m 个（m = 0..3）的种子 = SEED_BASE + 100000·s + 10000·m + i（i < 10000；m = 0 即原规则）"),
+               rule="Case i seed = SEED_BASE + 100000·s + i; D, V, current share the same donor / stratified flow",
+               seed_base="g0_common.SEED_BASE[phase]: Train (selection and decision, s ∈ {0..6} ∪ {100..106}) use ’tau’ = 0; Val (s ∈ {200..206}) use ’val’ = 1,000,000",
+               m_samples="condT each case M = 4 samples: seed of the m-th (m = 0..3) = SEED_BASE + 100000·s + 10000·m + i (i < 10000; m = 0 follows original rule)"),
     knob_layer_table={
-        "L1": "无旋钮（拓扑层 = 冻结的 v3 独立版，τ = 1）",
-        "pose_layout": "p(t, o | a, d) 与多根布局模型按 sel_ref 负对数似然选（模型族各 ≤ 2 档）",
-        "L2": "λ_abs ∈ {0, 1}；采样旋钮各 1 个、2 档（D：η ∈ {0, 1}；V：l 温度 ∈ {1, 0.85}）；按 L2 主键选，≥ 2 个种子，1-SE 规则偏向简单档（λ_abs = 0、η = 0、温度 1）",
-        "global_arm": "A0 / A1 / A2 按设计稿 §1.5 的保留规则（≥ 7 个种子）",
-        "fixed": "表外一律固定（拓扑 τ = 1、g 温度 = 1）"},
-    L2_key=f"condT（各例真实拓扑与自身位姿；A2 的 g 由自归一化重要性采样从 p(g | N, T, a, d) 取，K = 256）下每例 M = {M_PREREG} 个样本的能量分数，"
-           "按 4 个主解剖的例数加权平均，对现任的技能分 1 − ES/ES_现任；配对 Wilcoxon（按例）",
-    chain_key="4 个主解剖平均 |P1a − 50|（每个种子一个值）；脑、主动脉、肠系膜作守门（种子均值不得比现任差 2 个合并种子标准差以上）",
-    gates=dict(S6="有效率 S6(+V6) ≥ 0.8 × R1′(sel_ref)", J4="复制率 ≤ 10 %（到全部 Train，τ_copy）且最近邻比（生成→G1 训练集中位 ÷ sel_ref→G1 训练集中位）≥ 0.5",
-               data_copy="生成→G1 训练集最近邻 CD 不小于 sel_ref→G1 训练集：单侧 Mann–Whitney（备择：生成更小）不显著（α = 0.05）",
-               g_space="A2 的 g 空间最近邻比 ≥ 0.8", maturity_V="V：不含自由比特的 ELBO 有限且下降、主动单元 ≥ 50 %（另 A2 的 g 探针）",
-               g_intervention="D / A2 的 g 干预响应", immature="因不成熟而不合格记 INCOMPLETE，不算对方赢"),
+        "L1": "No settings (topology layer = frozen v3 standalone, τ = 1)",
+        "pose_layout": "p(t, o | a, d) Negative log-likelihood selection of multi-root layout model (model family with ≤ 2 tiers) by sel_ref",
+        "L2": "λ_abs ∈ {0, 1}; sampling settings: 1 each, 2 tiers (D: η ∈ {0, 1}; V: l temperature ∈ {1, 0.85}); select L2 main key, ≥2 seeds, 1-SE rule favors simple tier (λ_abs = 0, η = 0, temperature 1)",
+        "global_arm": "A0 / A1 / A2 follow the retention rules as specified in §1.5 of the design draft (≥ 7 seeds)",
+        "fixed": "Externally fixed (topology τ = 1, g temperature = 1)"},
+    L2_key=f"condT (pose of each case; A2’s g is sampled from p(g via self-normalized importance sampling)| N, T, a, d) sampled, K = 256) per case M = {M_PREREG} energy fraction of a sample, "
+           "Weighted average by number of cases across 4 main anatomy groups: current skill score 1 − ES/ES_current; paired Wilcoxon (by case)",
+    chain_key="4 main anatomy averages |P1a − 50|(Each seed has a value); brain, aorta, mesenteric arteries undergo validation (seed mean must not be worse than current by more than 2 combined seed standard deviations)",
+    gates=dict(S6="Efficiency S6(+V6) ≥ 0.8 × R1′(sel_ref)", J4="Copy rate ≤ 10% (to all Train, τ_copy) and nearest neighbor ratio (generated→G1 median in training set ÷ sel_ref→G1 median in training set) ≥ 0.5",
+               data_copy="Generate → G1 training set nearest neighbor CD not less than sel_ref → G1 training set: one-sided Mann–Whitney (alternative: generated smaller) not significant (α = 0.05)",
+               g_space="A2’s g-space nearest neighbor ratio ≥ 0.8", maturity_V="V: ELBO is finite and decreasing, active units ≥ 50% (additional A2 g-probe)",
+               g_intervention="D / A2’s g intervention response", immature="Mark as INCOMPLETE due to immaturity; does not count as opponent’s win"),
     thresholds=dict(S6_ratio=0.8, copy_rate_max=10.0, nn_ratio_min=0.5, g_nn_ratio_min=0.8, active_units_min=0.5, alpha=ALPHA,
                     mw_7v7_U_crit=U_CRIT_7v7, small_guard_k_pooled_sd=2.0, one_se=1.0, min_seeds_select=2, min_seeds_global=7, n_seeds_final=7,
                     M=M_PREREG, boot_B=BOOT_B, boot_seed=BOOT_SEED),
-    D_vs_V="两框架各自冻结的最佳配置，在 7 个全新种子上算整链主键；双侧 Mann–Whitney U（7 对 7，U ≤ 8 显著），报 Cliff δ、均值差的种子区间；"
-           "L2 主键配对 Wilcoxon 作门（胜者不得在 L2 上显著更差）。不显著 → 记「无显著差别」，主框架按 L2 主键的点估计取（并注明 NOT VERIFIED）",
-    incumbent="现任 = G4 冻结几何 / 表面（B3、14k、DDIM 50）+ 冻结 v3 拓扑 + 供体位姿；同一协议下 7 个种子（兼作噪声标定）。G5 胜者须在整链主键与 L2 主键上都显著优于现任，"
-              "否则 G5 记负结果，生成保留 G4（换 v3 拓扑）",
-    val="冻结全部后读一次；D、V、现任同用 7 个种子（s ∈ {200..206}）、同一脚本；证据等级 5，注明「Val 已被适应性复用（第 9 次生成读）」；Val 不改变选择，反转如实报告。Test 何时读由用户决定",
-    bits="只报上界，不进任何选择或判定")
+    D_vs_V="The optimal freezing configuration for each framework was evaluated on 7 new seeds for full chain primary keys; bilateral Mann–Whitney U (7 pairs, U ≤ 8 significant), reporting Cliff δ and mean difference with seed intervals; "
+           "L2 key pairing Wilcoxon test (winner cannot be significantly worse at L2). Not significant → record ’no significant difference’; main frame uses point estimate from L2 key (note NOT VERIFIED)",
+    incumbent="Current = G4 frozen geometry / surface (B3, 14k, DDIM 50) + frozen v3 topology + donor pose; 7 seeds under the same protocol (also serving as noise calibration). G5 winner must significantly outperform the current on both the main key of the entire chain and the L2 main key, "
+              "Otherwise G5 records negative result, generate retained G4 (swap v3 topology)",
+    val="Freeze all then read once; D, V, current use 7 seeds (s ∈ {200..206}), same script; evidence level 5, note ’Val has been adaptively reused (9th generation read)’; Val does not alter selection, reverse report faithfully. Test reading time decided by user",
+    bits="Only report the upper bound, no selection or judgment entered")
 
 RESOLUTIONS = [
-    "R1 L2 主键的「例数加权」= 4 个主解剖全部病例 ES（mm，非 ES/尺度）的简单平均；ES/尺度只作次读数。",
-    "R2 种子与 M 的关系：一个「种子」s 是一次 condT 运行，内含每例 M = 4 个样本（第 m 个的种子 = SEED_BASE + 100000·s + 10000·m + i）；"
-    "1-SE 的标准误 = 各种子 L2 主键的样本标准差 / √种子数。SEED_BASE 取 g0_common.SEED_BASE：Train 阶段 'tau' = 0，Val 'val' = 1,000,000。",
-    "R3 某例 M 个样本部分失败时，ES 用成功的样本算（g5_eval_l2 原样）；全部失败的例不进 ES。配对比较取两臂都有 ES 的病例交集，丢弃数逐臂报告；"
-    "失败率由 S6 守门管。M < 4 的病例数记为协议偏离（干跑 M = 1 时必然出现）。",
-    "R4 多个 L2 种子时，配对 Wilcoxon 的每例值 = 该例在各种子上 ES 的平均；4 个主解剖的病例合并成一次检验。",
-    "R5 守门对 4 个主解剖逐个判，任一主解剖不过即该守门不过；小解剖只描述。多种子时：S6 取种子均值；复制率取种子均值；最近邻中位取合并样本；"
-    "数据复制检验逐种子做单侧 Mann–Whitney，种子间 p 的中位 < 0.05（即过半种子显著）记为不过。",
-    "R6 R1′(sel_ref) = G1 的 render_select/gen_real_selref（sel_ref 真实几何码，cap 渲染器）；S6 用 tau_cc = 0（同 g4_eval gen-sel）。"
-    "它不是 G4 / G5 的渲染链（G4 链没有 sel_ref 的真实码渲染），这一点在输出里注明。",
-    "R7 τ_copy 按 G0 原定义（R1 块往返 CD 的 p95）在 Train 病例上重算；这些病例全部属于 Train（R1 块的 uid 全在 Train）。",
-    "R8 g 干预响应、g 探针的阈值预登记里没有给出：本脚本只读取输入 JSON 的布尔结论（g_intervention_ok / g_probe_ok），该判据须在读之前另行预登记；"
-    "要求该守门的臂（D 的 A2 臂：g 干预；V 的 A2 臂：g 探针；所有 A2 臂：g 空间比；所有 V 臂：成熟度）缺输入时记 MISSING（不合格、按 INCOMPLETE 处理），"
-    "不要求的臂记「不适用」。「ELBO 下降」= 全部有限且最后一个值 < 第一个值（序列为不含自由比特的负 ELBO 或 ELBO 损失，越小越好）。",
-    "R9 P3 → P4 按设计稿顺序：先在框架内按 L2 选出冻结配置，再对它做资格守门；选出的配置不合格时不回头改选，该框架记不合格（成熟度原因记 INCOMPLETE）。",
-    "R10 全局臂保留规则（§1.5）里「全局 L2 指标」取 g5_eval_l2 的 6 项树级量：ES 均值、|L2-1NNA 去质心 − 50|、|L2-1NNA 刚性 − 50|、穿插 W1、兄弟同侧 |Δ|、"
-    "主分叉外框体积占比 W1（均越小越好）；「超出噪声带」= 按种子配对的 Wilcoxon 双侧 p < 0.05 且配对差中位方向更好；"
-    "「不变差」= 逐分支 W1/IQR 均值在任何主解剖上都没有显著变差（同一检验），L1 因拓扑共用而不适用，复制率在选择阶段（condT）不适用、由 P4 的 J4 查。"
-    "A1、A2 都保留时按 1-SE 在两者间取（A1 视为更简单）。",
-    "R11 D 对 V 显著但胜者在 L2 上显著更差 → 记「冲突，无胜者」，主框架按 L2 点估计取并注明 NOT VERIFIED（与不显著同一处理）。"
-    "一方因成熟度不合格 → 结论 INCOMPLETE，不判对方赢；一方因其他守门不合格 → 另一方因资格成为主框架（不是显著胜出）。",
-    "R12 小解剖守门只在对现任时用（P5b）；D 对 V 时只描述。现任本身不过守门（它是参照），其 S6 / J4 只描述。",
-    "R13 均值差的种子区间 = 各臂种子有放回重抽（B = 10000、种子 20261022）的百分位 95% 区间；Cliff δ = P(A > B) − P(A < B)。",
-    "R15 Val 阶段（--stage val）：种子 s ∈ {200..206}；不做 P3 / P4（冻结配置与 Train 阶段守门结论由清单 frozen / train_gate_status 给出）；整链主键用 g4_eval gen-val 式输出"
-    "（参照 = Val，同样的 <解剖>.json[<集合>].P1a.acc）；L2 套件只在 Train sel_ref 上实现，Val 阶段 L2 不适用；结论只报告，不改变选择。",
-    "R16 condT 的 M = 4 个样本以 4 个生成目录（每个 m 一个，按 m 顺序）传给 g5_eval_l2 eval --gen-dir；所有臂（含现任）同一种传法。"
-    "原因：多目录时点云抽样种子取「sid@目录序号」，与单目录不同，L2-1NNA 会有抽样级差异（ES 不受影响，逐位相同）。",
-    "R14 Mann–Whitney 用 scipy.stats.mannwhitneyu(method='exact', alternative='two-sided')，U = min(U1, n1·n2 − U1)；7 对 7 时以 U ≤ 8 判显著"
-    "（等价于精确双侧 p ≤ 0.038）；种子数不是 7 对 7 时（只在干跑出现）改用精确 p < 0.05 并注明。",
+    "R1 L2 ’case-weighted’ = simple average of 4 main anatomy cases’ ES (mm, not ES/scale); ES/scale used only for secondary reading.",
+    "R2 Relationship between seed and M: a seed s is a single condT run containing four samples per example M = 4, where the seed of the m-th sample is SEED_BASE + 100000·s + 10000·m + i; "
+    "SE of 1-SE = sample standard deviation of L2 primary keys per seed / √number of seeds. SEED_BASE is taken from g0_common.SEED_BASE: Training phase ’tau’ = 0, Validation phase ’val’ = 1,000,000.",
+    "R3 When M samples partially fail in a case, ES is calculated using successful samples (g5_eval_l2 original); cases with all failures are excluded from ES. Paired comparison takes the intersection of cases with ES in both arms; failure counts are reported per arm; "
+    "Failure rate is validated by S6 gate. Number of cases with M < 4 is recorded as protocol deviation (dry run M = 1 necessarily occurs).",
+    "R4 When multiple L2 seeds exist, paired Wilcoxon value per case = average ES across seeds for that case; 4 main anatomy cases combined into one test.",
+    "R5 validation checks each of the 4 main anatomies sequentially; if any main anatomy fails, the validation fails; minor anatomies are only described. When multiple seeds are present: S6 takes the seed mean; replication rate takes the seed mean; nearest neighbor median takes the merged sample; "
+    "Data replication check performed sequentially by seed using one-sided Mann–Whitney; if the median p value among seeds < 0.05 (i.e., more than half of seeds significant), record as not passed.",
+    "R6 R1′(sel_ref) = G1’s render_select/gen_real_selref (sel_ref true geometry code, cap renderer); S6 uses tau_cc = 0 (same as g4_eval gen-sel)."
+    "It is not part of the G4/G5 rendering chain (the G4 chain does not render with sel_ref real code), noted in the output.",
+    "R7 τ_copy recompute according to G0 original definition (R1 block’s p95 for CD round trip) on Train cases; all these cases belong to Train (all uid of R1 block are in Train).",
+    "Criterion not specified in g intervention response or g probe threshold pre-registration: this script only reads the boolean conclusions (g_intervention_ok / g_probe_ok) from input JSON; the criterion must be pre-registered before reading; "
+    "Validation check for arm (D’s A2 arm: g intervention; V’s A2 arm: g probe; all A2 arms: g spatial ratio; all V arms: maturity) marks as MISSING if input is missing (incomplete), "
+    "Arm is ’not applicable’. ’ELBO decrease’ = all finite and last value < first value (sequence of negative ELBO or ELBO loss without free bits, lower is better).",
+    "R9 P3 to P4: select a configuration by L2 within each framework, freeze it and check eligibility. Do not reselect on failure. Mark immature runs INCOMPLETE.",
+    "Global arm retention rule (§1.5) in R10: ’Global L2 indicator’ takes 6 tree-level quantities from g5_eval_l2: ES mean, |L2-1NNA uncenter - 50|, |L2-1NNA Rigid - 50|, Interleave W1, sibling same side |Δ|, "
+    "Main branch outer frame volume proportion W1 (the smaller, the better); ’Beyond noise band’ = paired Wilcoxon two-sided p < 0.05 and median direction of difference favoring the seed pair; "
+    "’’No significant variation’ = gradual branch W1/IQR mean shows no significant variation across any primary anatomy (same test), L1 is inapplicable due to topological sharing, replication rate is inapplicable at selection stage (condT) and determined by P4’s J4 check."
+    "When both A1 and A2 are retained, select 1-SE between them (consider A1 as simpler).",
+    "R11 D shows significant effect on V but winner is significantly worse on L2 → record ’conflict, no winner’, main framework takes L2 point estimate and annotate NOT VERIFIED (same as non-significant treatment)."
+    "One side fails maturity qualification → conclusion INCOMPLETE, opponent not declared winner; one side fails other validation → the other side gains eligibility as main framework (not significant victory).",
+    "R12 Anatomy validation applies only during current term (P5b); D to V applies only for description. Current term itself is only a reference; its S6/J4 is only described.",
+    "R13 Mean difference seed interval = percentile 95% interval from with-replacement resampling (B = 10000, seed 20261022) of arm seeds; Cliff δ = P(A > B) − P(A < B).",
+    "R15 Val stage (--stage val): seed s ∈ {200..206}; no P3/P4; freeze config and train stage validation decisions given by frozen / train_gate_status; primary key of the chain output via g4_eval gen-val formula"
+    "(Reference = Val, same <anatomy>.json[<collection>].P1a.acc); L2 suite is only implemented on Train sel_ref, L2 is not applicable during Val; conclusion is reported but does not alter selection.",
+    "R16 condT’s M = 4 samples with 4 generation directories (one per m, in m order) passed to g5_eval_l2 eval --gen-dir; all arms (including current) use the same transmission method."
+    "Reason: When multiple directories are involved, the point cloud sampling seed uses ’sid@directory_index’, differing from the single directory case, leading to sampling level variations in L2-1NNA (ES is unaffected as bits remain identical).",
+    "R14 Mann–Whitney using scipy.stats.mannwhitneyu(method=’exact’, alternative=’two-sided’), U = min(U1, n1·n2 − U1); significant when U ≤ 8 for 7 vs. 7"
+    "(Equivalent to exact two-sided p ≤ 0.038); when seed number is not 7 vs 7 (only in dry run) use exact p < 0.05 and note.",
 ]
 
-MANIFEST_DOC = """清单（JSON）：
-{ "label": str, "synthetic": bool, "incumbent": "<配置名>",
-  "configs": { "<配置名>": {
+MANIFEST_DOC = """{"list":[]}:
+{ "label": str, "synthetic": bool, "incumbent": "<configuration name>" }
+  "configs": { "<config name>": {
       "framework": "D" | "V" | "incumbent" | "standin",
       "global_arm": "A0" | "A1" | "A2",
       "knobs": {"lambda_abs": 0|1, "eta": 0|1 (D), "l_temp": 1|0.85 (V)},
-      "select": { "<s>": {"l2": "<g5_eval_l2 eval 的 JSON>"} , ... },            # 选择种子 s ∈ {0..6}
-      "final":  { "<s>": {"chain": "<gen-sel 输出目录>", "chain_set": "g4_sample", "gen_dir": "<生成目录，可选，用于核对分层流>",
-                          "s9": "<g5_decide s9 的 JSON>", "l2": "<g5_eval_l2 JSON，可选>"} , ... },   # 判定种子 s ∈ {100..106}
+      "select": { "<s>": {"l2": "<g5_eval_l2 eval JSON>"} , ... },            # selection seed s ∈ {0..6}
+      "final": { "<s>": {"chain": "<gen-sel output directory>", "chain_set": "g4_sample", "gen_dir": "<generation directory, optional for layer stream verification>"},
+                          "s9": "<g5_decide s9's JSON>", "l2": "<g5_eval_l2 JSON, optional>"} , ... },   # decision for seed s ∈ {100..106}
       "extra": {"g_nn_ratio": float, "elbo_nofb": [..], "active_units_frac": float, "g_probe_ok": bool, "g_intervention_ok": bool} } },
-  "pose_layout_nll": {"pose": {"<模型>": sel_ref NLL, ...}, "layout": {...}},          # 可选；各 ≤ 2 档，取最小
-  "frozen": {"D": "<配置名>", "V": "<配置名>"}, "train_gate_status": {"D": "ELIGIBLE", ...}, "main_framework": "D" | "V" }
-                                                                        # 后三项只在 --stage val 时用（判定种子换成 s ∈ {200..206}）"""
+  "pose_layout_nll": {"pose": {"<model>": sel_ref NLL, ...}, "layout": {...}},          # optional; each ≤ 2 tiers, take minimum
+  "frozen": {"D": "<config_name>", "V": "<config_name>"}, "train_gate_status": {"D": "ELIGIBLE", ...}, "main_framework": "D" | "V" }
+                                                                        # The last three items are only used when --stage val (determine seed changed to s ∈ {200..206})"""
 
 
 # =================================================================================================
-# 通用
+# General
 # =================================================================================================
 def sha(p):
     return hashlib.sha256(Path(p).read_bytes()).hexdigest()
@@ -163,7 +163,7 @@ def scipy_ver():
 
 
 # =================================================================================================
-# ref-prep / s9（baselines 解释器；用 g1_eval 的测量索引与 dist_to_train）
+# ref-prep / s9 (baselines interpreter; using g1_eval measurement indices and dist_to_train)
 # =================================================================================================
 def _ctx():
     import g1_eval as V
@@ -173,7 +173,7 @@ def _ctx():
 
 
 def nn_rows(V, c, keys, an, workers):
-    """→ (d_all, d_g1)：每个条目到该解剖全部 Train（排除自身）/ 只到 G1 训练集的最近邻 CD；无效条目 NaN。同 g12_eval.s9_of。"""
+    """→ (d_all, d_g1): distance from each entry to the nearest neighbor in the entire anatomy training set (excluding itself) / nearest neighbor in G1 training set; NaN for invalid entries. Same as g12_eval.s9_of."""
     import g0_common as G
     tr_all = G.by_anat("Train")[an]; g1tr = set(jload(OUT1 / "split.json")["train"][an]); col_g1 = np.array([u in g1tr for u in tr_all])
     Dt = V.dist_to_train(c, keys, tr_all, workers)
@@ -193,20 +193,20 @@ def s9_summary(d_all, d_g1, tcopy):
 def cmd_ref_prep(a):
     V, E, G = _ctx(); c = V.Ctx(); s = G.load_subsets(); bl = E.load_blocks(); t0 = time.time()
     kr = c.add("rsel", "cap", OUT1 / "render_select/meas", [OUT1 / "render_select/gen_real_selref"])
-    out = dict(section="G5 P0 ref-prep（§82.42.70）：R1′(sel_ref) 的 S6、sel_ref 到 Train 的最近邻 CD、τ_copy（Train 上重算）", by_anat={},
-               r1p_source="outputs/repr/g1/render_select/gen_real_selref（sel_ref 真实几何码，cap 渲染器；G1 时期，非 G4 / G5 渲染链）；S6 用 tau_cc = 0（同 g4_eval gen-sel）",
+    out = dict(section="G5 P0 reference preparation: recompute nearest-neighbor CD and τ_copy on Train", by_anat={},
+               r1p_source="outputs/repr/g1/render_select/gen_real_selref (sel_ref real geometry code, cap renderer; G1 period, not G4 / G5 rendering chain); S6 uses tau_cc = 0 (same as g4_eval gen-sel)",
                script_sha256=sha(__file__), scipy=scipy_ver())
     tr = G.by_anat("Train")
     for an in a.anat.split(","):
         t1 = time.time(); n = len(s["sel_ref"][an]); keys = [f"real_{an}_t1_{i:04d}" for i in range(n)]
         c.assert_complete({"R1p": [(kr, k) for k in keys]}, an)
-        recs = [c.rec[kr][k] for k in keys]                              # 真实渲染记录的 donor = 该 sel_ref 病例本身
-        assert [r.get("donor") for r in recs] == list(s["sel_ref"][an]), f"{an}：R1′ 记录与 sel_ref 顺序不一致"
+        recs = [c.rec[kr][k] for k in keys]                              # The donor of true rendering record = this sel_ref case itself
+        assert [r.get("donor") for r in recs] == list(s["sel_ref"][an]), f"{an}: R1′ records inconsistent order with sel_ref"
         s6 = E.validity_cascade(c.store, kr, keys, c.rec[kr], c.lim, 0.0)
-        # τ_copy：R1 块（Train 病例）真实 vs R1 重建 的 CD 的 p95（= gen_eval.cmd_metrics 的 _s9.tau_copy 同式）
+        # τ_copy: R1 block (Train case) true vs R1 reconstructed CD p95 (= gen_eval.cmd_metrics._s9.tau_copy)
         trs = set(tr[an]); rt = []
         for r in bl["r1"][an]:
-            assert r["uid"] in trs, f"R1 块病例 {r['uid']} 不在 Train"
+            assert r["uid"] in trs, f"R1 block case {r['uid']} Not in Train"
             x, y = c.store.get("real", r["uid"]), c.store.get("r1", r["uid"])
             if x is not None and y is not None and bool(x["ok"]) and bool(y["ok"]):
                 rt.append(E.cd_pair(E.ok_cloud(x, "pc"), E.ok_cloud(y, "pc")))
@@ -215,7 +215,7 @@ def cmd_ref_prep(a):
         out["by_anat"][an] = dict(n_sel_ref=n, S6_R1p=s6, tau_copy=tcopy, n_roundtrip=len(rt), n_train=ntr, n_g1train=ng1,
                                   sel_ref=dict(uid=list(s["sel_ref"][an]), d_all=d_all.tolist(), d_g1=d_g1.tolist(), **s9_summary(d_all, d_g1, tcopy)),
                                   sec=round(time.time() - t1, 1))
-        print(an, "S6(+V6)", round(s6["+V6"], 2), "τ_copy", round(tcopy, 4), "sel_ref nn_g1 中位", round(out["by_anat"][an]["sel_ref"]["nn_g1train_median"], 3),
+        print(an, "S6(+V6)", round(s6["+V6"], 2), "τ_copy", round(tcopy, 4), "sel_ref nn_g1 median", round(out["by_anat"][an]["sel_ref"]["nn_g1train_median"], 3),
               f"{time.time() - t1:.0f}s", flush=True)
     old = jload(REF_PREP)["by_anat"] if REF_PREP.exists() else {}
     out["by_anat"] = {**old, **out["by_anat"]}; out["wall_s"] = round(time.time() - t0, 1); out["time"] = time.strftime("%Y-%m-%d %H:%M:%S")
@@ -225,7 +225,7 @@ def cmd_ref_prep(a):
 def cmd_s9(a):
     V, E, G = _ctx(); c = V.Ctx(); rp = jload(REF_PREP)["by_anat"]; t0 = time.time()
     kd = c.add(a.name, f"u_{a.mode}", Path(a.gen_dir) / "meas", [Path(a.gen_dir)]); rec = c.rec[kd]
-    out = dict(section="G5 P0 s9：生成样本到 Train 的最近邻 CD（复制率 / J4 / 数据复制检验的输入）", gen_dir=str(a.gen_dir), mode=a.mode, by_anat={},
+    out = dict(section="G5 P0 s9: Generate sample nearest neighbor CD (replication rate / J4 / data replication check input)", gen_dir=str(a.gen_dir), mode=a.mode, by_anat={},
                script_sha256=sha(__file__), ref_prep_sha256=sha(REF_PREP))
     for an in a.anat.split(","):
         sids = sorted(k for k, r in rec.items() if r.get("an") == an)
@@ -236,23 +236,23 @@ def cmd_s9(a):
         d_all, d_g1, _, _ = nn_rows(V, c, keys, an, a.workers); tc = rp[an]["tau_copy"]
         out["by_anat"][an] = dict(sid=sids, stratum=[rec[k].get("stratum") for k in sids], donor=[rec[k].get("donor") for k in sids],
                                   pre_ok=valid_pre, d_all=d_all.tolist(), d_g1=d_g1.tolist(), tau_copy=tc, **s9_summary(d_all, d_g1, tc))
-        print(an, len(sids), "copy", round(out["by_anat"][an]["copy_rate"], 2), "nn_g1 中位", round(out["by_anat"][an]["nn_g1train_median"], 3), flush=True)
+        print(an, len(sids), "copy", round(out["by_anat"][an]["copy_rate"], 2), "nn_g1 median", round(out["by_anat"][an]["nn_g1train_median"], 3), flush=True)
     out["wall_s"] = round(time.time() - t0, 1); out["time"] = time.strftime("%Y-%m-%d %H:%M:%S"); jdump(a.out, out); print("→", a.out)
 
 
 # =================================================================================================
-# 统计件
+# Count part
 # =================================================================================================
 def mw_two_sided(x, y):
-    """双侧 Mann–Whitney：→ dict(U = min(U1, U2), U1, p_exact, sig)。7 对 7 时 sig ⇔ U ≤ 8；否则 sig ⇔ p < α（R14）。"""
+    """Two-sided Mann–Whitney: → dict(U = min(U1, U2), U1, p_exact, sig). For 7 vs. 7, sig ⇔ U ≤ 8; otherwise, sig ⇔ p < α (R14)."""
     from scipy.stats import mannwhitneyu
     x, y = np.asarray(x, float), np.asarray(y, float); n1, n2 = len(x), len(y)
     ties = len(np.unique(np.r_[x, y])) < n1 + n2
     r = mannwhitneyu(x, y, alternative="two-sided", method="asymptotic" if ties else "exact")
     U1 = float(r.statistic); U = min(U1, n1 * n2 - U1)
     sig = (U <= U_CRIT_7v7) if (n1 == 7 and n2 == 7) else bool(r.pvalue < ALPHA)
-    return dict(U=U, U1=U1, n1=n1, n2=n2, p=float(r.pvalue), method="asymptotic（有并列）" if ties else "exact",
-                rule="7 对 7：U ≤ 8" if (n1 == 7 and n2 == 7) else f"非 7 对 7（{n1} 对 {n2}）：p < {ALPHA}（只在干跑出现）", sig=bool(sig))
+    return dict(U=U, U1=U1, n1=n1, n2=n2, p=float(r.pvalue), method="asymptotic (with branching)" if ties else "exact",
+                rule="7 vs 7: U ≤ 8" if (n1 == 7 and n2 == 7) else f"Non 7 pairs 7 ({n1} vs. {n2}): p < {ALPHA}(only appears in stem run)", sig=bool(sig))
 
 
 def cliff_delta(x, y):
@@ -267,17 +267,17 @@ def boot_mean_diff(x, y, B=BOOT_B, seed=BOOT_SEED):
 
 
 def wilcoxon_paired(d):
-    """配对差 d（a − b）的双侧 Wilcoxon 符号秩；全为 0 → p = 1。"""
+    """Two-sided Wilcoxon signed-rank statistic for paired difference d (a − b); all zeros → p = 1."""
     from scipy.stats import wilcoxon
     d = np.asarray(d, float); d = d[np.isfinite(d)]
     if not len(d) or not np.any(d != 0):
-        return dict(n=int(len(d)), p=1.0, median_diff=float(np.median(d)) if len(d) else None, mean_diff=float(d.mean()) if len(d) else None, note="差全为 0 或无数据")
+        return dict(n=int(len(d)), p=1.0, median_diff=float(np.median(d)) if len(d) else None, mean_diff=float(d.mean()) if len(d) else None, note="Differences are 0 or no data")
     r = wilcoxon(d)
     return dict(n=int(len(d)), p=float(r.pvalue), median_diff=float(np.median(d)), mean_diff=float(d.mean()))
 
 
 def mw_less(x, y):
-    """单侧 Mann–Whitney：备择 x 随机地小于 y。"""
+    """One-sided Mann-Whitney: alternative x is randomly less than y."""
     from scipy.stats import mannwhitneyu
     x, y = np.asarray(x, float), np.asarray(y, float); x, y = x[np.isfinite(x)], y[np.isfinite(y)]
     if not len(x) or not len(y):
@@ -295,7 +295,7 @@ def pooled_sd(x, y):
 
 
 # =================================================================================================
-# 读输入
+# Read input
 # =================================================================================================
 _L2_CACHE = {}
 
@@ -308,7 +308,7 @@ def load_l2(p):
 
 
 def l2_cases(paths):
-    """一个或多个（种子）L2 JSON → {uid: dict(an, ES 各种子均值, M_min, n_seed)}，只取 4 个主解剖。"""
+    """One or more (seed) L2 JSON → {uid: dict(an, mean of ES per seed, M_min, n_seed)}, retain only 4 primary anatomy."""
     acc = {}
     for p in paths:
         js = load_l2(p)
@@ -319,7 +319,7 @@ def l2_cases(paths):
 
 
 def l2_key(path):
-    """一个种子的 L2 主键：4 个主解剖全部病例 ES 的简单平均（= 按例数加权）。"""
+    """A seed's L2 primary key: simple average (weight by case count) of all four primary anatomy in case ES."""
     cs = l2_cases([path]); E_ = [v["ES"] for v in cs.values()]
     n_by = {an: sum(1 for v in cs.values() if v["an"] == an) for an in MAIN_AN}
     return dict(key=float(np.mean(E_)) if E_ else float("nan"), n=len(E_), n_by_anat=n_by, n_M_lt_prereg=int(sum(v["M_min"] < M_PREREG for v in cs.values())))
@@ -351,7 +351,7 @@ def l2_metric(js, an, name):
 
 
 def chain_reading(d, set_name):
-    """gen-sel 输出目录 → {解剖: dict(P1a, dev = |P1a − 50|, S6)}。"""
+    """gen-sel output directory → {anatomy: dict(P1a, dev = |P1a − 50|, S6)}."""
     out = {}
     for an in MAIN_AN + SMALL_AN:
         f = (ROOT / d if not Path(d).is_absolute() else Path(d)) / f"{an}.json"
@@ -373,7 +373,7 @@ def chain_key(rd):
 
 
 # =================================================================================================
-# P3：框架内选择
+# P3: Select within frame
 # =================================================================================================
 def n_nonsimple(knobs):
     k = 0
@@ -387,40 +387,40 @@ def n_nonsimple(knobs):
 
 
 def select_one_se(cands, cfgs, viol, tag):
-    """cands：配置名列表（同一框架、同一全局臂）→ 1-SE 选择。"""
+    """cands: list of configuration names (same frame, same global arm) → 1-SE selection."""
     rows = {}
     for nm in cands:
         sel = cfgs[nm].get("select", {})
         ks = {s: l2_key(v["l2"]) for s, v in sorted(sel.items(), key=lambda t: int(t[0]))}
         vals = np.array([v["key"] for v in ks.values()], float)
         if len(vals) < PROTOCOL["thresholds"]["min_seeds_select"]:
-            viol.append(f"{tag}/{nm}：选择种子 {len(vals)} 个 < 2")
+            viol.append(f"{tag}/{nm}: selection seed {len(vals)} individual < 2")
         bad = [s for s in ks if int(s) not in SEEDS_SELECT]
         if bad:
-            viol.append(f"{tag}/{nm}：选择种子 {bad} 不在 {{0..6}}")
+            viol.append(f"{tag}/{nm}: selection seed {bad} not in {{0..6}}")
         n_lt = sum(v["n_M_lt_prereg"] for v in ks.values())
         if n_lt:
-            viol.append(f"{tag}/{nm}：{n_lt} 个（病例 × 种子）的 M < {M_PREREG}")
+            viol.append(f"{tag}/{nm}: {n_lt} M < (case × seed) {M_PREREG}")
         se = float(vals.std(ddof=1) / np.sqrt(len(vals))) if len(vals) >= 2 else float("nan")
         rows[nm] = dict(knobs=cfgs[nm].get("knobs", {}), n_nonsimple=n_nonsimple(cfgs[nm].get("knobs", {})), seeds=list(ks), per_seed=[v["key"] for v in ks.values()],
                         mean=float(vals.mean()) if len(vals) else float("nan"), se=se, n_cases=[v["n"] for v in ks.values()])
     seedsets = {tuple(r["seeds"]) for r in rows.values()}
     if len(seedsets) > 1:
-        viol.append(f"{tag}：各配置的选择种子不一致 {sorted(seedsets)}")
+        viol.append(f"{tag}: The selected seeds differ across configurations {sorted(seedsets)}")
     ok = {k: v for k, v in rows.items() if fin(v["mean"])}
     if not ok:
-        return dict(rows=rows, chosen=None, note="无可用配置")
+        return dict(rows=rows, chosen=None, note="No available configuration")
     best = min(ok, key=lambda k: ok[k]["mean"]); se_b = ok[best]["se"]; thr = ok[best]["mean"] + (se_b if fin(se_b) else 0.0)
     within = [k for k, v in ok.items() if v["mean"] <= thr + 1e-12]
     chosen = min(within, key=lambda k: (ok[k]["n_nonsimple"], ok[k]["mean"]))
     return dict(rows=rows, best=best, threshold=thr, within_1se=within, chosen=chosen,
-                note="1-SE：候选 = 均值 ≤ 最优均值 + 最优的种子标准误；候选中非简单档最少者，并列取均值小者" + ("" if fin(se_b) else "（最优只有 1 个种子，SE 无法估计，按 0 计——协议偏离）"))
+                note="1-SE: candidate = mean ≤ optimal mean + optimal seed SE; among candidates, the tier with fewest non-simple tiers; tie-breaker: smaller mean" + ("" if fin(se_b) else "(Optimal has only 1 seed, SE cannot be estimated, set to 0 — protocol deviation)"))
 
 
 def global_retention(fw, chosen_by_arm, cfgs, viol):
-    """§1.5 保留规则：A1 / A2（各自 1-SE 选出的配置）对 A0，按种子配对。"""
+    """§1.5 Retention Rule: A1 / A2 (each selecting 1-SE configuration) paired with A0 by seed matching."""
     if "A0" not in chosen_by_arm:
-        return dict(applicable=False, note="没有 A0 配置", final_arm=None)
+        return dict(applicable=False, note="No A0 configuration", final_arm=None)
     a0 = chosen_by_arm["A0"]; res = {}
     for arm in ("A1", "A2"):
         if arm not in chosen_by_arm:
@@ -428,8 +428,8 @@ def global_retention(fw, chosen_by_arm, cfgs, viol):
         x = chosen_by_arm[arm]; sx, s0 = cfgs[x].get("select", {}), cfgs[a0].get("select", {}); common = sorted(set(sx) & set(s0), key=int)
         r = dict(config=x, vs=a0, seeds=common)
         if len(common) < PROTOCOL["thresholds"]["min_seeds_global"]:
-            r.update(retained=False, status="INCOMPLETE", note=f"共同种子 {len(common)} 个 < 7，不能判保留（按不保留处理）")
-            viol.append(f"{fw}/{arm}：全局臂保留规则的共同种子 {len(common)} < 7"); res[arm] = r; continue
+            r.update(retained=False, status="INCOMPLETE", note=f"shared seed {len(common)} if count < 7: retain = False")
+            viol.append(f"{fw}/{arm}: Global arm preservation rule’s common seed {len(common)} < 7"); res[arm] = r; continue
         by_an = {}
         for an in MAIN_AN:
             mets = {}
@@ -441,23 +441,23 @@ def global_retention(fw, chosen_by_arm, cfgs, viol):
             nb = sum(mets[m]["better"] for m in GLOBAL_L2)
             by_an[an] = dict(metrics=mets, n_better=nb, pass_=nb >= 2, branch_W1_worse=mets["branch_W1_mean4"]["worse"])
         c1 = sum(v["pass_"] for v in by_an.values()) >= 3; c2 = not any(v["branch_W1_worse"] for v in by_an.values())
-        r.update(by_anat=by_an, cond_ge3_anat=c1, cond_no_branchW1_worse=c2, L1="不适用（拓扑层共用）", copy_rate="不适用（选择阶段为 condT；由 P4 J4 查）",
-                 retained=bool(c1 and c2), status="判定")
+        r.update(by_anat=by_an, cond_ge3_anat=c1, cond_no_branchW1_worse=c2, L1="Not applicable (topological layer sharing)", copy_rate="Not applicable (selection stage is condT; checked by P4 J4)",
+                 retained=bool(c1 and c2), status="decision")
         res[arm] = r
     kept = [arm for arm in ("A1", "A2") if res.get(arm, {}).get("retained")]
     if not kept:
-        final = "A0"; why = "A1 / A2 都未达到保留条件：全局向量只作为插值能力报告"
+        final = "A0"; why = "A1 / A2 neither meet retention criteria: global vector is reported only as interpolation capability"
     elif len(kept) == 1:
-        final = kept[0]; why = f"{kept[0]} 保留"
+        final = kept[0]; why = f"{kept[0]} retained"
     else:
         m = {arm: np.mean([l2_key(v["l2"])["key"] for v in cfgs[chosen_by_arm[arm]]["select"].values()]) for arm in kept}
         se = {arm: np.std([l2_key(v["l2"])["key"] for v in cfgs[chosen_by_arm[arm]]["select"].values()], ddof=1) / np.sqrt(len(cfgs[chosen_by_arm[arm]]["select"])) for arm in kept}
-        b = min(kept, key=lambda k: m[k]); final = "A1" if m["A1"] <= m[b] + se[b] else b; why = "A1、A2 都保留：1-SE 取（A1 更简单）"
+        b = min(kept, key=lambda k: m[k]); final = "A1" if m["A1"] <= m[b] + se[b] else b; why = "A1, A2 are retained: 1-SE takes (A1 is simpler)"
     return dict(applicable=True, by_arm=res, final_arm=final, final_config=chosen_by_arm.get(final), note=why)
 
 
 # =================================================================================================
-# P4：资格守门
+# P4: Validation Check
 # =================================================================================================
 def gates(nm, cfg, ref, viol):
     fw, arm = cfg.get("framework"), cfg.get("global_arm", "A0"); fs = cfg.get("final", {}); thr = PROTOCOL["thresholds"]
@@ -471,8 +471,8 @@ def gates(nm, cfg, ref, viol):
         if s6 and an in ref:
             r1 = ref[an]["S6_R1p"]["+V6"]; v = float(np.mean(s6)); g["S6"] = dict(value=v, per_seed=s6, R1p=r1, threshold=thr["S6_ratio"] * r1, ok=bool(v >= thr["S6_ratio"] * r1))
         else:
-            g["S6"] = dict(ok=None, status="MISSING（无整链读数）")
-        # J4 与数据复制
+            g["S6"] = dict(ok=None, status="MISSING (no complete chain read)")
+        # J4 and data replication
         rows = [x["by_anat"][an] for x in s9s.values() if an in x["by_anat"]]
         if rows and an in ref:
             sr = ref[an]["sel_ref"]; cr = float(np.mean([x["copy_rate"] for x in rows])); dg = np.concatenate([np.asarray(x["d_g1"], float) for x in rows])
@@ -483,23 +483,23 @@ def gates(nm, cfg, ref, viol):
             tests = [mw_less(x["d_g1"], sr["d_g1"]) for x in rows]; ps = [t["p"] for t in tests if t["p"] is not None]
             pm = float(np.median(ps)) if ps else None
             g["data_copy"] = dict(per_seed=tests, p_median=pm, ok=None if pm is None else bool(pm >= ALPHA),
-                                  rule="单侧 MW（备择：生成→G1 训练集最近邻 CD 更小）；种子间 p 中位 < 0.05 → 不过")
+                                  rule="One-sided Mann-Whitney test (alternative: smaller nearest-neighbor CD from generated samples to G1 training cases). Fail if median p across seeds < 0.05")
         else:
-            g["J4"] = dict(ok=None, status="MISSING（无 s9 输入）"); g["data_copy"] = dict(ok=None, status="MISSING（无 s9 输入）")
+            g["J4"] = dict(ok=None, status="MISSING (no s9 input)"); g["data_copy"] = dict(ok=None, status="MISSING (no s9 input)")
         (out["by_anat"] if an in MAIN_AN else out["small_anat"])[an] = g
-    # 主解剖汇总（R5）
+    # Anatomy Summary (R5)
     agg = {}
     for k in ("S6", "J4", "data_copy"):
         v = [out["by_anat"][an][k]["ok"] for an in MAIN_AN]
         agg[k] = dict(ok=None if any(x is None for x in v) else bool(all(v)), status=("MISSING" if any(x is None for x in v) else ("PASS" if all(v) else "FAIL")),
                       failed_anat=[an for an in MAIN_AN if out["by_anat"][an][k]["ok"] is False])
     ex = cfg.get("extra", {}) or {}
-    # g 空间比（A2）
+    # g ratio in space (A2)
     if arm == "A2":
         x = ex.get("g_nn_ratio"); agg["g_space"] = dict(ok=None, status="MISSING") if x is None else dict(value=x, ok=bool(x >= thr["g_nn_ratio_min"]), status="PASS" if x >= thr["g_nn_ratio_min"] else "FAIL")
     else:
-        agg["g_space"] = dict(ok=True, status="不适用（非 A2）")
-    # V 成熟度
+        agg["g_space"] = dict(ok=True, status="Not applicable (non-A2)")
+    # Maturity
     if fw == "V":
         el, au = ex.get("elbo_nofb"), ex.get("active_units_frac")
         if el is None or au is None:
@@ -510,13 +510,13 @@ def gates(nm, cfg, ref, viol):
         if arm == "A2":
             gp = ex.get("g_probe_ok"); agg["g_probe"] = dict(ok=None, status="MISSING") if gp is None else dict(ok=bool(gp), status="PASS" if gp else "FAIL")
     else:
-        agg["maturity"] = dict(ok=True, status="不适用（非 V）")
+        agg["maturity"] = dict(ok=True, status="Not applicable (non-V)")
     if fw == "D" and arm == "A2":
         gi = ex.get("g_intervention_ok"); agg["g_intervention"] = dict(ok=None, status="MISSING") if gi is None else dict(ok=bool(gi), status="PASS" if gi else "FAIL")
     elif fw not in ("D", "V"):
-        agg["g_intervention"] = dict(ok=True, status="不适用（替身 / 现任）")
+        agg["g_intervention"] = dict(ok=True, status="Not applicable (stand-in / current)")
     else:
-        agg["g_intervention"] = dict(ok=True, status="不适用（非 D-A2）")
+        agg["g_intervention"] = dict(ok=True, status="Not applicable (non-D-A2)")
     immature_keys = ("maturity", "g_probe", "g_intervention")
     fails = [k for k, v in agg.items() if v.get("ok") is False]; missing = [k for k, v in agg.items() if v.get("ok") is None]
     if not fails and not missing:
@@ -526,12 +526,12 @@ def gates(nm, cfg, ref, viol):
     else:
         st = "INELIGIBLE"
     out.update(summary=agg, failed=fails, missing=missing, status=st,
-               note="INCOMPLETE = 因不成熟或输入缺失而不合格，不算对方赢；INELIGIBLE = 其他守门不过")
+               note="INCOMPLETE = ineligible due to immaturity or missing input; not counted as opponent win; INELIGIBLE = gate validation failed elsewhere")
     return out
 
 
 # =================================================================================================
-# P5 / P5b：比较
+# P5 / P5b: comparison
 # =================================================================================================
 def final_chain(cfg):
     fs = cfg.get("final", {}); seeds = sorted(fs, key=int); rd = {s: chain_reading(fs[s]["chain"], fs[s].get("chain_set", "g4_sample")) for s in seeds if fs[s].get("chain")}
@@ -541,7 +541,7 @@ def final_chain(cfg):
 def l2_pair(cfg_a, cfg_b):
     pa = [v["l2"] for v in cfg_a.get("final", {}).values() if v.get("l2")]; pb = [v["l2"] for v in cfg_b.get("final", {}).values() if v.get("l2")]
     if not pa or not pb:
-        return dict(status="MISSING", note="判定种子没有 L2 输入", p=None)
+        return dict(status="MISSING", note="Determine seed has no L2 input", p=None)
     A, B = l2_cases(pa), l2_cases(pb); u = sorted(set(A) & set(B))
     d = np.array([A[k]["ES"] - B[k]["ES"] for k in u]); w = wilcoxon_paired(d)
     ea, eb = float(np.mean([A[k]["ES"] for k in u])), float(np.mean([B[k]["ES"] for k in u]))
@@ -552,7 +552,7 @@ def l2_pair(cfg_a, cfg_b):
 
 
 def check_streams(cfg_names, cfgs, viol, tag):
-    """同一种子下各臂的分层流（stratum，及都有时的 donor）须一致。"""
+    """The stratum (and donor, if any) of arms under the same seed must be consistent."""
     seeds = set.intersection(*[set(cfgs[n].get("final", {})) for n in cfg_names]) if cfg_names else set()
     rep = {}
     for s in sorted(seeds, key=int):
@@ -575,7 +575,7 @@ def check_streams(cfg_names, cfgs, viol, tag):
                         bad += 1
             rep[s] = dict(compared=names, n_mismatch=bad)
             if bad:
-                viol.append(f"{tag} 种子 {s}：{bad} 个样本的分层流 / 供体不一致")
+                viol.append(f"{tag} seed {s}: {bad} Layered flow / donor inconsistency in a sample")
     return rep
 
 
@@ -587,7 +587,7 @@ def compare_chain(rd_a, rd_b):
         return dict(status="MISSING")
     out = dict(status="OK", n_nan_a=na, n_nan_b=nb, key_a=ka.tolist(), key_b=kb.tolist(), mean_a=float(ka.mean()), mean_b=float(kb.mean()), cliff_delta_a_vs_b=cliff_delta(ka, kb),
                mean_diff_ci=boot_mean_diff(ka, kb))
-    out["mw"] = mw_two_sided(ka, kb) if (len(ka) >= 2 and len(kb) >= 2) else dict(sig=False, note="种子不足 2 个，不能检验")
+    out["mw"] = mw_two_sided(ka, kb) if (len(ka) >= 2 and len(kb) >= 2) else dict(sig=False, note="Less than 2 seeds, cannot be tested")
     return out
 
 
@@ -600,32 +600,32 @@ def small_guards(rd_c, rd_i):
         sd = pooled_sd(c, i); lim = PROTOCOL["thresholds"]["small_guard_k_pooled_sd"] * sd if fin(sd) else float("nan")
         diff = float(c.mean() - i.mean())
         out[an] = dict(mean_cand=float(c.mean()), mean_inc=float(i.mean()), diff=diff, pooled_sd=sd, limit=lim,
-                       ok=None if not fin(lim) else bool(diff <= lim), status=("MISSING（合并 SD 无法估计：种子 < 2）" if not fin(lim) else ("PASS" if diff <= lim else "FAIL")))
+                       ok=None if not fin(lim) else bool(diff <= lim), status=("MISSING (merged SD cannot be estimated: seed < 2)" if not fin(lim) else ("PASS" if diff <= lim else "FAIL")))
     return out
 
 
 def cmd_decide(a):
     man = jload(a.manifest); cfgs = man["configs"]; viol = []; t0 = time.time()
     ref = jload(REF_PREP)["by_anat"]; synthetic = bool(man.get("synthetic", False)); inc = man.get("incumbent")
-    res = dict(section="G5 判定（§82.42.70 P3–P5b）", label=man.get("label"), synthetic=synthetic, dry_run=bool(a.dry_run),
+    res = dict(section="G5 determination (§82.42.70 P3–P5b)", label=man.get("label"), synthetic=synthetic, dry_run=bool(a.dry_run),
                manifest=str(a.manifest), manifest_sha256=sha(a.manifest), script_sha256=sha(__file__), ref_prep_sha256=sha(REF_PREP), scipy=scipy_ver(),
                resolutions=RESOLUTIONS, time=time.strftime("%Y-%m-%d %H:%M:%S"))
     if synthetic:
-        res["WARNING"] = "合成数据（自助重抽 / 人为平移）：只为检查统计代码，不是结果，不得引用"
+        res["WARNING"] = "Synthetic data (bootstrap resampling and artificial translations) for checking the statistics code only. Do not cite these values"
     val = a.stage == "val"; seeds_exp = SEEDS_VAL if val else SEEDS_FINAL
     res["stage"] = a.stage
     if val:
-        res["VAL_NOTE"] = ("Val 只读一次：D、V、现任同用 7 个种子（s ∈ {200..206}）、同一脚本；证据等级 5；Val 已被适应性复用（第 9 次生成读）；"
-                           "Val 不改变选择（冻结配置取自清单 frozen），反转如实报告。L2 套件只在 Train sel_ref 上实现，Val 阶段 L2 不适用（R15）")
-    # ---- 姿态 / 布局层：按 sel_ref 负对数似然选（模型族各 ≤ 2 档） ----
+        res["VAL_NOTE"] = ("Val read once: D, V, current in use 7 seeds (s ∈ {200..206}), same script; evidence level 5; Val has been adaptively reused (9th generation read); "
+                           "Val does not change the selection (frozen configuration taken from list frozen), reverses as reported. L2 suite is only implemented on Train sel_ref; L2 is not applicable during Val phase (R15)")
+    # -- Posture / Layout tier: select by negative log-likelihood of sel_ref (at most 2 tiers per model family) --
     pl = {}
     for layer, cands in (man.get("pose_layout_nll") or {}).items():
         if len(cands) > 2:
-            viol.append(f"姿态 / 布局层 {layer}：模型族 {len(cands)} 档 > 2")
+            viol.append(f"Posture / Layout Layer {layer}: model family {len(cands)} tier > 2")
         best = min(cands, key=lambda k: cands[k]) if cands else None
-        pl[layer] = dict(nll=cands, chosen=best, rule="sel_ref 负对数似然最小")
-    res["pose_layout"] = pl or dict(status="不适用（清单无 pose_layout_nll 输入）")
-    # ---- P3 框架内选择 ----
+        pl[layer] = dict(nll=cands, chosen=best, rule="sel_ref negative log-likelihood minimization")
+    res["pose_layout"] = pl or dict(status="Not applicable (the list has no pose_layout_nll input)")
+    # -- Select within P3 framework --
     p3 = {}; frozen = {}
     for fw in ("D", "V", "standin") if not val else ():
         names = [n for n, c in cfgs.items() if c.get("framework") == fw]
@@ -638,100 +638,100 @@ def cmd_decide(a):
                 by_arm[arm] = select_one_se(cand, cfgs, viol, f"{fw}/{arm}")
         chosen = {arm: r["chosen"] for arm, r in by_arm.items() if r.get("chosen")}
         gr = global_retention(fw, chosen, cfgs, viol) if len(chosen) > 1 else dict(applicable=False, final_arm=next(iter(chosen), None),
-                                                                                   final_config=next(iter(chosen.values()), None), note="只有一个全局臂")
+                                                                                   final_config=next(iter(chosen.values()), None), note="Only one global arm")
         p3[fw] = dict(knob_selection=by_arm, global_arm=gr)
         fc = gr.get("final_config")
-        if fc is None and not chosen:                                     # 没有选择阶段的配置（例如只给了判定种子）：唯一配置直接冻结
+        if fc is None and not chosen:                                     # Configuration without a selection phase (e.g., only given judgment seed): unique configuration directly freezes
             only = [n for n in names if cfgs[n].get("final")]
             fc = only[0] if len(only) == 1 else None
         frozen[fw] = fc
     if val:
-        frozen = dict(man.get("frozen") or {}); p3 = dict(status="Val 阶段不选择：冻结配置取自清单 frozen")
+        frozen = dict(man.get("frozen") or {}); p3 = dict(status="Val stage not selected: freeze configuration taken from list frozen")
         if not frozen:
-            raise SystemExit("Val 阶段须在清单里给 frozen（Train 阶段 decision.json 的 frozen）")
+            raise SystemExit("Val stage must be listed with frozen (from Train stage decision.json’s frozen)")
     res["P3"] = p3; res["frozen"] = frozen
-    # ---- P4 资格守门 ----
+    # ---- P4 Qualification Validation ----
     p4 = {}
-    if val:                                                               # Val 不改变选择：守门结论沿用 Train 阶段（清单 train_gate_status）
+    if val:                                                               # Val does not alter selection: gate conclusion carries over from train phase (train_gate_status)
         st = man.get("train_gate_status") or {}
         for fw, nm in frozen.items():
-            p4[fw] = dict(config=nm, status=st.get(fw, "MISSING"), summary={}, by_anat={}, small_anat={}, note="沿用 Train 阶段的守门结论")
+            p4[fw] = dict(config=nm, status=st.get(fw, "MISSING"), summary={}, by_anat={}, small_anat={}, note="Reuse the validation conclusion from the Train stage")
     else:
         for fw, nm in frozen.items():
             if nm:
                 p4[fw] = gates(nm, cfgs[nm], ref, viol)
         if inc:
-            p4["incumbent（只描述）"] = gates(inc, cfgs[inc], ref, viol)
+            p4["incumbent (descriptive only)"] = gates(inc, cfgs[inc], ref, viol)
     res["P4"] = p4
-    # ---- 种子规则核对 ----
+    # ---- seed rule verification ----
     arms_final = [n for n in list(frozen.values()) + ([inc] if inc else []) if n]
     for n in arms_final:
         ss = sorted(cfgs[n].get("final", {}), key=int)
         if tuple(int(s) for s in ss) != seeds_exp:
-            viol.append(f"{n}：判定种子 {ss} ≠ {{{seeds_exp[0]}..{seeds_exp[-1]}}}")
-    res["streams"] = check_streams(arms_final, cfgs, viol, "分层流")
-    # ---- P5 D 对 V ----
-    p5 = dict(status="不适用（缺 D 或 V）")
+            viol.append(f"{n}: decision seed {ss} ≠ {{{seeds_exp[0]}..{seeds_exp[-1]}}}")
+    res["streams"] = check_streams(arms_final, cfgs, viol, "stratified stream")
+    # ---- P5 D vs V ----
+    p5 = dict(status="Not applicable (missing D or V)")
     if frozen.get("D") and frozen.get("V"):
         d, v = frozen["D"], frozen["V"]; sd, sv = p4["D"]["status"], p4["V"]["status"]
-        cc = compare_chain(final_chain(cfgs[d]), final_chain(cfgs[v])); lp = l2_pair(cfgs[d], cfgs[v]) if not val else dict(status="不适用（Val）", p=None)
+        cc = compare_chain(final_chain(cfgs[d]), final_chain(cfgs[v])); lp = l2_pair(cfgs[d], cfgs[v]) if not val else dict(status="Not applicable (Val)", p=None)
         p5 = dict(D=d, V=v, gate_status=dict(D=sd, V=sv), chain=cc, L2=lp)
         if "INCOMPLETE" in (sd, sv):
-            p5.update(outcome="INCOMPLETE", main_framework=None, note="有一方因不成熟或输入缺失不合格：不判对方赢")
+            p5.update(outcome="INCOMPLETE", main_framework=None, note="One party fails due to immaturity or invalid input: do not declare the other party win")
         elif sd == "INELIGIBLE" and sv == "INELIGIBLE":
-            p5.update(outcome="两方都不合格", main_framework=None)
+            p5.update(outcome="Neither side is qualified", main_framework=None)
         elif sd == "INELIGIBLE" or sv == "INELIGIBLE":
-            mf = "V" if sd == "INELIGIBLE" else "D"; p5.update(outcome=f"{mf} 因资格成为主框架（另一方守门不过；不是显著胜出）", main_framework=mf)
+            mf = "V" if sd == "INELIGIBLE" else "D"; p5.update(outcome=f"{mf} Due to qualification becoming the main framework (the other side’s validation fails; not a significant victory)", main_framework=mf)
         else:
             sig = cc.get("mw", {}).get("sig", False)
             l2_pt = None if lp["status"] != "OK" else ("D" if lp["ES_a"] < lp["ES_b"] else "V")
             if "U" not in cc.get("mw", {}):
-                p5.update(outcome="整链无法检验（种子不足或缺读数）；主框架按 L2 点估计取（NOT VERIFIED）", main_framework=l2_pt, verified=False)
+                p5.update(outcome="Chain not verifiable (insufficient seeds or missing readings); main frame taken by L2 point estimation (NOT VERIFIED)", main_framework=l2_pt, verified=False)
             elif val:
                 w = "D" if cc["mean_a"] < cc["mean_b"] else "V"
-                p5.update(outcome=(f"Val 读数：{w} 整链显著更好" if sig else "Val 读数：整链无显著差别") + "（L2 在 Val 不适用；只报告，不改变选择）",
+                p5.update(outcome=(f"Val reading: {w} The whole chain performs significantly better" if sig else "Val reading: no significant difference across the entire chain") + "(L2 is not applicable in Val; only reported, no selection change)",
                           main_framework=None, val_direction=w if sig else None)
             elif sig:
                 w = "D" if cc["mean_a"] < cc["mean_b"] else "V"
                 worse = None if lp["status"] != "OK" else (lp["a_sig_worse"] if w == "D" else lp["a_sig_better"])
                 if worse is None:
-                    p5.update(outcome=f"整链显著（{w} 更好），L2 门输入缺失 → 胜出 NOT VERIFIED", main_framework=w, verified=False)
+                    p5.update(outcome=f"Clearly connected ({w} Better), L2 gate input missing → winner NOT VERIFIED", main_framework=w, verified=False)
                 elif worse:
-                    p5.update(outcome="冲突：整链显著但胜者在 L2 上显著更差 → 无胜者；主框架按 L2 点估计取（NOT VERIFIED）", main_framework=l2_pt, verified=False)
+                    p5.update(outcome="Conflict: Significant across the chain but winner is significantly worse on L2 → no winner; main frame takes L2 point estimate (NOT VERIFIED)", main_framework=l2_pt, verified=False)
                 else:
-                    p5.update(outcome=f"{w} 显著更好（整链 U ≤ 8，L2 门通过）", main_framework=w, verified=True)
+                    p5.update(outcome=f"{w} significantly better (full chain U ≤ 8, L2 gate passed)", main_framework=w, verified=True)
             else:
-                p5.update(outcome="无显著差别；主框架按 L2 主键的点估计取（NOT VERIFIED）", main_framework=l2_pt, verified=False)
+                p5.update(outcome="No significant difference; main frame is taken as point estimate of L2 primary key (NOT VERIFIED)", main_framework=l2_pt, verified=False)
     res["P5"] = p5
-    # ---- P5b 对现任 ----
-    p5b = dict(status="不适用（无现任或无主框架）")
+    # ---- P5b for current ----
+    p5b = dict(status="Not applicable (no current or master frame)")
     cand_fw = p5.get("main_framework") if frozen.get("D") and frozen.get("V") else next((fw for fw in ("D", "V", "standin") if frozen.get(fw)), None)
     if val:
-        cand_fw = man.get("main_framework")                                  # Val：主框架取 Train 阶段的判定（清单给出），不由 Val 改变
+        cand_fw = man.get("main_framework")                                  # Val: Main framework takes the judgment from the Train stage (as listed), and is not altered by Val
     if inc and cand_fw and frozen.get(cand_fw):
         cn = frozen[cand_fw]; rc, ri = final_chain(cfgs[cn]), final_chain(cfgs[inc])
-        cc = compare_chain(rc, ri); lp = l2_pair(cfgs[cn], cfgs[inc]) if not val else dict(status="不适用（Val）", p=None); sg = small_guards(rc, ri)
+        cc = compare_chain(rc, ri); lp = l2_pair(cfgs[cn], cfgs[inc]) if not val else dict(status="Not applicable (Val)", p=None); sg = small_guards(rc, ri)
         testable = cc.get("status") == "OK" and "U" in cc.get("mw", {})
         chain_ok = None if not testable else bool(cc["mw"]["sig"] and cc["mean_a"] < cc["mean_b"])
-        l2_ok = (True if val else None) if lp["status"] != "OK" else bool(lp["a_sig_better"])          # Val：L2 不适用，不进 Val 的报告结论
+        l2_ok = (True if val else None) if lp["status"] != "OK" else bool(lp["a_sig_better"])          # Val: L2 not applicable, no conclusion entered in Val report
         g_ok = None if any(v["ok"] is None for v in sg.values()) else all(v["ok"] for v in sg.values())
         elig = p4.get(cand_fw, {}).get("status"); e_ok = None if elig == "INCOMPLETE" else (elig == "ELIGIBLE")
         parts = dict(chain=chain_ok, L2=l2_ok, small_guards=g_ok, eligibility=e_ok)
         if val:
-            oc = "Val 读数：" + ("候选整链显著优于现任" if chain_ok else ("候选整链未显著优于现任" if chain_ok is False else "整链无法检验")) + "（只报告，不改变结论；L2 不适用）"
+            oc = "Val reading: " + ("Candidate pipeline significantly outperforms the incumbent" if chain_ok else ("No significant improvement over the incumbent" if chain_ok is False else "The entire chain cannot be verified")) + "(Report only, do not alter conclusions; L2 not applicable)"
         elif all(v is True for v in parts.values()):
-            oc = "G5 显著优于现任"
+            oc = "G5 significantly outperforms the current model"
         elif any(v is False for v in parts.values()):
-            oc = "G5 未显著优于现任 → 记负结果，生成保留 G4（换 v3 拓扑）"
+            oc = "G5 not significantly better than current → record negative result, generate retain G4 (swap v3 topology)"
         else:
-            oc = "无法判定（输入缺失或不成熟：" + "、".join(k for k, v in parts.items() if v is None) + "）"
+            oc = "Unable to determine (input missing or immature): " + ", ".join(k for k, v in parts.items() if v is None) + ")"
         p5b = dict(candidate=cn, incumbent=inc, chain=cc, L2=lp, small_guards=sg, chain_sig_better=chain_ok, L2_sig_better=l2_ok, guards_ok=g_ok, candidate_gate_status=elig,
                    parts=parts, outcome=oc, failed=[k for k, v in parts.items() if v is False], missing=[k for k, v in parts.items() if v is None])
     res["P5b"] = p5b
     for tag, blk in (("P5", p5), ("P5b", p5b)):
         c_ = blk.get("chain") or {}
         if c_.get("n_nan_a") or c_.get("n_nan_b"):
-            viol.append(f"{tag}：整链主键有缺读数的种子（{c_.get('n_nan_a')} / {c_.get('n_nan_b')}），已剔除")
+            viol.append(f"{tag}: The main key of the entire chain has missing seed readings ({c_.get('n_nan_a')} / {c_.get('n_nan_b')}), excluded")
     res["protocol_violations"] = viol
     res["verdict_valid"] = bool(not viol and not synthetic and not a.dry_run)
     res["wall_s"] = round(time.time() - t0, 1)
@@ -748,58 +748,58 @@ def f_(x, d=2):
 
 
 def md(r):
-    L = [f"# G5 判定：{r.get('label')}", ""]
+    L = [f"# G5 Determination: {r.get('label')}", ""]
     if r.get("synthetic"):
         L += [f"> **{r['WARNING']}**", ""]
     if r.get("dry_run"):
-        L += ["> 干跑（P0）：输入是 G4 已有产物充当的替身，判定无意义，只检查代码路径。", ""]
-    L += [f"- 脚本 sha256 {r['script_sha256'][:12]}…；清单 {r['manifest']}（{r['manifest_sha256'][:12]}…）；scipy {r['scipy']}；{r['time']}",
-          f"- 判定有效：{'是' if r['verdict_valid'] else '否'}；协议偏离 {len(r['protocol_violations'])} 条", ""]
+        L += ["Dry run (P0): Input is a stand-in for G4 existing products; evaluation is meaningless; only verify code paths.", ""]
+    L += [f"- script sha256 {r['script_sha256'][:12]}...; list {r['manifest']} ({r['manifest_sha256'][:12]}…); scipy {r['scipy']}; {r['time']}",
+          f"- Validate effective: {'yes' if r['verdict_valid'] else 'no'}; protocol deviation {len(r['protocol_violations'])} records", ""]
     if r.get("VAL_NOTE"):
         L += [f"> {r['VAL_NOTE']}", ""]
-    L += ["## 姿态 / 布局层", "", json.dumps(r.get("pose_layout"), ensure_ascii=False), "", "## P3 框架内选择", ""]
+    L += ["## Attitude / Layout Layer", "", json.dumps(r.get("pose_layout"), ensure_ascii=False), "", "## Select within P3 framework", ""]
     for fw, x in (r["P3"].items() if "status" not in r["P3"] else []):
         for arm, s in x["knob_selection"].items():
-            L += [f"### {fw} / {arm}", "", "| 配置 | 旋钮 | 非简单档 | 各种子 L2 主键 | 均值 | SE |", "|---|---|---|---|---|---|"]
+            L += [f"### {fw} / {arm}", "", "| configuration | settings | nontrivial setting | Various seeds L2 primary key | mean | SE |", "|---|---|---|---|---|---|"]
             for nm, row in s["rows"].items():
                 L.append(f"| {nm}{' ★' if nm == s.get('chosen') else ''} | {json.dumps(row['knobs'], ensure_ascii=False)} | {row['n_nonsimple']} | "
                          f"{', '.join(f_(v, 3) for v in row['per_seed'])} | {f_(row['mean'], 3)} | {f_(row['se'], 3)} |")
-            L += ["", f"最优 {s.get('best')}，阈 {f_(s.get('threshold'), 3)}，1-SE 内 {s.get('within_1se')}，选 **{s.get('chosen')}**", ""]
+            L += ["", f"best {s.get('best')}, threshold {f_(s.get('threshold'), 3)}, 1-SE internal {s.get('within_1se')}, Select **{s.get('chosen')}**", ""]
         g = x["global_arm"]
-        L += [f"全局臂：{g.get('final_arm')}（{g.get('note')}）", ""]
+        L += [f"global arm: {g.get('final_arm')} ({g.get('note')})", ""]
         for arm, rr in (g.get("by_arm") or {}).items():
-            L.append(f"- {arm} 对 A0：{rr.get('status')}；保留 {rr.get('retained')}；" + ("；".join(f"{an} 更好 {v['n_better']} 项" for an, v in rr.get("by_anat", {}).items()) or rr.get("note", "")))
+            L.append(f"- {arm} For A0: {rr.get('status')}; retained {rr.get('retained')}; " + ("; ".join(f"{an} better {v['n_better']} items" for an, v in rr.get("by_anat", {}).items()) or rr.get("note", "")))
         L.append("")
-    L += ["## P4 资格守门（4 个主解剖逐个；小解剖只描述）", "", "| 臂 | 状态 | S6 | J4 | 数据复制 | g 空间 | 成熟度 | g 干预 / 探针 |", "|---|---|---|---|---|---|---|---|"]
+    L += ["## P4 Qualification Validation (4 main anatomies checked one by one; minor anatomies described only)", "", "| arm | status | S6 | J4 | data copying | g space | maturity | g intervention / probe |", "|---|---|---|---|---|---|---|---|"]
     for k, g in r["P4"].items():
         s = g["summary"]; st = lambda q: s.get(q, {}).get("status", "—")
         if not s:
-            L.append(f"| {k}（{g['config']}） | {g['status']}（{g.get('note', '')}） | | | | | | |"); continue
-        L.append(f"| {k}（{g['config']}） | {g['status']} | {st('S6')} | {st('J4')} | {st('data_copy')} | {st('g_space')} | {st('maturity')} | {st('g_intervention')} {st('g_probe') if 'g_probe' in s else ''} |")
-    L += ["", "| 臂 | 解剖 | S6 / 阈 | 复制率 % | 最近邻比 | 数据复制 p（种子中位） |", "|---|---|---|---|---|---|"]
+            L.append(f"| {k} ({g['config']}) | {g['status']} ({g.get('note', '')}) | | | | | | |"); continue
+        L.append(f"| {k} ({g['config']}) | {g['status']} | {st('S6')} | {st('J4')} | {st('data_copy')} | {st('g_space')} | {st('maturity')} | {st('g_intervention')} {st('g_probe') if 'g_probe' in s else ''} |")
+    L += ["", "| arm | anatomy | S6 / threshold | Copy rate % | nearest-neighbor ratio | Data replication p (median of seeds) |", "|---|---|---|---|---|---|"]
     for k, g in r["P4"].items():
         for an, x in {**g["by_anat"], **g["small_anat"]}.items():
             s6, j4, dc = x["S6"], x["J4"], x["data_copy"]
-            L.append(f"| {k} | {an}{'' if an in MAIN_AN else '（描述）'} | {f_(s6.get('value'), 1)} / {f_(s6.get('threshold'), 1)} | {f_(j4.get('copy_rate'), 2)} | "
+            L.append(f"| {k} | {an}{'' if an in MAIN_AN else '(Description)'} | {f_(s6.get('value'), 1)} / {f_(s6.get('threshold'), 1)} | {f_(j4.get('copy_rate'), 2)} | "
                      f"{f_(j4.get('ratio'), 3)} | {f_(dc.get('p_median'), 4)} |")
-    L += ["", "## P5 D 对 V", ""]
+    L += ["", "## P5 D vs V", ""]
     p5 = r["P5"]
     if "chain" in p5:
         c = p5["chain"]; mw = c.get("mw", {})
-        L += [f"- 整链主键（各种子）D {[round(x, 2) for x in c.get('key_a', [])]}，V {[round(x, 2) for x in c.get('key_b', [])]}",
-              f"- U = {f_(mw.get('U'), 1)}（{mw.get('rule')}），p = {f_(mw.get('p'), 4)}，显著 {mw.get('sig')}；Cliff δ(D, V) = {f_(c.get('cliff_delta_a_vs_b'), 3)}；"
-              f"均值差 D − V = {f_(c.get('mean_diff_ci', {}).get('diff'), 2)}，种子自助 95% 区间 {[round(x, 2) for x in c.get('mean_diff_ci', {}).get('ci95', [])]}",
-              f"- L2 门：{p5['L2'].get('status')}，ES D {f_(p5['L2'].get('ES_a'), 2)} / V {f_(p5['L2'].get('ES_b'), 2)}，p = {f_(p5['L2'].get('p'), 4)}"]
-    L += [f"- 结论：**{p5.get('outcome', p5.get('status'))}**；主框架 {p5.get('main_framework')}", "", "## P5b 对现任", ""]
+        L += [f"- Main key for entire chain (for various seeds) D {[round(x, 2) for x in c.get('key_a', [])]}, V {[round(x, 2) for x in c.get('key_b', [])]}",
+              f"- U = {f_(mw.get('U'), 1)} ({mw.get('rule')}), p = {f_(mw.get('p'), 4)}, significant {mw.get('sig')}; Cliff δ(D, V) = {f_(c.get('cliff_delta_a_vs_b'), 3)}; "
+              f"Mean difference D − V = {f_(c.get('mean_diff_ci', {}).get('diff'), 2)}, Seed bootstrap 95% interval {[round(x, 2) for x in c.get('mean_diff_ci', {}).get('ci95', [])]}",
+              f"- L2 gate: {p5['L2'].get('status')}, ES D {f_(p5['L2'].get('ES_a'), 2)} / V {f_(p5['L2'].get('ES_b'), 2)}, p = {f_(p5['L2'].get('p'), 4)}"]
+    L += [f"- Conclusion: **{p5.get('outcome', p5.get('status'))}; main frame {p5.get('main_framework')}", "", "## P5b for current", ""]
     b = r["P5b"]
     if "chain" in b:
         c = b["chain"]; mw = c.get("mw", {})
-        L += [f"- 候选 {b['candidate']} 对现任 {b['incumbent']}：整链主键均值 {f_(c.get('mean_a'), 2)} 对 {f_(c.get('mean_b'), 2)}；U = {f_(mw.get('U'), 1)}，p = {f_(mw.get('p'), 4)}，"
-              f"显著更好 {b['chain_sig_better']}；Cliff δ = {f_(c.get('cliff_delta_a_vs_b'), 3)}；均值差区间 {[round(x, 2) for x in c.get('mean_diff_ci', {}).get('ci95', [])]}",
-              f"- L2：{b['L2'].get('status')}，ES {f_(b['L2'].get('ES_a'), 2)} 对 {f_(b['L2'].get('ES_b'), 2)}，技能分 {f_(b['L2'].get('skill_a_vs_b'), 4)}，p = {f_(b['L2'].get('p'), 4)}，显著更好 {b['L2_sig_better']}",
-              "- 小解剖守门：" + "；".join(f"{an} 差 {f_(v.get('diff'), 2)} / 限 {f_(v.get('limit'), 2)} {v.get('status')}" for an, v in b["small_guards"].items())]
-    L += [f"- 结论：**{b.get('outcome', b.get('status'))}**", "", "## 协议偏离", ""] + ([f"- {x}" for x in r["protocol_violations"]] or ["- 无"])
-    L += ["", "## 未写明处的取法（RESOLUTIONS）", ""] + [f"- {x}" for x in r["resolutions"]]
+        L += [f"- candidate {b['candidate']} vs. incumbent {b['incumbent']}: mean of primary keys of entire chain {f_(c.get('mean_a'), 2)} vs. {f_(c.get('mean_b'), 2)}; U = {f_(mw.get('U'), 1)}, p = {f_(mw.get('p'), 4)}, "
+              f"significantly better {b['chain_sig_better']}; Cliff δ = {f_(c.get('cliff_delta_a_vs_b'), 3)}; mean difference interval {[round(x, 2) for x in c.get('mean_diff_ci', {}).get('ci95', [])]}",
+              f"- L2: {b['L2'].get('status')}, ES {f_(b['L2'].get('ES_a'), 2)} vs. {f_(b['L2'].get('ES_b'), 2)}, skill score {f_(b['L2'].get('skill_a_vs_b'), 4)}, p = {f_(b['L2'].get('p'), 4)}, significantly better {b['L2_sig_better']}",
+              "- Small anatomy validation check: " + "; ".join(f"{an} difference {f_(v.get('diff'), 2)} / limit {f_(v.get('limit'), 2)} {v.get('status')}" for an, v in b["small_guards"].items())]
+    L += [f"- Conclusion: **{b.get('outcome', b.get('status'))}**", "", "Protocol deviation", ""] + ([f"- {x}" for x in r["protocol_violations"]] or ["- none"])
+    L += ["", "Method for unspecified locations (RESOLUTIONS)", ""] + [f"- {x}" for x in r["resolutions"]]
     return "\n".join(L) + "\n"
 
 

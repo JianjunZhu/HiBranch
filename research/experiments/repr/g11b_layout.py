@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""G11b：采样期解剖布局先验（不重训；EXPERIMENT_LOG §82.42.169 预登记）。作用在根弦约束之后、解码锚点之前的局部系曲线控制点上，
-只做刚体平移 / 绕点旋转 / 等比缩放（子树内部形状不变）。真实参照 = Train 真实码层（排除 sel_ref，g11_audit 的 code_realtrain.pkl）。
-  冠脉（≥ 2 根，按身份：锚点根树 = 第一个根）：
-    1. 主树尺度：主树（总长最大的根树）LPS 外框最大边 > 真实 99 % 分位 → 以其根起点为中心等比缩放到 99 % 分位（半径不变）；
-    2. 两树相对方位：按身份的质心差向量 v 的 ccid_knn（到真实方向集第 5 近夹角）> 真实 99 % 分位 → 把另一根树平移，使 v 指向真实方向集中最近的方向（|v| 不变）；
-    3. 两树间距：|v| 超出真实 [1 %, 99 %] → 平移另一根树把 |v| 截到最近的界。
-  肺：主分叉两子树质心连线（不分正负）的 split_knn > 真实 99 % 分位 → 把主干末端以下的全部分支绕主干末端点旋转，使连线指向最近的真实方向。
-坐标：LPS 向量 = M · Fr^T · 局部向量（M = 供体 zyx→LPS，Fr = 位姿系，行 = 轴）；局部 = Fr · M^T · LPS。"""
+"""G11b: Prior anatomy layout sampling (not retrained; EXPERIMENT_LOG §82.42.169 pre-registration). Applied to local spline control points prior to decoding anchors, after root chord constraints,
+Only rigid translation / rotation about a point / uniform scaling (subtree shape unchanged). True reference = Train true code level (excluding sel_ref, g11_audit's code_realtrain.pkl).
+  Coronary (≥ 2 branches, by identity: anchor root tree = first root):
+    1. Main tree scale: Main tree (largest-rooted tree with maximum total length) LPS outer frame maximum edge > true 99% percentile → rescale isotropically to 99% percentile (radius unchanged);
+    2. Relative orientation of two trees: if the centroid difference vector v's ccid_knn (to the 5th nearest angle in the true direction set) > true 99% quantile, then translate the other tree such that v points to the nearest direction in the true direction set|v| (unchanged);
+    3. Distance between two trees: |v| Beyond real [1 %, 99 %] → translate another tree |v| Truncated to nearest boundary.
+  Lung: if split_knn > 99% quantile of true values for the centroid connection line of two child subtrees, rotate all branches below the trunk endpoint around the trunk endpoint such that the connection line points toward the nearest true direction.
+Coordinates: LPS vector = M · Fr^T · local vector (M = donor zyx→LPS, Fr = pose frame, row = axis); local = Fr · M^T · LPS."""
 import pickle, sys
 from pathlib import Path
 
@@ -46,7 +46,7 @@ def _metrics(curve, rr, par, an, K, M):
 
 
 def _trunk_end(P, par):
-    """与 g11_audit.tree_metrics 相同的主干认定 → 主干末端分支号。"""
+    """Same trunk identification as g11_audit.tree_metrics → trunk terminal branch number."""
     n = len(par); L = np.array([np.linalg.norm(np.diff(p, axis=0), axis=1).sum() if len(p) > 1 else 0 for p in P])
     kids = [[] for _ in range(n)]
     for i in range(n):
@@ -66,23 +66,23 @@ def _trunk_end(P, par):
 
 
 def apply(curve, rr, par, an, K, M, log=None):
-    """curve (n, 12) 局部系 → 调整后的 curve；log（dict）记做了哪些调整。"""
+    """curve (n, 12) local system → adjusted curve; log(dict) records which adjustments were made."""
     from g11_render import rot_min
     par = np.asarray(par); D = np.asarray(curve, np.float64).reshape(len(par), 4, 3).copy(); Fr = np.asarray(rr["root_frame"], np.float64)
-    toL = lambda v: Fr @ (M.T @ v)                                                   # LPS 向量 → 局部
+    toL = lambda v: Fr @ (M.T @ v)                                                   # LPS vector → local
     log = log if log is not None else {}
     if an not in ("coronary", "pulmonary"):
         return D.reshape(len(par), 12)
     rf = ref(an); m, P = _metrics(D, rr, par, an, K, M)
     if an == "coronary" and (par < 0).sum() >= 2:
         rid = list(np.flatnonzero(par < 0))
-        # 1. 主树尺度（主树 = 总长最大的根树）
+        # 1. Main tree scale (main tree = root tree with the longest total length)
         sub_len = {r: sum(np.linalg.norm(np.diff(P[i], axis=0), axis=1).sum() for i in np.flatnonzero(_subtree(par, r)) if len(P[i]) > 1) for r in rid}
         R0 = max(rid, key=lambda r: sub_len[r]); ext = float(np.max(m["ext"]))
         if ext > rf["ext99"]:
             f = rf["ext99"] / ext; s = _subtree(par, R0); o = D[R0, 3].copy(); D[s] = o + f * (D[s] - o); log["scale"] = f
             m, P = _metrics(D, rr, par, an, K, M)
-        # 2–3. 另一根树的平移
+        # 2–3. Translation of another tree
         if "ccid_x" in m:
             v = np.array([m["ccid_x"], m["ccid_y"], m["ccid_z"]]); d = np.linalg.norm(v); V, _ = rf["rv"]["ccid"]
             knn = A._knn_ang(v, V, True); tgt = v.copy()
@@ -92,14 +92,14 @@ def apply(curve, rr, par, an, K, M, log=None):
             if abs(dn - np.linalg.norm(tgt)) > 1e-6:
                 log["dist"] = (float(np.linalg.norm(tgt)), dn)
             tgt = tgt / np.linalg.norm(tgt) * dn
-            if np.linalg.norm(tgt - v) > 1e-6:                                       # v = 锚点树 − 另一树：另一树移动 −(tgt − v)
+            if np.linalg.norm(tgt - v) > 1e-6:                                       # v = anchor_tree - another_tree: another_tree_move - (tgt - v)
                 s = _subtree(par, rid[1]); D[s] += toL(-(tgt - v))
     elif an == "pulmonary" and "split_v" in m and np.isfinite(m.get("split_ang", np.nan)):
         V, _ = rf["rv"]["split"]; v = np.asarray(m["split_v"], float); knn = A._knn_ang(v, V, False)
         if knn > rf["split99"]:
             c = V @ (v / np.linalg.norm(v)); j = int(np.argmax(np.abs(c))); u = V[j] * np.sign(c[j])
-            Rw = rot_min(v / np.linalg.norm(v), u)                                   # LPS 旋转
-            TE, ks, _ = _trunk_end(P, par); Rl = Fr @ M.T @ Rw @ M @ Fr.T            # 局部系旋转（列向量约定）
+            Rw = rot_min(v / np.linalg.norm(v), u)                                   # LPS rotation
+            TE, ks, _ = _trunk_end(P, par); Rl = Fr @ M.T @ Rw @ M @ Fr.T            # Local axis rotation (column vector convention)
             piv = D[TE, 0].copy(); s = np.zeros(len(par), bool)
             for k in ks:
                 s |= _subtree(par, k)

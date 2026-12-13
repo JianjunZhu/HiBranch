@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""附表口径：不做连通域处理的主行臂（<臂>）→ 项目统一 tree_reconstruct.keep_components（默认阈值）→ 附表臂（<臂>_kc）。
+"""Table protocol: no connectivity domain processing for main arm (<arm>) → project unified tree_reconstruct.keep_components (default threshold) → table arm (<arm>_kc).
 
-主行是不做连通域处理的那一臂（§82.42.44 撤回条，用户 2026-10-12）；本脚本只出附表用的掩膜。
-与 experiments/baselines/realbytes/rb_common.post_mask 同式：P = keep_components(raw) if raw.any() else raw。
-不动 --raw-dir 里的任何文件；输出臂的 bytes.jsonl 逐行照抄原记录，只把 dice / n_fg 换成 KC 后的值并加 dice_prekeep / n_fg_raw。
-本机 CPU 运行（conda 环境 baselines）；用法：off_kc.py --raw-dir outputs/baselines/X --arm-dir outputs/baselines/X_kc --workers 6
+The main arm is the one not subjected to connected component processing (§82.42.44 revoked, user 2026-10-12); this script only generates the mask for the supplementary table.
+P = keep_components(raw) if raw.any() else raw.
+--raw-dir: no change; output arm's bytes.jsonl line-by-line as copied, only replace dice / n_fg with KC values and add dice_prekeep / n_fg_raw.
+This machine's CPU runs (conda environment baselines); usage: off_kc.py --raw-dir outputs/baselines/X --arm-dir outputs/baselines/X_kc --workers 6
 """
 import argparse, json, sys
 from multiprocessing import Pool
@@ -42,7 +42,7 @@ def main():
     with Pool(a.workers) as pool, open(ARM / "bytes.jsonl", "a") as fh:
         for r in pool.imap_unordered(one, todo):
             fh.write(json.dumps(r) + "\n"); fh.flush()
-    print(f"{ARM}：{len(recs)} 例，本次处理 {len(todo)}")
+    print(f"{ARM}: {len(recs)} Example: current processing {len(todo)}")
 
 
 if __name__ == "__main__":

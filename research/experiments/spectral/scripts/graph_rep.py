@@ -405,9 +405,9 @@ def decode_graph(rep, alpha=1.0, K=K_SUPPORT, synth_junc=False):
 
 
 def decode_graph_meta(rep, alpha=1.0, K=K_SUPPORT, synth_junc=True):
-    """与 `decode_graph` 逐位相同的 (C, R, owner)，另返回每个锚点在所属分支上的参数 t（缝合锚点为 NaN）。
+    """Return (C, R, owner) identical to `decode_graph` bit by bit, and for each anchor, return the parameter t on its associated branch (set to NaN for seam anchors).
 
-    形状码读出（EXPERIMENT_LOG §82）要在解码锚点处求逐段潜码曲线 z(t)，需要 t；原函数不动。
+    Shape code reading (EXPERIMENT_LOG §82) requires computing the piecewise latent code curve z(t) at the decoding anchor points, need t; the original function remains unchanged.
     """
     deg, rdeg = rep["deg"], rep["rdeg"]
     curve = np.asarray(rep["curve"]).reshape(-1, deg + 1, 3)

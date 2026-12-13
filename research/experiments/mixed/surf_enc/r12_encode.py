@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""§82.42.62 追加 1：R12 几何底座的评估端（由 mix_nr_encode.py 复制，只把几何换成 r12_common.raw_geometry，参数个数改 R12 口径：
-  n_total = 头部 18 + 拓扑 + 12 × 分支数 + 分支数（s_b）+ 表面层；geo/<uid>.npz 存 12 维曲线与 s_b 到 sbneck_R12geo_rep）。以下为原说明：
-§82.42.62：N18 去半径几何底座的评估端，加性臂（sb_model.BNeck，臂名在 sb_model.ARMS）与交叉注意力臂（xa_model.XNeck，臂名在 xa_model.ARMS）同一遍出。
-由 xa_nr_encode.py 复制，只改网络类的选择：按臂名分派（两表臂名不重叠，断言）。以下为原说明：
-§82.42.56 追加预登记 A：N18 去半径几何底座的评估端。sb_encode.py 的 (b)(c) 流程原样（网络类换成 xa_model.XNeck），
-只把几何换成 nr_common.norad_geometry（N18 中心线编解码器不量化解码 + 每分支 s_b；同 nr_encode.py），并把参数个数改成 N18 口径：
-  n_total = 头部 18 + 拓扑 + 18 × 分支数（几何层，增益不计）+ 分支数（s_b）+ 表面瓶颈。
-逐例表示：sb_encode 存 rep/<uid>.npz 的 b（潜码集合 μ）；另存 geo/<uid>.npz（N18 几何潜码 y、s_b）。
-额外参数：--nr-codec <检查点>；其余同 sb_encode.py（须 --sb-skip-R --sb-skip-S）。"""
+"""§82.42.62 Addendum 1: Evaluation end of R12 geometry base (copied from mix_nr_encode.py, replace geometry with r12_common.raw_geometry, change protocol count to R12 protocol):
+  n_total = head 18 + topology + 12 × branch_count + branch_count (s_b) + surface_layer; geo/<uid>.npz stores 12-dimensional curve and s_b to sbneck_R12geo_rep).Below is the original description:
+§82.42.62: Evaluate the radial geometry base end of N18, additive arm (sb_model.BNeck, arm name in sb_model.ARMS) and cross-attention arm (xa_model.XNeck, arm name in xa_model.ARMS) are processed in the same pass.
+Copied from xa_nr_encode.py, only modified network class selection: assign by arm name (arm names in two tables do not overlap, asserted). Below is the original comment:
+§82.42.56 Additional pre-registration A: N18 evaluation end of the radius geometry base. sb_encode.py's (b)(c) process unchanged (network class replaced with xa_model.XNeck),
+Only replace "geometry" with nr_common.norad_geometry (N18 centerline codec without decoding + per-branch s_b; same as nr_encode.py), and change the parameter count to N18 protocol:
+  n_total = 18 (head) + topology + 18 × branch_count(geometry layer, gain ignored) + branch_count(s_b) + surface bottleneck.
+Per-case representation: sb_encode stores b (latent code set μ) in rep/<uid>.npz; also saves geo/<uid>.npz (N18 geometry latent code y, s_b).
+Additional parameters: --nr-codec <checkpoint>; rest same as sb_encode.py (must --sb-skip-R --sb-skip-S)."""
 import sys
 from pathlib import Path
 
@@ -15,7 +15,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "experiments/mixed/norad"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "experiments/mixed/surf_enc"))
-import nr_common as NC  # noqa: E402  （须先于 common：ARBOR_BANK）
+import nr_common as NC  # noqa: E402  (must precede common:ARBOR_BANK)
 import r12_common as R12  # noqa: E402
 
 if __name__ == "__main__" and any(flag in sys.argv for flag in ("-h", "--help")):
@@ -37,7 +37,7 @@ if __name__ == "__main__" and any(flag in sys.argv for flag in ("-h", "--help"))
 NR_CODEC = None
 assert "--sb-skip-R" in sys.argv and "--sb-skip-S" in sys.argv
 import sb_model  # noqa: E402
-import sb_encode  # noqa: E402  （import 时 nq_geo.install()；下面再换成 N18 几何）
+import sb_encode  # noqa: E402 (import when nq_geo.install(); below replaced with N18 geometry)
 import nq_geo  # noqa: E402
 import geo_bitstream as GB  # noqa: E402
 
@@ -46,7 +46,7 @@ NEW, GEO = {}, {}
 
 def norad_geometry(codec, stats, cfg, P64, r, dev):
     rr, info, g = R12.raw_geometry(codec, stats, cfg, P64, r, dev)
-    nq_geo.LAST_Y[r["uid"]] = g["y"]; GEO[r["uid"]] = g                     # sb_encode.codec_tree 从 LAST_Y 取几何潜码
+    nq_geo.LAST_Y[r["uid"]] = g["y"]; GEO[r["uid"]] = g                     # sb_encode.codec_tree take geometry latent code from LAST_Y
     return rr, info
 
 
@@ -56,7 +56,7 @@ _eval = sb_encode.ES.evaluate_item
 
 def evaluate_item(it, *a, **k):
     u = it["u"]; g = GEO.pop(u); out = _eval(it, *a, **k); nb = out["n_branch"]
-    ng = g.get("n_geo", g["P"] * nb)                                        # §82.42.63：R12n-s 的几何层个数由 r12n_common 给出；R12 时 = 12 × 分支数
+    ng = g.get("n_geo", g["P"] * nb)                                        # §82.42.63: The number of geometry layers of R12n-s is given by r12n_common; R12 when = 12 × branch count
     for row in out["rows"].values():
         row["n_total"] = row["n_total"] - 25 * nb + ng + nb; row["n_geo"] = ng; row["n_sb"] = nb
     out.update(n_geo=ng, n_geo_latent=ng, n_sb=nb, geo_dim=g["P"], s_b_med=float(np.median(g["sb"])), cl_new=g["cl_new"], r12n=g.get("variant"))
@@ -67,7 +67,7 @@ def evaluate_item(it, *a, **k):
 
 sb_encode.ES.evaluate_item = evaluate_item
 
-# 行名前缀（环境变量 R12_ROW_PREFIX）：用 N18 底座训练的旧臂在 R12 几何上重出时，掩膜目录不得与原 sbneck_N18_*_nq 重名
+# Row prefix (environment variable R12_ROW_PREFIX): When re-generating the old arm trained on N18 base onto R12 geometry, the mask directory must not conflict with the original sbneck_N18_*_nq
 import os  # noqa: E402
 PFX = os.environ.get("R12_ROW_PREFIX", "")
 if PFX:
@@ -77,5 +77,5 @@ if PFX:
 
 if __name__ == "__main__":
     import torch
-    print(f"[r12_encode] fastpath_enabled={torch.backends.mha.get_fastpath_enabled()} N18={NR_CODEC} 臂={sb_encode.ARMS} 行名前缀={PFX!r} 库={NC.BANK}", flush=True)
+    print(f"[r12_encode] fastpath_enabled={torch.backends.mha.get_fastpath_enabled()} N18={NR_CODEC} arm ={sb_encode.ARMS} prefix_name={PFX!r} bank ={NC.BANK}", flush=True)
     sb_encode.ES.main()

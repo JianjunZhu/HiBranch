@@ -1,29 +1,29 @@
 #!/usr/bin/env python3
-"""E4 外部基线「VesselTok EDM + 拒绝采样」的额外候选 m ≥ 1（EXPERIMENT_LOG E4-VT 预登记节）。由 vt_edm_gen.py 逐行复制，只改 3 处：
-  (1) 加 --m（≥ 1）；(2) 潜码种子 sha1(vt-edm-x, 解剖, s, i, m)、供体 sha1(vt-donor, 解剖, s, i, m)（m = 0 即原 vt_edm_gen 的样本，不重出）；
-  (3) 记录加 m 字段。其余（官方模型 / 采样器 / 解码 / 阈值 / 供体约定 / 出掩膜）逐字相同，不加任何有助精度的改动。
-原说明：
-VesselTok EDM（论文步数版 paper5166）按 §82.42.88 统一约定出样：官方条件采样 → 冻结自编码器在供体网格体素中心解码占据 → 掩膜。
-（EXPERIMENT_LOG「VesselTok EDM 收尾：读前记录与自动驱动」节。不改 third_party/vessel_tok 任何文件。）
+"""E4 external baseline "VesselTok EDM + rejection sampling" additional candidates m ≥ 1 (EXPERIMENT_LOG E4-VT pre-registered node). Copied line by line from vt_edm_gen.py, modified at 3 places:
+  (1) add --m (≥ 1); (2) latent code seed sha1(vt-edm-x, anatomy, s, i, m), donor seed sha1(vt-donor, anatomy, s, i, m) (m = 0 corresponds to the original vt_edm_gen sample, no duplication);
+  (3) Record add m field. The rest (official model / sampler / decoder / threshold / donor agreement / output mask) are identical word-for-word, with no modifications aiding precision.
+Original description:
+VesselTok EDM (paper5166) follows the unified protocol §82.42.88: official condition sampling → freeze autoencoder decoding occupancy at donor mesh voxel centers → mask.
+(EXPERIMENT_LOG«VesselTok EDM Finalization: Pre-recorded Read and Automatic Driven» section. Do not modify any files in third_party/vessel_tok
 
-模型与采样全部走官方函数（经 vt_edm.py 的同一套运行时适配：7 类类别表、冻结 main_paper 自编码器 sha256 核对、vt_fast 等价替换）：
-  - 载入：其 load_diffusion_model_and_optimizer（strict）；官方 Stage 2a 无 EMA，检查点只有 model_state_dict，原样用。
-  - 采样：其 EDMPrecond.sample(cond_dict={"category": 类别号}, batch_seeds=…, node_sampler=None, cond_on="category")
-    = 官方 edm_sampler（Heun 18 步、σ ∈ [0.002, 80]、ρ 7、S_churn 0），类别条件即其类别嵌入，无 classifier-free 引导（官方无）。
-    每个样本一个 torch.Generator（官方 StackedRandomGenerator），**种子值**按本项目外部基线约定 sha1(vt-edm-x, 解剖, s, i)
-    （官方 inference 用 0..N−1；只换种子值，使 Train s = 100 / Val s = 200 两条独立流，不影响分布）。
-    批大小只影响速度（每样本独立生成器；批内前向逐样本独立）。
-  - 解码：其 ae.decode(潜码, 坐标, mask=None)["field_out"]，logit > 0 为内（同官方 run_chunked_inference / save_marching_cubes_mesh
-    的阈值与 latent_mask = None），不经 256³ 网格，直接在供体体素中心查询（同 vt_recon.py --paper 重建口径的解码方式，
-    即 VesselTok 早期重建档位 vesseltok_<档>_pseudor 主行：占据原样、不做连通分量保留）。
-  - 供体（§82.42.88 第 1 条）：该解剖 G1 训练名单（split.json "train"，3,561 例的该解剖部分）里按 sha1(vt-donor, 解剖, s, i) 抽 1 例。
-    供体归一化 = 其官方 load_scaled_vtp 的口径（中心 = 供体中心线 .vtp 包围盒中心，尺度 = 最大半边长，mm），供体体素间距取混合库。
-    查询区域 = 官方解码立方体 [-1, 1]³ 映回 mm：中心 ± 尺度；体素 i 的中心在 i·spacing mm（库裁剪网格约定，同 vt_recon）。
-  - 存盘网格 = 前景包围盒外扩 8 体素（同 OccNet / TrIND / 本方法），grid_lo 为供体体素坐标系下标；前景空 → mask_vox 0，按无效计、不补采。
-记录字段同 onu_gen.py（供 gen_eval.validity_pre / Ctx.add）：n_anchor 记 1、tube_ext_mm = 掩膜包围盒、finite = 潜码有限。
-输出 <out>/samples_s<shard>.jsonl、<out>/u_sample/masks/<sid>.npz、<out>/z/<sid>.npy（512 × 4 潜码）。
+Model and sampling follow official functions (via the same runtime adaptation in vt_edm.py: 7-class category table, freeze main_paper autoencoder SHA256 verification, vt_fast equivalent replacement):
+  - Loading: its load_diffusion_model_and_optimizer(strict); official Stage 2a has no EMA, checkpoints contain only model_state_dict, load directly.
+  - Sampling: its EDMPrecond.sample(cond_dict={"category": category_id}, batch_seeds=..., node_sampler=None, cond_on="category")
+    = official edm_sampler (Heun 18 steps, σ ∈ [0.002, 80], ρ 7, S_churn 0), category-conditioned via category embedding, no classifier-free guidance (officially not available).
+    Each sample uses a torch.Generator (official StackedRandomGenerator), seed value computed as sha1(vt-edm-x, anatomy, s, i)
+    (Official inference uses 0..N−1; only swap seed values to enable independent train s = 100 / val s = 200 streams without affecting distribution).
+    Batch size affects only speed (independent generator per sample; forward pass within batch is sample-wise independent).
+  - Decoding: ae.decode(latent_code, coordinates, mask=None)["field_out"], logit > 0 indicates interior (as in official run_chunked_inference / save_marching_cubes_mesh)
+    threshold with latent_mask = None), skip 256³ grid, directly query at donor voxel centers (same as vt_recon.py --paper decoding protocol),
+    i.e. VesselTok early reconstruction configuration vesseltok_<tier>_pseudor main stream: original shape preserved, no connected components retained).
+  - Donor (§82.42.88, Clause 1): Sample one case from the anatomy G1 training list (split.json "train", 3,561 cases of this anatomy) using sha1(vt-donor, anatomy, s, i).
+    Donor normalization = its official load_scaled_vtp protocol (center = donor centerline.vtp bounding box center, scale = maximum half-length, mm), donor voxel spacing taken from mixed bank.
+    Query region = official decode cube [-1, 1]³ back to mm: center ± scale; voxel i center at i·spacing mm (bank clipping grid convention, same as vt_recon).
+  - Save grid = foreground bounding box expanded by 8 voxels (same as OccNet / TrIND / this method), grid_lo is the donor voxel coordinate system index; foreground empty → mask_vox 0, counted as invalid, no sampling correction.
+record fields same as onu_gen.py (for gen_eval.validity_pre / Ctx.add): n_anchor records 1, tube_ext_mm = mask bounding box, finite = latent code finite.
+Output <out>/samples_s<shard>.jsonl, <out>/u_sample/masks/<sid>.npz, <out>/z/<sid>.npy (512 × 4 latent code).
 
-用法（vesseltok 环境；VT_DATA=data/vesseltok_mix ARBOR_BANK=data/mixed_bank_v1）：
+Usage (vesseltok environment; VT_DATA=data/vesseltok_mix ARBOR_BANK=data/mixed_bank_v1):
   python vt_edm_gen.py --gpu 0 --arm paper5166 --ckpt diff_model_epoch_5166.pth --stage tau --s 100 --out DIR --counts '{"airway":179,...}' --shard 0
 """
 from __future__ import annotations
@@ -34,21 +34,21 @@ from pathlib import Path
 ap = argparse.ArgumentParser()
 ap.add_argument("--gpu", required=True); ap.add_argument("--arm", required=True); ap.add_argument("--ckpt", required=True)
 ap.add_argument("--stage", default="tau", choices=["tau", "val"]); ap.add_argument("--s", type=int, default=100)
-ap.add_argument("--out", type=Path, required=True); ap.add_argument("--counts", required=True, help="JSON {解剖: 样本数}")
-ap.add_argument("--shard", type=int, default=0); ap.add_argument("--batch", type=int, default=64, help="EDM 采样批（只影响速度）")
-ap.add_argument("--chunk", type=int, default=1 << 18, help="每次解码的查询点数（只影响速度与显存）")
-ap.add_argument("--mem-frac", type=float, default=0.0, help=">0 时 torch.cuda.set_per_process_memory_fraction（小批量限显存用）")
-ap.add_argument("--expect-epoch", type=int, default=-1, help="≥0 时核对检查点 epoch")
-ap.add_argument("--m", type=int, required=True, help="候选序号（≥ 1；m = 0 为原 vt_edm_gen 样本）")
+ap.add_argument("--out", type=Path, required=True); ap.add_argument("--counts", required=True, help="{’anatomy’: ’sample count’}")
+ap.add_argument("--shard", type=int, default=0); ap.add_argument("--batch", type=int, default=64, help="EDM sampling batch (affects only speed)")
+ap.add_argument("--chunk", type=int, default=1 << 18, help="Number of query points per decoding step (affects only speed and memory usage)")
+ap.add_argument("--mem-frac", type=float, default=0.0, help="when >0, torch.cuda.set_per_process_memory_fraction (for small batch memory limit)")
+ap.add_argument("--expect-epoch", type=int, default=-1, help="checkpoint epoch validation when ≥0")
+ap.add_argument("--m", type=int, required=True, help="Candidate index (≥ 1; m = 0 for original vt_edm_gen sample)")
 G = ap.parse_args()
 assert G.m >= 1, G.m
-G.out = G.out.resolve()                                                 # vt_edm 模块级会 chdir 到 third_party/vessel_tok，须先转绝对路径
+G.out = G.out.resolve()                                                 # vt_edm module-level chdir to third_party/vessel_tok, must first convert to absolute path
 
 HERE = Path(__file__).resolve().parent
 BANK = Path(os.environ.get("ARBOR_BANK", HERE.parents[2] / "data/mixed_bank_v1")).resolve()
 sys.argv = [str(HERE / "vt_edm.py"), "sample", "--gpu", str(G.gpu), "--arm", G.arm, "--ckpt", G.ckpt]
 sys.path.insert(0, str(HERE))
-import vt_edm as VE                                                     # noqa: E402  模块级：设 CUDA_VISIBLE_DEVICES、7 类、载配置
+import vt_edm as VE                                                     # noqa: E402  module level: set CUDA_VISIBLE_DEVICES, 7 classes, load config
 import numpy as np                                                      # noqa: E402
 import torch                                                            # noqa: E402
 import pyvista as pv                                                    # noqa: E402
@@ -87,7 +87,7 @@ def main():
     if G.expect_epoch >= 0:
         assert ep == G.expect_epoch, (ep, G.expect_epoch)
     model.to(dev).eval(); ae.eval()
-    print(f"[载入] {ck_path} epoch {ep}；类别 {dict(VE.ES.category_id_to_name)}", flush=True)
+    print(f"[Load] {ck_path} epoch {ep}; class {dict(VE.ES.category_id_to_name)}", flush=True)
     split = json.loads(VE.SPLIT.read_text())
     (G.out / "u_sample" / "masks").mkdir(parents=True, exist_ok=True); (G.out / "z").mkdir(exist_ok=True)
     logf = G.out / f"samples_s{G.shard:02d}.jsonl"
@@ -95,7 +95,7 @@ def main():
     for an, n in counts.items():
         cid = AN_ORDER.index(an); train = split["train"][an]
         todo = [i for i in range(n) if f"{G.stage}_{an}_t1_{i:04d}" not in done]
-        print(f"{an}（类别 {cid}）：{n} 个，待做 {len(todo)}；供体池 {len(train)}", flush=True)
+        print(f"{an}(class {cid}): {n} items, pending {len(todo)}; donor pool {len(train)}", flush=True)
         for b0 in range(0, len(todo), G.batch):
             ids = todo[b0:b0 + G.batch]; t0 = time.monotonic()
             seeds = torch.tensor([seed_of("vt-edm-x", an, G.s, i, G.m) for i in ids], dtype=torch.int64, device=dev)

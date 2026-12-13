@@ -13,21 +13,21 @@ TS8 = ["aorta", "brachiocephalic_trunk", "subclavian_artery_left", "subclavian_a
 _HIPAS_SP = None
 
 def _hipas_spacing(case):
-    """HiPaS metadata.xlsx 逐例 [x, y, z] spacing；已由 base python 转存为 JSON（本环境无 openpyxl）。"""
+    """HiPaS metadata.xlsx per case [x, y, z] spacing; already converted to JSON by base python (no openpyxl in this environment)."""
     global _HIPAS_SP
     if _HIPAS_SP is None:
         _HIPAS_SP = json.load(open(CFG / "hipas_spacing_xyz.json"))
     return _HIPAS_SP[case]
 
 def _nib(path):
-    """nibabel 读取：不强求方向余弦正交（TotalSegmentator 部分文件 SimpleITK 拒读）。返回 zyx 数组与 zyx spacing。"""
+    """Nibabel reading: does not enforce direction cosines orthogonality (TotalSegmentator partial files SimpleITK rejects). Returns zyx array with zyx spacing."""
     import nibabel as nib
     img = nib.load(str(path))
     a = np.asanyarray(img.dataobj)
     return np.ascontiguousarray(a.transpose(2, 1, 0)), np.asarray(img.header.get_zooms()[:3][::-1], float)
 
 def load(it):
-    """返回 (label_array_zyx, spacing_zyx, raw_info)。label_array 是原始标签（未取前景）。"""
+    """Return (label_array_zyx, spacing_zyx, raw_info). label_array is the original label (foreground not extracted)."""
     import SimpleITK as sitk
     r = it["reader"]
     if r == "sitk":
@@ -39,14 +39,14 @@ def load(it):
             a, sp = _nib(it["path"])
             return a, sp, dict(reader_fallback="nibabel")
         a = sitk.GetArrayFromImage(img)
-        if a.ndim == 4:                                   # 分层 .seg.nrrd：各层取并集（值>0 即前景）
+        if a.ndim == 4:                                   # Layer .seg.nrrd: union of all layers (values > 0 i.e. foreground)
             a = a.max(axis=-1)
         sp = np.asarray(img.GetSpacing()[::-1], float)
         info = dict(direction=[round(float(x), 3) for x in img.GetDirection()],
                     ncomp_pixel=int(img.GetNumberOfComponentsPerPixel()))
         return a, sp, info
     if r == "hipas":
-        a = np.load(it["path"])["data"]                   # (512, 512, Z)：面内在前、层在最后
+        a = np.load(it["path"])["data"]                   # (512, 512, Z): anterior to face, posterior to layer
         v = _hipas_spacing(it["case"])
         return np.ascontiguousarray(a.transpose(2, 1, 0)), np.asarray([v[2], v[1], v[0]], float), {}
     if r == "ts8":
@@ -73,12 +73,12 @@ def _crop(m, pad=3):
     return m[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]], lo
 
 def rasterise_capsules(C, r, E, shape, sp):
-    """锥台胶囊并集的体素化：voxel 在内 <=> 存在一条边 e 使 |x - foot_e(x)| <= r_e(t)。
-    与 tree_graph.capsule_sdf(...) <= 0 同义，但逐条边在局部小盒子里向量化，且不做近邻截断。"""
+    """Voxel inside <=> there exists an edge e such that |x - foot_e(x)| <= r_e(t).
+    Equivalent to tree_graph.capsule_sdf(...) <= 0, but vectorized per edge within local small boxes without neighborhood truncation."""
     out = np.zeros(shape, bool)
     C = np.asarray(C, float); r = np.asarray(r, float)
     E = np.asarray(E, np.int64).reshape(-1, 2)
-    if len(E) == 0:                                        # 孤立锚点：画球
+    if len(E) == 0:                                        # Isolated anchor: draw sphere
         E = np.stack([np.arange(len(C)), np.arange(len(C))], 1)
     used = np.zeros(len(C), bool); used[E.ravel()] = True
     E = np.concatenate([E, np.stack([np.flatnonzero(~used)] * 2, 1)])
@@ -99,8 +99,8 @@ def rasterise_capsules(C, r, E, shape, sp):
     return out
 
 def decoded_edges(rep, owner):
-    """decode_root(synth_junc=True) 输出的锚点级边：分支内相邻锚点相连；合成分叉点连父尾与各子头。
-    合成分叉点的排列顺序与 tree_codec.decode_root 完全一致（按父分支序号升序）。"""
+    """decode_root(synth_junc=True) outputs anchor-level edges: anchors within a branch are connected sequentially; fused fork connects parent tail to each child head.
+    The ordering of branch junctions is identical to that of tree_codec.decode_root (sorted by parent branch index in ascending order)."""
     owner = np.asarray(owner); nb = len(rep["parent_idx"])
     E, head, tail = [], {}, {}
     for i in range(nb):
@@ -125,7 +125,7 @@ def decoded_edges(rep, owner):
     return np.asarray(E, np.int64).reshape(-1, 2)
 
 def _fast_skeleton_parsing(skel):
-    """atm_metrics.skeleton_parsing 的等价实现：逐分量求体素数改成 bincount（原实现 O(分量数 × 体素数)）。"""
+    """equivalent implementation of atm_metrics.skeleton_parsing: replace voxel counting per component with bincount (original O(component_count × voxel_count))."""
     from scipy import ndimage
     import atm_metrics as am
     nb = ndimage.generate_binary_structure(3, 3)
@@ -141,8 +141,8 @@ def _fast_skeleton_parsing(skel):
     return parse, cd, num
 
 def e_aware(rep, C, R, own):
-    """在 decode_root(synth_junc=False) 的分支锚点上，按实际挂接端合成分叉点：
-    子分支首点离父分支 head 近就归入 (父, head) 组，否则 (父, tail) 组；每组在端点均值处放一个分叉点。"""
+    """At the branch anchors in decode_root(synth_junc=False), split into fork points based on actual attachment endpoints:
+    If the starting point of a child branch is close to the head of its parent branch, assign it to (parent, head); otherwise, assign it to (parent, tail). Place a fork point at the mean endpoint position for each group."""
     from collections import defaultdict
     own = np.asarray(own); nb = len(rep["parent_idx"]); par = np.asarray(rep["parent_idx"], np.int64)
     head, tail, E = {}, {}, []

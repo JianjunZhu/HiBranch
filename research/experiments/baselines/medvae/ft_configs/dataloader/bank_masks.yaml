@@ -1,5 +1,5 @@
-# §82.42.37 臂 2：官方 dataloader/mri_ct_3d.yaml 的对应物，数据换成本项目库掩膜（Train / Val；Test 不出现在 CSV 里）。
-# split_csv 与 num_workers 由实验配置或命令行给。
+# MedVAE adaptation of dataloader/mri_ct_3d.yaml for bank masks. Exclude Test from the CSV.
+# Set split_csv and num_workers through the experiment configuration or command line.
 defaults:
   - default.yaml
 

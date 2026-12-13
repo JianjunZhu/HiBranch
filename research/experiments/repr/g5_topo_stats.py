@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""§82.42.69 拓扑层的单独测量（只用 Train：sel_ref 真实树 vs 各生成器在 Train 阶段（tau）落盘的拓扑）。
-拓扑 = 抽象树（父指针），不经几何、不经渲染。逐树量：分支数 N、根数、最大深度、平均叶深、子分支数直方图、根的 Strahler 阶、
-内部结点的子树大小不对称（最大子树占比）、前两代签名（根数 | 各根的子数 | 各第二代结点的子数）。
-用法：python experiments/repr/g5_topo_stats.py [--out outputs/gen5/topo_stats_train.json]"""
+"""Topological layer individual measurement (using Train: sel_ref true tree vs. topologies saved to disk by each generator during Train phase (tau)).
+Topology = abstract tree (parent pointer), independent of geometry and rendering. Per-tree metrics: branch count N, root count, maximum depth, average leaf depth, subtree count histogram, root Strahler order,
+Internal node subtree sizes asymmetric (maximum subtree ratio), first two generations of signatures (root count) | Number of children per root | Number of children for each second-generation node).
+Usage: python experiments/repr/g5_topo_stats.py [--out outputs/gen5/topo_stats_train.json]"""
 import argparse, collections, glob, json, sys
 from pathlib import Path
 import numpy as np
@@ -11,8 +11,8 @@ import g1_common as C1
 
 ROOT = Path(__file__).resolve().parents[2]
 BANK = ROOT / "outputs/gen4/bank_R12s_B3"
-G12 = ROOT / "outputs/repr/g1/g12/arm_noro/gen_tau"                       # G1.2 主臂各 τ 的 Train 阶段拓扑（G4 沿用 τ = 0.5）
-G3 = ROOT / "outputs/repr/g3/tau/t0.85/gen/diag"                           # G3 冻结 τ = 0.85，Train 阶段
+G12 = ROOT / "outputs/repr/g1/g12/arm_noro/gen_tau"                       # G1.2 Topology of arm τ during Train phase (G4 uses τ = 0.5)
+G3 = ROOT / "outputs/repr/g3/tau/t0.85/gen/diag"                           # G3 freeze τ = 0.85, Train stage
 
 
 def from_par(par):
@@ -38,7 +38,7 @@ def stats(par):
             strahler[i] = so[0] + 1 if len(so) > 1 and so[0] == so[1] else so[0]
     nch = np.array([len(c) for c in ch]); leaves = nch == 0
     asym = [max(size[c] for c in ch[i]) / sum(size[c] for c in ch[i]) for i in range(n) if len(ch[i]) >= 2]
-    sig = str(sorted((len(ch[r]), tuple(sorted(len(ch[c]) for c in ch[r]))) for r in roots))      # 与结点编号顺序无关的规范形：各根 (子数, 各子的子数升序)
+    sig = str(sorted((len(ch[r]), tuple(sorted(len(ch[c]) for c in ch[r]))) for r in roots))      # Normalized form independent of node numbering order: (children count, sorted by children's child counts)
     return dict(N=n, n_roots=len(roots), max_depth=int(depth.max()), mean_leaf_depth=float(depth[leaves].mean()), root_strahler=int(max(strahler[r] for r in roots)),
                 nch_hist=np.bincount(np.minimum(nch, 4), minlength=5).tolist(), asym_mean=float(np.mean(asym)) if asym else np.nan,
                 asym_root=float(asym[0]) if asym and len(ch[roots[0]]) >= 2 else np.nan, sig2=sig)
@@ -54,7 +54,7 @@ def desc(r):
 
 
 def one_nna(A, B, mu, sd, seed=0, boot=1000):
-    """L1-1NNA：A 生成、B 参照的描述向量（按参照解剖 Train 的 mu / sd 标准化）→ 留一 1-NN 准确率（%）与自助 95% 区间。"""
+    """L1-1NNA: A generated, B reference description vector (normalized by reference anatomy train's mu/sd) → leave-one-out 1-NN accuracy (%) and bootstrap 95% interval."""
     X = (np.vstack([A, B]) - mu) / sd; lab = np.r_[np.zeros(len(A)), np.ones(len(B))]
     D = np.sqrt(((X[:, None] - X[None]) ** 2).sum(-1)); np.fill_diagonal(D, np.inf)
     def acc(idx):
@@ -89,7 +89,7 @@ def main():
         real = [stats(np.load(BANK / "Train" / f"{u}.npz")["par"]) for u in sp[an] if (BANK / "Train" / f"{u}.npz").exists()]
         sel = set(sp[an]); others = [u for u in G.by_anat("Train")[an] if u not in sel and (BANK / "Train" / f"{u}.npz").exists()]
         rng = np.random.default_rng(20261022); pick = [others[i] for i in rng.choice(len(others), min(len(real), len(others)), replace=False)]
-        real2 = [stats(np.load(BANK / "Train" / f"{u}.npz")["par"]) for u in pick]          # 真实对真实的参照（Train 中 sel_ref 以外、同解剖、同数量）
+        real2 = [stats(np.load(BANK / "Train" / f"{u}.npz")["par"]) for u in pick]          # Reference to real-to-real (in Train, excluding sel_ref, same anatomy, same count)
         allr = [stats(np.load(BANK / "Train" / f"{u}.npz")["par"]) for u in G.by_anat("Train")[an][:2000] if (BANK / "Train" / f"{u}.npz").exists()]
         Dall = np.array([desc(r) for r in allr]); mu, sd = Dall.mean(0), Dall.std(0) + 1e-9; Dref = np.array([desc(r) for r in real])
         tri[an] = dict(real=real, mu=mu, sd=sd, Dref=Dref)
@@ -100,7 +100,7 @@ def main():
             for f in sorted(glob.glob(str(G12 / f"t{t}" / "symbols" / f"tau_{an}_t{t}_*.npz"))):
                 z = np.load(f)
                 if "error" not in z.files:
-                    g12.append(stats(z["gpar"][1:] - 1))                       # gpar：生成顺序（BFS）下的父结点号，0 为虚根
+                    g12.append(stats(z["gpar"][1:] - 1))                       # gpar: parent node index in BFS generation order, 0 for virtual root
             out[an][f"G12_t{t}"] = summarise(g12)
             if g12:
                 out[an][f"G12_t{t}"]["L1_1NNA"] = one_nna(np.array([desc(r) for r in g12]), Dref, mu, sd); out[an][f"G12_t{t}"]["JS_sig2"] = js_sig(g12, real)
@@ -112,18 +112,18 @@ def main():
     score = {k: float(np.mean([abs(out[an][k]["L1_1NNA"]["acc"] - 50) for an in C1.AN_ORDER])) for k in cand}
     best = min(score.values()); tied = [k for k, v in score.items() if v - best < 0.5]
     tau_of = lambda k: float(k.split("_t")[1]); chosen = max(tied, key=tau_of)
-    out["_select"] = dict(rule="§82.42.69 第 1 步：7 解剖 |L1-1NNA − 50| 等权平均最小；差 < 0.5 视为并列，取较大的 τ", score=score, tied=tied, chosen=chosen)
+    out["_select"] = dict(rule="Minimize mean |L1-1NNA − 50| across seven anatomies. Prefer the larger τ when scores differ by less than 0.5.", score=score, tied=tied, chosen=chosen)
     Path(a.out).parent.mkdir(parents=True, exist_ok=True); Path(a.out).write_text(json.dumps(out, indent=1, ensure_ascii=False))
-    print("选择:", json.dumps(out["_select"], ensure_ascii=False))
+    print("Select:", json.dumps(out["_select"], ensure_ascii=False))
     for an, d in out.items():
         if an.startswith("_"):
             continue
-        print(f"\n== {an}  L1-1NNA / JS：" + "  ".join(f"{k} {v['L1_1NNA']['acc']}{v['L1_1NNA']['ci95']}/{v['JS_sig2']}" for k, v in d.items() if v and "L1_1NNA" in v))
+        print(f"\n== {an}  L1-1NNA / JS: " + "  ".join(f"{k} {v['L1_1NNA']['acc']}{v['L1_1NNA']['ci95']}/{v['JS_sig2']}" for k, v in d.items() if v and "L1_1NNA" in v))
         for k, s in d.items():
             if s:
-                print(f"  {k:9s} n={s['n']:3d} N={s['N'][1]:.0f}[{s['N'][0]:.0f},{s['N'][2]:.0f}] 深度={s['max_depth'][1]:.0f}[{s['max_depth'][0]:.0f},{s['max_depth'][2]:.0f}] "
-                      f"叶深={s['mean_leaf_depth'][1]:.1f} 根Strahler={s['root_strahler'][1]:.0f} 不对称={s['asym_mean'][1]:.3f} 根分裂={s['asym_root'][1]:.2f} "
-                      f"根数={s['n_roots'][1]:.0f} 子数%(0/1/2/3/≥4)={s['nch_pct']} 前两代签名种类={s['n_distinct_sig2']} 最常见={s['top_sig2'][:3]}")
+                print(f"  {k:9s} n={s['n']:3d} N={s['N'][1]:.0f}[{s['N'][0]:.0f},{s['N'][2]:.0f}depth={s['max_depth'][1]:.0f}[{s['max_depth'][0]:.0f},{s['max_depth'][2]:.0f}] "
+                      f"LeafDepth={s['mean_leaf_depth'][1]:.1f} Root Strahler ={s['root_strahler'][1]:.0f} asymmetric={s['asym_mean'][1]:.3f} root split={s['asym_root'][1]:.2f} "
+                      f"number_of_roots={s['n_roots'][1]:.0f} Number of offspring % (0/1/2/3/≥4)={s['nch_pct']} First two generations signature types ={s['n_distinct_sig2']} most common={s['top_sig2'][:3]}")
 
 
 if __name__ == "__main__":

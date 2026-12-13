@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""E3：残缺例的表面层编码（= 重建的「照常编码」），只把病例名单换成私有库里的残缺例。新文件，不改任何冻结文件。
+"""E3: Surface layer encoding for incomplete cases (= reconstructed "normal encoding"), replace only the case list with incomplete cases from the private bank. New file, do not modify any frozen files.
 
-调用链与 Val 重建运行完全相同（outputs/mixed/surf_bfinal/run_val_k24/config.txt 的旗标、experiments/mixed/surf_enc/r12_encode.py 入口），区别只有：
-  ARBOR_BANK = data/e3_bank（私有库，由 e3_cut.py build 写入）；encode_shape 的 uids(...) 换成 --list 文件里的残缺例；
-  --sb-arms 只出 R12s_B4（G9-1a 冻结的表面层臂）；--arm-root = outputs/e3/enc/<split>。
-产物：<arm-root>/sbneck_R12s_B4_c_nq/rep/<cid>.npz（(c) 码，= 码库用的那一行）、sbneck_R12s_B4_c_nq/masks/<cid>.npz（= 残缺输入的直接重建）、
-      sbneck_R12geo_rep_r12ns/<cid>.npz（几何旁存）、jsonl（逐例 Dice 等，参照 = 残缺掩膜 O）。
-用法（GPU 由 CUDA_VISIBLE_DEVICES 之外的 --gpu 指定；nnunet_v4）：
+Call chain and Val reconstruction run identically (flags from outputs/mixed/surf_bfinal/run_val_k24/config.txt, entry point experiments/mixed/surf_enc/r12_encode.py), except:
+  ARBOR_BANK = data/e3_bank (private bank, written by e3_cut.py); replace encode_shape's uids(...) with missing cases from --list file;
+  --sb-arms outputs only R12s_B4 (G9-1a frozen surface layer arm); --arm-root = outputs/e3/enc/<split>.
+product: <arm-root>/sbneck_R12s_B4_c_nq/rep/<cid>.npz (c) code, = code bank entry; sbneck_R12s_B4_c_nq/masks/<cid>.npz (= direct reconstruction from incomplete input),
+      sbneck_R12geo_rep_r12ns/<cid>.npz (geometry cached), jsonl (per-case Dice scores, reference = missing mask O).
+Usage (GPU specified via --gpu outside of CUDA_VISIBLE_DEVICES; nnunet_v4):
   python experiments/repr/e3_encode.py --gpu 7 --list outputs/e3/cut/sel_ref/enc_list.txt --split sel_ref --shards 4 --shard 0
 """
 from pathlib import Path
@@ -23,7 +23,7 @@ def _arg(flag, default=None):
 
 
 GPU = _arg("--gpu"); LIST = _arg("--list"); SPLIT = _arg("--split", "sel_ref"); NS = _arg("--shards", "1"); K = _arg("--shard", "0"); MEM = _arg("--mem-gb", "14"); TAG = _arg("--tag", "")
-assert GPU is not None and LIST and not A, f"未识别的参数 {A}"
+assert GPU is not None and LIST and not A, f"Unknown parameter {A}"
 os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"; os.environ["CUDA_VISIBLE_DEVICES"] = GPU
 os.environ["ARBOR_BANK"] = str(Path(__file__).resolve().parents[2] / 'data' / 'e3_bank'); os.environ["R12N_VARIANT"] = "r12ns"
 ROOT = str(Path(__file__).resolve().parents[2]); os.chdir(ROOT)
@@ -36,11 +36,11 @@ sys.argv = [f"{ROOT}/experiments/mixed/surf_enc/r12_encode.py"] + FLAGS + ["--ar
 for p in ("experiments/mixed/norad", "experiments/mixed/surf_enc", "experiments/mixed", "experiments/spectral/scripts"):
     sys.path.insert(0, f"{ROOT}/{p}")
 sys.path.insert(0, f"{ROOT}/experiments/mixed/surf_enc")
-import r12_encode                                                                    # noqa: E402,F401（import 时装好全部替换）
+import r12_encode                                                                    # # noqa: E402,F401 (import statements are properly ordered)
 import sb_encode                                                                     # noqa: E402
 import torch                                                                         # noqa: E402
 
 LST = [l.strip() for l in open(LIST) if l.strip()]
 sb_encode.ES.uids = lambda split, ds=None: [(u.split("__")[0], u) for u in LST]
-print(f"[e3_encode] fastpath_enabled={torch.backends.mha.get_fastpath_enabled()} 臂={sb_encode.ARMS} 库={os.environ['ARBOR_BANK']} 例数={len(LST)} 分片 {K}/{NS}", flush=True)
+print(f"[e3_encode] fastpath_enabled={torch.backends.mha.get_fastpath_enabled()} arm ={sb_encode.ARMS} bank ={os.environ['ARBOR_BANK']} number of cases ={len(LST)} shard {K}/{NS}", flush=True)
 sb_encode.ES.main()

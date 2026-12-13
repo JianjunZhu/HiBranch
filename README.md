@@ -6,7 +6,7 @@ A thin side branch can occupy few voxels yet determine which parts of an anatomi
 
 **Paper:** Submitted to arXiv.
 
-[**HiBranch v1.0.0**](https://github.com/JianjunZhu/HiBranch/releases/tag/v1.0.0) · [CPU quick start](#run-a-reconstruction) · [Research workflows](research/README.md)
+[**HiBranch v1.0.1**](https://github.com/JianjunZhu/HiBranch/releases/tag/v1.0.1) · [CPU quick start](#run-a-reconstruction) · [Research workflows](research/README.md)
 
 **Authors:** Ruochong Lin, Ruizhi Liu, Yihao Qiu, Jiaming Peng, Tao Han, Zhanchuan Cai, and Jianjun Zhu.
 

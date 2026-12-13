@@ -1,6 +1,6 @@
-# conda 环境 trind（python 3.8）的安装清单。版本取自官方 third_party/trind/requirements.txt（25651a3，作者环境的 pip freeze），
-# 只装 Stage 1 运行与本适配器需要的子集；作者的本地 wheel（torch / pytorch3d / torchvision）换成同版本的公开 wheel。
-# 第 1 批（不依赖 torch；pip 走清华镜像，直连）
+# TrIND dependencies for Python 3.8, based on upstream revision 25651a3.
+# Install the packages needed by stage one and the HiBranch adapter.
+# Install before PyTorch.
 numpy==1.24.4
 scipy==1.10.1
 scikit-image==0.19.3
@@ -33,7 +33,7 @@ iopath==0.1.10
 typing_extensions==4.9.0
 fsspec==2023.12.2
 protobuf==3.19.6
-# 第 2 批（torch 装好之后）：
-#   torch==1.12.0+cu113、torchvision==0.13.0+cu113（download-r2.pytorch.org 公开 wheel，curl 直连下载后本地安装）
-#   pytorch3d==0.7.2（dl.fbaipublicfiles.com py38_cu113_pyt1120 公开 wheel）
+# Install the following with compatible CUDA wheels.
+#   torch==1.12.0+cu113 and torchvision==0.13.0+cu113 from download.pytorch.org
+#   pytorch3d==0.7.2 from dl.fbaipublicfiles.com (py38_cu113_pyt1120)
 #   pytorch-lightning==1.7.5 torchmetrics==0.11.4 torch-fidelity==0.3.0 pyDeprecate==0.3.1 tensorboard==2.11.2 lightning-utilities==0.9.0

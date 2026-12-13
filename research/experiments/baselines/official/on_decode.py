@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""B8 OccNet 官方臂：编码器潜向量落盘 + 在各例原生体素中心解码落掩膜（使用官方环境）。
+"""B8 OccNet official arm: encoder latent vector save to disk + decode mask at native voxel centers across cases (using official environment).
 
-  1. 官方数据管线取 test 划分（= 本项目 Val）每例的输入点云（官方 transform：随机取 pointcloud_n 个表面点 + 高斯噪声
-     pointcloud_noise；随机数按 uid 定种子，只为可复现），官方 model.encode_inputs → c（c_dim 维），
-     连同该例归一化参数 loc（3）、scale（1）（官方 sample_mesh.py 算出并写在 points.npz 里）存 <arm>/codes/<uid>.npz。
-  2. 只凭 codes/<uid>.npz 与库网格元数据解码：体素中心（mm）→ (x − loc) / scale → 官方 model.decode(p, z, c)
-     （z 取先验均值，同 generate.py 的 use_sampling: false；z_dim = 0 时为空）→ 概率 ≥ cfg.test.threshold 为前景
-     （同官方 Trainer.eval_step / Generator3D 的阈值口径）。不做任何连通域处理。
+  1. Official data pipeline takes test split (= this project Val) per case input point cloud (official transform: randomly sample pointcloud_n surface points + Gaussian noise)
+     pointcloud_noise; random number seeded by uid (for reproducibility), official model.encode_inputs → c (c_dim dimensional),
+     Together with the normalized parameters loc(3), scale(1) (computed officially by sample_mesh.py and stored in points.npz) save to <arm>/codes/<uid>.npz.
+  Decode voxels center (mm) → (x − loc) / scale → official model.decode(p, z, c)
+     (z takes prior mean, same as generate.py's use_sampling: false; empty when z_dim = 0) → probability ≥ cfg.test.threshold is foreground
+     (Same as official Trainer.eval_step / Generator3D's threshold protocol). No connected component processing.
 """
 import argparse, hashlib, json, os, sys, time
 from pathlib import Path
@@ -21,7 +21,7 @@ from off_common import assert_not_test, load_mask, voxel_centers_mm         # no
 
 
 def main():
-    ap = argparse.ArgumentParser(); ap.add_argument("config"); ap.add_argument("--model-file", default=None, help="缺省：cfg.test.model_file")
+    ap = argparse.ArgumentParser(); ap.add_argument("config"); ap.add_argument("--model-file", default=None, help="Default: cfg.test.model_file")
     ap.add_argument("--arm-dir", required=True); a = ap.parse_args()
     from im2mesh import config
     from im2mesh.checkpoints import CheckpointIO
@@ -45,7 +45,7 @@ def main():
         assert c.shape == (1, C)
         np.savez(arm / "codes" / f"{uid}.npz", c=c[0].cpu().numpy().astype(np.float32),
                  loc=pts["loc"].astype(np.float32), scale=np.float32(pts["scale"]))
-        # ---- 以下只用存盘的表示 ----
+        # -- only use save representation --
         r = np.load(arm / "codes" / f"{uid}.npz"); t0 = time.monotonic()
         c = torch.from_numpy(r["c"])[None].to(device); loc = r["loc"].astype(np.float64); scale = float(r["scale"])
         m, sp = load_mask(uid); out = np.zeros(m.size, bool)

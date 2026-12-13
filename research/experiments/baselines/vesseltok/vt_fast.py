@@ -1,18 +1,18 @@
-"""B1 VesselTok 的两处**只改速度与显存、不改数学**的运行时替换（EXPERIMENT_LOG §82.42.2；不改其文件，install() 时打补丁）。
+"""Two runtime replacements for B1 VesselTok solely modifying speed and VRAM, without altering mathematics (EXPERIMENT_LOG §82.42.2; file unchanged, patch applied during install()).
 
-为什么要：GPU 4–7 与本项目其他任务共用（每卡 ~10 个进程、SM 占用 100%），实测原实现在共享卡上每步 ~4.5 s
-（混合 Train 4505 例 = 141 步 / epoch → 3000 epoch 约 20 天），峰值显存 ~28 GiB（共享卡上常放不下）。分解（GPU 6，批 32）：
-  FPS 2.6 s（其 fps_batch_with_mask 对批内 32 例逐例调 pytorch3d FPS：32 次单线程块内核 + 32 次布尔索引同步）；
-  其余前向 0.7 s、反向 1.2 s；显存大头是其 einsum 注意力为反向保存的 (B·h, n, n) 矩阵（24 层自注意力 × 每层 ~0.6 GB）。
+Why: GPU 4–7 share with other tasks in this project (10 processes per card, 100% SM utilization), measured original implementation achieves ~4.5 s per step on shared cards
+(Mixed Train case 4505 = 141 steps/epoch → 3000 epochs (~20 days), peak memory ~28 GiB (does not fit on shared GPU). Decomposed (GPU 6, batch 32):
+  FPS 2.6 s (its fps_batch_with_mask per batch of 32 cases with pytorch3d FPS: 32 single-threaded block kernels + 32 boolean indexing synchronizations);
+  The remaining forward: 0.7 s, backward: 1.2 s; VRAM bottleneck is due to einsum attention storing the (B·h, n, n) matrix in backward pass (24 layers of self-attention × ~0.6 GB per layer).
 
-1. fps_batch_with_mask → 一次批量 pytorch3d.ops.sample_farthest_points(points, lengths=每例真实点数, K=512)。
-   同一个 FPS 算法、同一个库函数；其 collate 用 pad_sequence 把补位放在末尾，故「每例前 lengths[b] 个点」= 其
-   `pts[~mask]`，逐例结果相同（固定起点时逐位相同，见 vt_fast_check 的核对；随机起点只是随机数的取法不同）。
-   要求每例真实点数 > 512（vt_prep.py 已把稀疏图加密到 ≥ 1024，断言）。
-2. Attention.forward → torch.nn.functional.scaled_dot_product_attention。同一公式 softmax(q·kᵀ·dim_head^-0.5)·v，
-   键补位掩膜同义（其 True = 补位 → SDPA 的 False = 不看）；其代码只在 context_mask 上用到掩膜，query_mask 恒为 None
-   （FPS 掩膜返回 None），这里断言之；整行全被遮的情形（其 isnan→0 的分支）在本数据上不会出现（每例 ≥ 1024 个真实点）。
-   DropPath、to_out 照旧。数值差别只来自不同的浮点累加顺序（核对见 vt_fast_check）。
+1. fps_batch_with_mask → batch sampling with mask pytorch3d.ops.sample_farthest_points(points, lengths=per_case_true_point_count, K=512).
+   Same FPS algorithm, same library function; collate uses pad_sequence with padding at the end, thus "the first lengths[b] points of each case" = its
+   `pts[~mask]`, per-case results are identical (identical bit-by-bit when start point is fixed, see vt_fast_check verification; random start point only differs in random number selection).
+   require each case true point count > 512 (vt_prep.py already encrypts sparse graph to ≥ 1024, assertion).
+2. Attention.forward → torch.nn.functional.scaled_dot_product_attention. Same formula softmax(q·kᵀ·dim_head^-0.5)·v,
+   Key padding mask synonym (its True = padding → SDPA's False = ignore); its code is only used on context_mask, query_mask is always None
+   ((FPS mask returns None) — assertion triggered; the branch where isnan → 0 does not occur in this dataset (each case has ≥ 1024 real points).
+   DropPath, to_out unchanged. Numerical differences arise only from different floating-point accumulation orders (verify via vt_fast_check).
 """
 import torch
 import torch.nn.functional as F
@@ -24,16 +24,16 @@ _ORIG = {}
 def fps_batch_with_mask_batched(xyz, mask, M, deterministic_fps, cfg=None, extra_data=None):
     from pytorch3d.ops import sample_farthest_points
     lengths = (~mask).sum(1)
-    assert int(lengths.min()) > M, f"每例真实点数须 > {M}（最少 {int(lengths.min())}）"
+    assert int(lengths.min()) > M, f"The number of real points per case must > {M}(minimum {int(lengths.min())})"
     pts, _ = sample_farthest_points(points=xyz, lengths=lengths, K=M, random_start_point=not deterministic_fps)
     return pts, None
 
 
 def fps_batch_with_mask_batched_idx(xyz, mask, M, deterministic_fps):
-    """同上，另返回下标（vt_model_r 用来带出关键点的半径）。"""
+    """As above, also return index (vt_model_r used to carry keypoint radius)."""
     from pytorch3d.ops import sample_farthest_points
     lengths = (~mask).sum(1)
-    assert int(lengths.min()) > M, f"每例真实点数须 > {M}（最少 {int(lengths.min())}）"
+    assert int(lengths.min()) > M, f"The number of real points per case must > {M}(minimum {int(lengths.min())})"
     return sample_farthest_points(points=xyz, lengths=lengths, K=M, random_start_point=not deterministic_fps)
 
 
@@ -49,18 +49,18 @@ def attention_forward_sdpa(self, x, context=None, context_mask=None, query_mask=
     am = None
     if context_mask is not None:
         cm = context_mask.reshape(context_mask.shape[0], -1)
-        am = (~cm)[:, None, None, :]                                   # True = 参与注意力
+        am = (~cm)[:, None, None, :]                                   # True = participates in attention
     out = F.scaled_dot_product_attention(q, k, v, attn_mask=am, scale=self.scale)
     out = rearrange(out, "b h n d -> b n (h d)")
     return self.drop_path(self.to_out(out))
 
 
 def install(VTM, fps=True, sdpa=True):
-    """VTM = implicit_fn_attempt.im_models.vessel_tok 模块。返回实际打上的补丁名。"""
+    """VTM = implicit_fn_attempt.im_models.vessel_tok.module.returns_actual_patched_name."""
     done = []
     if fps and "fps" not in _ORIG:
         _ORIG["fps"] = VTM.fps_batch_with_mask
-        VTM.fps_batch_with_mask = fps_batch_with_mask_batched           # encode 里按模块全局名调用
+        VTM.fps_batch_with_mask = fps_batch_with_mask_batched           # call by global name of block in encode
         done.append("fps_batched")
     if sdpa and "attn" not in _ORIG:
         _ORIG["attn"] = VTM.Attention.forward

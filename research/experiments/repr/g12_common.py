@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""G1.2（EXPERIMENT_LOG §82.42.30.8）共用：数据、地址特征、规模先验、位置读数网络。只读 Train（划分同 G1：split.json 的 train / sel_ref）。
+"""G1.2 (EXPERIMENT_LOG §82.42.30.8) Shared: data, address features, scale priors, position reading network. Read-only Train (split same as G1: split.json's train / sel_ref).
 
-地址特征：geo_bitstream.addr_matrix 的前 6 列（深度、兄弟序、子分支数、子树大小、码流编号 i、总分支数 n；码流编号下），换到生成顺序
-  （位置 0 = 超根，整行为 0，只有第 6 列 = n）；feats10 与 mixed_codec.MixedCodec.embed 用的 10 个量相同。给定完整拓扑后全部已知。
-规模先验（改动 2）：N = 分支数。桶 = [1, NMAX] 上按对数等宽分 16 桶（整数边界）；p(桶 | 数据集) = G1 训练集里该数据集的经验频率
-  （每桶加 0.5 的伪计数，免得留出树落进空桶时概率为 0；这一点预登记没有写）；桶内对整数均匀。log p(N) = log p(桶) − log(桶内整数个数)。
-位置读数（改动 3）：ReadNet 逐分支 MLP，输入只有该分支自己的 (k, yq)、10 个地址特征与解剖；输出标准化后的
-  [起点 xyz、中点 xyz、终点 xyz、log 平均半径]（根坐标系：编解码器输出的曲线系数所在的坐标系，mm；未乘根位姿、未加根位置）。
+Address feature: move the first 6 columns of geo_bitstream.addr_matrix (depth, sibling_order, child_branch_count, subtree_size, bitstream_index i, total_branch_count n; under bitstream index i) to generation order
+  (Position 0 = super-root, entire row is 0, only column 6 = n; feats10 uses the same 10 quantities as mixed_codec.MixedCodec.embed. All known once full topology is given.
+Prior scale (change 2): N = branch count. Bucket = 16 logarithmically spaced bins (integer boundaries) over [1, NMAX]; p(bucket | (dataset) = G1 empirical frequency of this dataset in the training set
+  (Add 0.5 pseudocount per bucket to avoid the holdout tree falling into empty buckets; this was not pre-registered; integers are uniformly distributed within buckets. log p(N) = log p(bucket) − log(number of integers in bucket).
+Position reading (edit 3): ReadNet branch-wise MLP, input consists only of the branch's own (k, yq), 10 address features and anatomy; output is normalized
+  [start xyz, midpoint xyz, end xyz, log mean radius] in the root frame in mm before applying the root rotation and translation.
 """
 import json, math, sys
 from pathlib import Path
@@ -20,9 +20,9 @@ for _p in ("third_party/pylibs", "experiments/mixed", "experiments/spectral/scri
 import g1_common as C1                                                               # noqa: E402
 
 OUT = C1.OUT / "g12"
-NBUCKET = 16; NMAX = 4096                                                            # 分支数上界（Train 最大 < 4096；cap.json 的上限也在其内）
+NBUCKET = 16; NMAX = 4096                                                            # Upper bound of branch count (Train max < 4096; cap.json upper limit is included)
 EDGES = np.unique(np.round(np.geomspace(1, NMAX + 1, NBUCKET + 1)).astype(np.int64)); assert len(EDGES) == NBUCKET + 1
-NRO = 10                                                                             # 读数维数
+NRO = 10                                                                             # Reading dimension
 
 
 def bucket_of(n):
@@ -30,7 +30,7 @@ def bucket_of(n):
 
 
 def addr_gen(par):
-    """码流编号的父指针 → 生成顺序的地址矩阵 (nb + 1, 6) float32。"""
+    """bitstream index parent pointer → address matrix ordered by generation (nb + 1, 6) float32."""
     from geo_bitstream import addr_matrix
     par = np.asarray(par, np.int64); nb = len(par); A = addr_matrix(par)[:, :6]; order = C1.bfs_order(par)
     out = np.zeros((nb + 1, 6), np.float32); out[1:] = A[order]; out[0, 5] = nb
@@ -38,13 +38,13 @@ def addr_gen(par):
 
 
 def addr_from_nchild(nchild):
-    """生成顺序的子分支数（位置 0 = 根数）→ 地址矩阵（与 addr_gen 相同）。"""
+    """Number of child branches in generation order (position 0 = root count) → address matrix (same as addr_gen)."""
     par, _ = C1.gen_to_stream(np.asarray(nchild, np.int64))
     return addr_gen(par)
 
 
 def feats10(A):
-    """A (..., 6) torch → (..., 10)：与 MixedCodec.embed 相同的 10 个量。"""
+    """A (..., 6) torch → (..., 10): same 10 quantities as MixedCodec.embed."""
     import torch
     d, s, ar, sz, i, n = [A[..., k] for k in range(6)]
     return torch.stack([d / 16.0, s / 4.0, ar / 4.0, torch.log1p(sz) / 6.0, i / n.clamp(min=1), torch.log1p(n) / 7.0, torch.sin(d), torch.cos(d),
@@ -52,7 +52,7 @@ def feats10(A):
 
 
 def load_data(seed=0, limit_per_anat=0, limit_ref_per_anat=0):
-    """同 g1_train.load_data，另给每棵树 addr (n + 1, 6)。→ (训练树, 留出树, 数据集名单, 符号库)。"""
+    """Same as g1_train.load_data, also provide address for each tree (n + 1, 6) → (training tree, holdout tree, dataset list, symbol bank)."""
     lib = C1.load_library(); split = C1.load_split(); ds_names = sorted({r["ds"] for r in lib.values()})
     rng = np.random.default_rng([seed, 77]); tr, ref = [], []
     for ai, an in enumerate(C1.AN_ORDER):
@@ -81,7 +81,7 @@ def z_stats(trees, delta):
 
 
 def n_prior(tr, ds_names):
-    """→ (len(ds_names) + 1, NBUCKET) 的 log p(桶 | 数据集)（行 0 = 不给数据集：全体训练树），与桶内整数个数的对数 (NBUCKET,)。"""
+    """→ (len(ds_names) + 1, NBUCKET) of log p(bucket) | dataset) (row 0 = no dataset: all training trees), log of number of integer buckets (NBUCKET,)."""
     cnt = np.full((len(ds_names) + 1, NBUCKET), 0.5)
     for t in tr:
         b = int(bucket_of(t["n"])); cnt[t["ds_idx"], b] += 1; cnt[0, b] += 1
@@ -110,7 +110,7 @@ def make_readnet(n_anat, nk, n_fourier=4, width=512, depth=4):
             self.net = nn.Sequential(*L, nn.Linear(width, NRO))
 
         def forward(self, kidx, g, zt, f10, an):
-            """kidx = k + kmax（任意形状 S）；g (S)；zt (S, 24) = (yq·e^{−g} − m)/s；f10 (S, 10)；an (S) → 标准化读数 (S, 10)。"""
+            """kidx = k + kmax (arbitrary shape S); g(S); zt(S, 24) = (yq·e^{−g} − m)/s; f10(S, 10); an(S) → normalized reading (S, 10)."""
             x = torch.cat([GM.fourier(zt, self.nf).flatten(-2), g[..., None], f10, self.e_an(an), self.e_k(kidx.clamp(0, nk))], -1)
             return self.net(x.float())
     return ReadNet()

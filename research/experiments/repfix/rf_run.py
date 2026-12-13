@@ -1,30 +1,30 @@
 #!/usr/bin/env python3
-"""修正表示（EXPERIMENT_LOG §82.42.195）下运行冻结的生成 / 审计脚本：不改任何冻结文件，只在本进程内替换依赖表示的硬编码输入，再调用原 main()。
-用法：ARBOR_BANK=data/mixed_bank_v1_fix python rf_run.py <模块名> [原参数…]   模块名 ∈ g10_val / g11_audit / g11_select / g11_render
-替换：
-  g5_pose_model.PoseModel.load(outputs/gen5/pose_model/pose_model.pkl) → outputs/repfix/gen/pose_model/pose_model.pkl（修正码库重建的位姿模型）
-  g11_audit.OUT  outputs/gen11/audit → outputs/repfix/gen/gen11/audit（含 SKEL_CACHE；旧审计 pkl 一律不写）
-  gen12_layout.STATS outputs/gen12/layout_stats.json → outputs/repfix/gen/gen12/layout_stats.json（G12 冠脉布局罚项阈值）
-  g11_audit 真实码层作业的码库 outputs/gen4/bank_R12s_B4/<split> → outputs/repfix/gen/bank_R12s_B4/<split>
-  供体 / 真实表示 G4.load_rep(…, "os2s2") 经 ARBOR_BANK 指向修正视图（rep_os2s2 → rep_os2s2fix）。
-不受表示影响、照旧使用的：真实掩膜（掩膜层审计、P1a、s9 复制参照 ref_prep.json）、表面层网络、G10 旋钮、规则定义与 q。
+"""Fix execution of frozen generation/audit scripts under (EXPERIMENT_LOG §82.42.195): do not modify any frozen files, only replace hard-coded inputs of dependent representations within this process, then call original main().
+Usage: ARBOR_BANK=data/mixed_bank_v1_fix python rf_run.py <block_name> [original_params...] block_name ∈ g10_val / g11_audit / g11_select / g11_render
+replace:
+  g5_pose_model.PoseModel.load(outputs/gen5/pose_model/pose_model.pkl) → outputs/repfix/gen/pose_model/pose_model.pkl (corrected code bank reconstructed pose model)
+  g11_audit.OUT outputs/gen11/audit → outputs/repfix/gen/gen11/audit (contains SKEL_CACHE; old audit pkl are never written)
+  gen12_layout.STATS outputs/gen12/layout_stats.json → outputs/repfix/gen/gen12/layout_stats.json (G12 coronary layout penalty threshold)
+  g11_audit real code level job's code bank outputs/gen4/bank_R12s_B4/<split> → outputs/repfix/gen/bank_R12s_B4/<split>
+  Donor / True representation G4.load_rep(..., "os2s2") via ARBOR_BANK pointing to corrected view (rep_os2s2 → rep_os2s2fix).
+Unaffected by representation: real mask (mask layer audit, P1a, s9 copy reference ref_prep.json), surface layer network, G10 settings, rule definition and q.
 """
 import os, sys
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]; NEW = ROOT / "outputs/repfix/gen"
 sys.path.insert(0, str(ROOT / "experiments/repr"))
-assert os.environ.get("ARBOR_BANK", "").rstrip("/").endswith("_fix"), "ARBOR_BANK 须指向修正视图"
+assert os.environ.get("ARBOR_BANK", "").rstrip("/").endswith("_fix"), "ARBOR_BANK must point to the corrected bank view"
 target = sys.argv.pop(1)
 OLD_POSE = ROOT / "outputs/gen5/pose_model/pose_model.pkl"; NEW_POSE = NEW / "pose_model/pose_model.pkl"
 
-if target in ("g10_val", "g11_render"):                                # 只有这两个用到位姿模型（baselines 环境导入不了 g5_pose_model）
+if target in ("g10_val", "g11_render"):                                # Only these two use the pose model (baselines environment cannot import g5_pose_model)
     import g5_pose_model as PM                                             # noqa: E402
     _orig_load = PM.PoseModel.load.__func__
     def _load(cls, path):
         p = Path(path)
         if p.resolve() == OLD_POSE.resolve():
             p = NEW_POSE
-        assert p.resolve() == NEW_POSE.resolve(), f"修正链只用修正位姿模型，收到 {path}"
+        assert p.resolve() == NEW_POSE.resolve(), f"The correction chain uses only the pose model. Received {path}"
         return _orig_load(cls, p)
     PM.PoseModel.load = classmethod(_load)
 
@@ -35,7 +35,7 @@ if target in ("g11_audit", "g11_select", "g11_render"):
     A.POSE_FILE = NEW_POSE
 
 if target == "g10_val":
-    import gen12_layout as GL                                          # noqa: E402（G12 布局罚项阈值：修正码库上同规则重算，rf_layout.py）
+    import gen12_layout as GL                                          # noqa: E402 (G12 layout penalty threshold: correct code bank same-rule re-calculation, rf_layout.py)
     GL.STATS = NEW / "gen12/layout_stats.json"
 
 import importlib                                                       # noqa: E402

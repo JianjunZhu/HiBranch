@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""§82.42.86 / §82.42.88 OccNet 无条件生成：全量采样 + 供体约定出掩膜（使用官方环境）。
+"""§82.42.86 / §82.82.88 OccNet unconditional generation: full sampling + donor agreement output mask (using official environment).
 
-约定（EXPERIMENT_LOG §82.42.88，用户 2026-10-26 同意）：
-  - 每解剖样本数 = sel_ref 的该解剖例数（--counts），样本名 tau_<解剖>_t1_<i:04d>（与本方法 Train 读数同口径），种子 s = 100。
-  - z ~ N(0, I)（= 官方 p0_z），按 (解剖, s, i) 定种子（sha1），z 随样本落盘。
-  - 供体：该解剖 G1 训练集名单（3,561 例清单的该解剖部分，data/<解剖>/train.lst）里按 (解剖, s, i) 定种子抽 1 例，供体编号落盘。
-  - 放回体素：供体的官方归一化参数 loc / scale（points.npz；包围盒中心、最长边 mm）与供体体素间距（混合库）。查询区域 =
-    官方生成用的立方体（边长 1 + padding 0.1，同 Generator3D）映回 mm：loc ± 0.55·scale，在供体体素坐标系里按供体间距取体素中心；
-    体素中心 (mm) → (x − loc) / scale → 官方 model.decode(p, z, c=空) 的占据概率 ≥ cfg.test.threshold（0.2，官方生成阈值）为前景
-    （同 B8 官方臂 on_decode.py 的口径；不走 MISE 128³ 网格；不做任何连通域处理）。
-  - 存盘网格 = 前景包围盒外扩 8 体素（同本方法「样本自身支撑包围盒外扩 8 体素」），grid_lo = 该网格原点在供体体素坐标系里的下标。
-    不裁到供体原网格（供体 crop 的短轴可能比样本窄，裁掉会截断样本）。前景为空 → 记 mask_vox 0（按缺失 / 无效计，不补采）。
-输出 <out>/samples_s<shard>.jsonl（逐样本记录，字段供 gen_eval.validity_pre / Ctx.add 使用）、<out>/u_sample/masks/<sid>.npz、<out>/z/<sid>.npy。
+Agreement (EXPERIMENT_LOG §82.42.88, User consent on 2026-10-26):
+  - number of anatomy samples = number of anatomy cases in sel_ref (--counts), sample name tau_<anatomy>_t1_<i:04d> (same protocol as this method's Train reading), seed s = 100.
+  - z ~ N(0, I) (= official p0_z), seed by (anatomy, s, i) (sha1), z saved to disk per sample.
+  - donor: sample 1 case from (anatomy, s, i) seed in the G1 training set list (3,561 cases of this anatomy, data/<anatomy>/train.lst), save donor ID to disk.
+  - Return voxel: donor's official normalized parameters loc/scale (points.npz; bounding box center, longest edge mm) and donor voxel spacing (mixed bank). Query region =
+    Official generated cube (edge length 1 + padding 0.1, same as Generator3D) mapped back to mm: loc ± 0.55·scale, voxel centers in donor voxel coordinate system based on donor spacing;
+    Voxel center (mm) → (x − loc) / scale → official model.decode(p, z, c=None) occupancy probability ≥ cfg.test.threshold (0.2, official generated threshold) is foreground
+    (Same as B8 official arm on_decode.py protocol; no MISE 128³ grid; no any connected component processing).
+  - Storage grid = foreground bounding box expanded by 8 voxels (same as the method "sample self-support bounding box expanded by 8 voxels"), grid_lo = the origin index of this grid in the donor voxel coordinate system.
+    No cropping to donor's original grid (donor crop's short axis might be narrower than sample; cropping would cause sample truncation). Foreground is empty → record mask_vox as 0 (count as missing/invalid, no supplementary sampling).
+Output <out>/samples_s<shard>.jsonl (sample-wise records, fields for gen_eval.validity_pre / Ctx.add), <out>/u_sample/masks/<sid>.npz, <out>/z/<sid>.npy.
 """
 import argparse, hashlib, json, os, sys, time
 from pathlib import Path
@@ -36,12 +36,12 @@ def save_mask(path, P, **extra):
 
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("--cfg-dir", default=str(UPSTREAM / "configs/arbor_uncond")); ap.add_argument("--model-file", default="model.pt")
-    ap.add_argument("--counts", required=True, help='JSON {解剖: 样本数}'); ap.add_argument("--s", type=int, default=100)
+    ap.add_argument("--counts", required=True, help='{’anatomy’: ’sample count’}'); ap.add_argument("--s", type=int, default=100)
     ap.add_argument("--out", type=Path, required=True); ap.add_argument("--bank", type=Path, default=Path(os.environ.get("ARBOR_BANK", Path(__file__).resolve().parents[3] / "work/mixed_bank_v1")))
-    ap.add_argument("--chunk", type=int, default=1_000_000, help="每次送进解码器的点数（只影响速度，不影响结果）"); ap.add_argument("--cfg-prefix", default="")
-    ap.add_argument("--shard", type=int, default=0, help="记录文件 samples_s<shard>.jsonl（各解剖分进程并行时各写各的）")
-    ap.add_argument("--expect-it", default="", help='JSON {解剖: 终点迭代数}；给了就核对 model.pt 的 it = 迭代数 − 1')
-    ap.add_argument("--stage", default="tau", choices=["tau", "val", "test"] if os.environ.get("HIBRANCH_FROZEN_GENERATION") == "occnet" else ["tau", "val"], help="样本名前缀（10-28 §82.42.127 加：val = Val 一次，样本名 val_<解剖>_t1_<i>；缺省 tau 行为不变）"); a = ap.parse_args()
+    ap.add_argument("--chunk", type=int, default=1_000_000, help="Number of points fed into decoder (affects only speed, not result)"); ap.add_argument("--cfg-prefix", default="")
+    ap.add_argument("--shard", type=int, default=0, help="Log file samples_s<shard>.jsonl (each anatomy process writes its own)")
+    ap.add_argument("--expect-it", default="", help='JSON {anatomy: terminal_iteration_count}; if provided, verify model.pt’s it = iteration_count - 1')
+    ap.add_argument("--stage", default="tau", choices=["tau", "val", "test"] if os.environ.get("HIBRANCH_FROZEN_GENERATION") == "occnet" else ["tau", "val"], help="Sample name prefix (10-28 §82.42.127 add: val = Val once, sample name val_<anatomy>_t1_<i>; default tau behavior unchanged)"); a = ap.parse_args()
     from im2mesh import config
     from im2mesh.checkpoints import CheckpointIO
     counts = json.loads(a.counts); expect = json.loads(a.expect_it) if a.expect_it else {}
@@ -68,8 +68,8 @@ def main():
             half = 0.5 * (1 + PAD) * scale
             ilo = np.floor((loc - half) / sp).astype(np.int64); ihi = np.ceil((loc + half) / sp).astype(np.int64)
             shp = tuple(int(x) for x in (ihi - ilo + 1)); N = int(np.prod(shp)); occ = np.zeros(N, bool)
-            # 体素中心坐标在 GPU 上按 float64 算（与原 numpy 写法同式同精度：(ijk + ilo)·sp − loc，÷ scale，再转 float32），
-            # 只为在 CPU 满载的机器上提速（2026-10-26 20:2x 改；改前后掩膜逐位核对见 EXPERIMENT_LOG §82.42.86 执行记录 4）。
+            # Voxel center coordinates are computed on GPU using float64 (matching original numpy formulation: (ijk + ilo)·sp − loc, ÷ scale, then converted to float32),
+            # For speedup on CPU-bound machines (2026-10-26 20:2x mod; bit-wise mask verification before/after modification see EXPERIMENT_LOG §82.42.86 execution record 4).
             ilo_t = torch.as_tensor(ilo, dtype=torch.float64, device=device); sp_t = torch.as_tensor(sp, dtype=torch.float64, device=device)
             loc_t = torch.as_tensor(loc, dtype=torch.float64, device=device); s1, s2 = shp[1] * shp[2], shp[2]
             with torch.no_grad():

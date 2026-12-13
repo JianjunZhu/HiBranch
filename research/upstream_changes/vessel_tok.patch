@@ -7,7 +7,7 @@ index 08f1dfc..5832bed 100644
  # Specific mapping of categories to numbers
  def get_label_from_cateogory_name(label):
 -    if label.lower() in ["atm", "aeropath", "aiib"]:
-+    if label.lower() in ["atm", "aeropath", "aiib", "crossair"]:   # crossair 为本项目新增
++    if label.lower() in ["atm", "aeropath", "aiib", "crossair"]:   # Include CrossAir.
          return 0
      elif label.lower() in ["costa"]:
          return 1
@@ -29,13 +29,13 @@ index 1c336f1..43dfd85 100644
                                          batch_size=batch_size,
                                          is_diffusion_dataset=is_diffusion_dataset)
 +    elif dataset_type == "mix8":
-+        # 本项目新增（混合八解剖语料）：VesselTok 七解剖 + CrossAir，恒定半径管口径
++        # Combine seven VesselTok anatomies with CrossAir using constant-radius tubes.
 +        from implicit_fn_attempt.im_dataset.individual_datasets.mix8_dataset import (
 +            create_mix8_dataloaders)
 +        return create_mix8_dataloaders(cfg=cfg, batch_size=batch_size,
 +                                       is_diffusion_dataset=is_diffusion_dataset)
 +    elif dataset_type == "crossair":
-+        # 本项目新增（路径 B）：CrossAir-1K + 真实掩模占据真值
++        # Use the CrossAir-1K segmentation masks as occupancy targets.
 +        from implicit_fn_attempt.im_dataset.individual_datasets.crossair_dataset import (
 +            create_crossair_dataloaders)
 +        return create_crossair_dataloaders(cfg=cfg, batch_size=batch_size,
@@ -52,8 +52,8 @@ index 451016e..4069824 100644
  
  if __name__ == "__main__":
 -    # main()
-+    # 本项目改动（路径 B）：原文件把 main() 注释掉、只留 inference()，按其 README 的说法要手工
-+    # 互换。改为按环境变量 VT_MODE 分派，train / infer 都不必再改源码，默认仍是原行为 inference。
++    # Select the entry point through VT_MODE to avoid editing the source.
++    # Inference remains the default.
      # The inference functions need to be run separately. They are designed to be reproducible.
      # Running together will give the CUBLAS error.
 -    inference()
@@ -68,15 +68,15 @@ index 0000000..46469de
 --- /dev/null
 +++ b/implicit_fn_attempt/im_dataset/individual_datasets/crossair_dataset.py
 @@ -0,0 +1,59 @@
-+"""CrossAir-1K 数据集（本项目为路径 B 新增，加法式改动）。
++"""CrossAir-1K adapter for mask-based occupancy supervision.
 +
-+见 `third_party/vessel_tok_MODIFICATIONS.md`。与 `CombinedCenterlineDataset` 的唯一区别是
-+划分文件名（`{split}_crossair_files.pkl`）与类别标识；**占据真值来自真实分割掩模**
-+（本项目用 `vt_make_occ_cache.py` 生成的缓存），而非它们 Stage-1 的恒定半径管
-+（EVIDENCE 52）——这正是路径 B 的全部意义。
++The loader follows CombinedCenterlineDataset but uses the CrossAir
++category and `{split}_crossair_files.pkl` split files.
++Training targets come from cached segmentation masks instead of
++constant-radius tubes derived from centerlines.
 +
-+接入方式是 `use_precomputed_gt_distance: True` + `setup.MC_MESH_PATH` 指向本项目的缓存，
-+因此**它们的训练/模型/损失代码一行都不用改**。
++Set use_precomputed_gt_distance to True and setup.MC_MESH_PATH
++to the cache directory to use the upstream model and loss.
 +"""
 +import os
 +
@@ -89,10 +89,10 @@ index 0000000..46469de
 +
 +
 +class CrossAirCenterlineDataset(AbstractVesselDataset):
-+    """与 CombinedCenterlineDataset 同构，只换划分文件与类别标识。
++    """Load CrossAir split files and labels.
 +
-+    不继承 CombinedCenterlineDataset：它的 `__init__` 会先按 `{split}_combined_files.pkl`
-+    调 `bootstrap_elements()`，而那些文件名在 CrossAir 的中心线目录里不存在，会直接崩。
++    Avoid the parent initializer because bootstrap_elements() expects
++    {split}_combined_files.pkl in the upstream centerline directory.
 +    """
 +
 +    def __init__(self, cfg, split, sampling_points, surface_band,
@@ -112,7 +112,7 @@ index 0000000..46469de
 +
 +
 +def create_crossair_dataloaders(cfg, batch_size=None, is_diffusion_dataset=False):
-+    assert not cfg.im_configs.training.is_baseline, "路径 B 只跑 vessel_tok 臂，未准备 shape2vec 网格"
++    assert not cfg.im_configs.training.is_baseline, "CrossAir mask supervision requires vessel_tok. No shape2vec meshes are available."
 +    mk = lambda split: CrossAirCenterlineDataset(
 +        cfg=cfg, split=split,
 +        sampling_points=cfg.im_configs.dataset.sampling_points,
@@ -133,11 +133,11 @@ index 0000000..4da2697
 --- /dev/null
 +++ b/implicit_fn_attempt/im_dataset/individual_datasets/mix8_dataset.py
 @@ -0,0 +1,49 @@
-+"""混合八解剖语料数据集（本项目新增，加法式改动，见 `vessel_tok_MODIFICATIONS.md`）。
++"""Joint dataset for the seven VesselTok anatomies and CrossAir.
 +
-+与 `CombinedCenterlineDataset` 同构，只换划分文件名（`{split}_mix8_files.pkl`）与类别标识。
-+占据真值仍由它自己从中心线图在线算（恒定半径管，`occupancy_radius=0.016`），
-+与它训练另外七个解剖时一致——CrossAir 在这里不享受任何特殊待遇。
++Use the mix8 label and {split}_mix8_files.pkl split files.
++As in CombinedCenterlineDataset, compute occupancy on the fly
++from the centerline graph with occupancy_radius=0.016 for all cases.
 +"""
 +import os
 +
@@ -167,7 +167,7 @@ index 0000000..4da2697
 +
 +
 +def create_mix8_dataloaders(cfg, batch_size=None, is_diffusion_dataset=False):
-+    assert not cfg.im_configs.training.is_baseline, "mix8 只跑 vessel_tok 臂"
++    assert not cfg.im_configs.training.is_baseline, "mix8 requires vessel_tok"
 +    mk = lambda split: Mix8CenterlineDataset(
 +        cfg=cfg, split=split,
 +        sampling_points=cfg.im_configs.dataset.sampling_points,

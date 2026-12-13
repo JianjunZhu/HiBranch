@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""§82.42.37 / §82.42.34 选步长：只用 Train 固定子集（20 例，mv_common.uids_of('sel')）的 Dice（mv_run.py dec 写的 bytes.jsonl，
-主行口径：不做连通分量保留）。规则与 rb_summary.select 同式：J 层 Dice 相对未量化下降 ≤ 0.5 个点的最大步长；
-六档都不满足时取最小步长并标注。结果写 outputs/baselines/medvae/select/medvae_<档>_pre_select.json，并打印选中的标签。"""
+"""§82.42.37 / §82.42.34 Step size selection: use only Train fixed subset (20 cases, mv_common.uids_of('sel')) Dice (mv_run.py dec written bytes.jsonl),
+Main protocol: no connectivity component retention). Rules identical to rb_summary.select: maximum step size when J-layer Dice relative unquantified decrease ≤ 0.5 points;
+When no tier satisfies the condition, take the minimum step size and annotate. Save the result to outputs/baselines/medvae/select/medvae_<tier>_pre_select.json and print the selected labels."""
 import collections, json, statistics as st, sys
 from pathlib import Path
 

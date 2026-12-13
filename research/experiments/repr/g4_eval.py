@@ -26,7 +26,7 @@ def jdump(p, obj):
 
 
 def records(gen_dir):
-    """samples_s*.jsonl → {sid: 行}（同一 sid 取最后一行）。"""
+    """samples_s*.jsonl → {sid: row} (take last row for same sid)."""
     out = {}
     for f in sorted(Path(gen_dir).glob("samples_s*.jsonl")):
         for line in open(f, encoding="utf-8"):
@@ -44,7 +44,7 @@ def cmd_measure(a):
 
 
 # =================================================================================================
-# gen-sel / gen-val（G1.x 的生成指标）
+# gen-sel / gen-val (G1.x generation metric)
 # =================================================================================================
 def _g1x():
     os.environ.pop("G12_ARMS", None); os.environ.pop("G12_TAG", None)
@@ -55,7 +55,7 @@ def _g1x():
 
 
 # =================================================================================================
-# surface（表面层对照）
+# surface (surface layer correspondence)
 # =================================================================================================
 
 

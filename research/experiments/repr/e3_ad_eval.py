@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""E3 × 自解码器对比方法的评估驱动（EXPERIMENT_LOG §82.42.156）。评估定义一律用 e3_eval.score 原函数（e3_eval.py 冻结，不改）；
-本脚本只做：读新臂掩膜（runs/<split>/<arm>/masks/<cid>_k0.npz）、按 e3_eval.eval_cid 同式建评估上下文、调 score(P, ctx, None, None)
-（自解码器无分支分解：分支数 / 分支召回不算）。输出 outputs/e3/eval/<split>/rows_ad.jsonl（只含新臂）。
+"""Evaluation definition always uses the e3_eval.score original function (e3_eval.py freeze, no modification);
+This script only does: read new arm mask (runs/<split>/<arm>/masks/<cid>_k0.npz), build evaluation context following e3_eval.eval_cid format, call score(P, ctx, None, None)
+(Autoencoder branch-free decomposition: (number of branches / branch recall not counted). Output outputs/e3/eval/<split>/rows_ad.jsonl (contains only new arms).
   eval    --split S [--arms deepsdf,dgci] [--workers N]
-  merge   --split S   rows_adall.jsonl = 现行主表行（sel_ref：rows_main_tf；val：rows_main）的 none/direct/nn/ours_tf/oracle(+ours) + rows_ad；div 同理
-  boot    --split S   配对差（对输入重采样 1,000 次，种子 0，三档各自重采样再等权）：ours_tf − 新臂、nn − 新臂；Dice_O 全部输入平均口径
+  merge --split S rows_adall.jsonl = current main table rows (sel_ref: rows_main_tf; val: rows_main) of none/direct/nn/ours_tf/oracle(+ours) + rows_ad; div similarly
+  boot --split S pairing difference (input resampled 1,000 times, seed 0, three tiers each resampled and equally weighted): ours_tf − new_arm, nn − new_arm; Dice_O average protocol over all inputs
 """
 import argparse, json, os, shutil, sys, time
 from pathlib import Path
@@ -83,7 +83,7 @@ def subset(split):
 
 
 def cmd_merge(a):
-    """rows_adall = 现行主表行 + deepsdf（全部输入；不含 dgci）；rows_adsub = 预登记 DGCI 子集内的全部臂（含 dgci）。div 同理复制。"""
+    """rows_adall = current_main_table_rows + deepsdf (all inputs; excluding dgci); rows_adsub = all arms in pre-registered DGCI subset (including dgci). div similarly replicated."""
     o = OUT / "eval" / a.split; keep = {"none", "direct", "nn", "ours_tf", "oracle"} | ({"ours"} if a.split == "sel_ref" else set())
     main = ROOT / "outputs/repfix/e3/eval/test" if a.split == "test" else o
     sub = subset(a.split); base = [l for l in open(main / f"{MAIN_ROWS.get(a.split, 'rows_main')}.jsonl") if json.loads(l)["arm"] in keep]

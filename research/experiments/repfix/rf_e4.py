@@ -1,26 +1,26 @@
 #!/usr/bin/env python3
-"""修正表示（EXPERIMENT_LOG §82.42.197，方案 reports/repfix_e3e4_plan.md 第 2 节）下运行冻结的 E4 脚本：不改任何冻结文件，只在本进程内替换依赖表示的硬编码输入，再调用原 main()。
-用法：ARBOR_BANK=data/mixed_bank_v1_fix python rf_e4.py <模块> [原参数…]，模块 ∈ e4_attr / e4_read / e4_chain / e4_vt_rej
-替换：
-  码库树读取 g4_bank.load_tree：outputs/gen4/bank_R12s_B4/<split> → outputs/repfix/gen/bank_R12s_B4/<split>（修正码库）；读 outputs/gen4 下其他码库一律报错。
-  e4_attr.OUT / STATS → outputs/repfix/e4（真实属性、σ、码层目标按原规则在修正码库上重算）。
-  e4_read.RD / stats() / real_attrs() → outputs/repfix/e4（读数、选择、穿插）。
-  e4_vt_rej.OUT / RD → outputs/repfix/e4/vt（掩膜层统计 mattr_stats / mtargets / mattrs_real 与表示无关，由驱动从 outputs/e4/vt 复制；本模块只改读数输出位置）。
-  e4_chain：参数里的 --ckpt / --pose-model / --topo-dir、knobs 的 attr_targets / attr_stats 必须指向修正链（断言）；供体表示经 ARBOR_BANK 指向修正视图。
-不受表示影响、照旧：表面层网络 R12s_B4、G10 / G9-1a 旋钮、γ*、cap、样本位 ↔ 真实病例配对、真实掩膜、VesselTok 全部产物。
-GPU：命令前显式写 CUDA_VISIBLE_DEVICES=<物理卡>，--gpu 写同一物理卡号（pin_gpu 会用 --gpu 覆盖环境变量）。
+"""Fix the execution of frozen E4 script under Representation (EXPERIMENT_LOG §82.42.197, scheme reports/repfix_e3e4_plan.md Section 2): do not modify any frozen files, only replace hard-coded inputs of dependencies within this process, then call the original main().
+Usage: ARBOR_BANK=data/mixed_bank_v1_fix python rf_e4.py <block> [original parameters...], <block> ∈ e4_attr / e4_read / e4_chain / e4_vt_rej
+replace:
+  code bank tree loading: g4_bank.load_tree: outputs/gen4/bank_R12s_B4/<split> → outputs/repfix/gen/bank_R12s_B4/<split> (corrected code bank); reading other code banks under outputs/gen4 always fails.
+  e4_attr.OUT / STATS → outputs/repfix/e4 (real attributes, σ, code level targets recalculated on corrected code bank according to original rules).
+  e4_read.RD / stats() / real_attrs() → outputs/repfix/e4 (readings, selection, interlacing).
+  e4_vt_rej.OUT / RD → outputs/repfix/e4/vt (mask layer statistics mattr_stats / mtargets / mattrs_real are independent of representation and are copied from outputs/e4/vt by driver; this module only changes the output location of readings).
+  e4_chain: The --ckpt, --pose-model, --topo-dir, and knobs' attr_targets/attr_stats in parameters must point to the corrected chain (assertion); donor refers to the view corrected via ARBOR_BANK.
+Unaffected by representation: surface layer network R12s_B4, G10 / G9-1a settings, γ*, cap, sample position ↔ real case pairing, real mask, all outputs of VesselTok.
+GPU: Set CUDA_VISIBLE_DEVICES=<physical card> before command, --gpu uses the same physical card number (pin_gpu will be overridden by --gpu).
 """
 import json, os, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]; NEW = ROOT / "outputs/repfix/e4"; GEN = ROOT / "outputs/repfix/gen"
 sys.path.insert(0, str(ROOT / "experiments/repr"))
-assert os.environ.get("ARBOR_BANK", "").rstrip("/").endswith("_fix"), "ARBOR_BANK 须指向修正视图"
+assert os.environ.get("ARBOR_BANK", "").rstrip("/").endswith("_fix"), "ARBOR_BANK must point to the corrected bank view"
 target = sys.argv.pop(1)
 assert target in ("e4_attr", "e4_read", "e4_chain", "e4_vt_rej"), target
-if target == "e4_chain":                                               # GPU 绑卡：g5_sample 的 import 链在 import torch 之前按 --gpu 设卡，所以这里绝不先导入 torch
+if target == "e4_chain":                                               # GPU binding: g5_sample's import chain binds to --gpu before importing torch, so torch must not be imported here
     i = sys.argv.index("--gpu"); g = sys.argv[i + 1]
-    assert os.environ.get("CUDA_VISIBLE_DEVICES") == g, f"CUDA_VISIBLE_DEVICES={os.environ.get('CUDA_VISIBLE_DEVICES')} 与 --gpu {g} 不一致"
+    assert os.environ.get("CUDA_VISIBLE_DEVICES") == g, f"CUDA_VISIBLE_DEVICES={os.environ.get('CUDA_VISIBLE_DEVICES')} with --gpu {g} mismatch"
 
     def val(k):
         return sys.argv[sys.argv.index(k) + 1] if k in sys.argv else None
@@ -33,7 +33,7 @@ if target == "e4_chain":                                               # GPU 绑
     for k in ("--targets", "--from", "--from-pre", "--choice", "--out"):
         v = val(k)
         assert v is None or v.startswith("outputs/repfix/e4"), (k, v)
-    import g5_sample                                                   # noqa: F401,E402（先完成绑卡）
+    import g5_sample                                                   # # noqa: F401,E402 (complete card binding first)
 
 import g4_bank as GB                                                   # noqa: E402
 OLDB, NEWB = str(ROOT / "outputs/gen4/bank_R12s_B4"), str(GEN / "bank_R12s_B4")
@@ -44,7 +44,7 @@ def load_tree(path):
     p = str(path) if str(path).startswith("/") else str(ROOT / path)
     if p.startswith(OLDB):
         p = p.replace(OLDB, NEWB, 1)
-    assert not p.startswith(str(ROOT / "outputs/gen4")), f"修正链不读原码库：{path}"
+    assert not p.startswith(str(ROOT / "outputs/gen4")), f"The corrected pipeline cannot read the original code bank: {path}"
     assert p.startswith(NEWB) and Path(p).exists(), p
     return _load_tree(p)
 
@@ -68,7 +68,7 @@ if target == "e4_vt_rej":
     import e4_vt_rej as VR                                             # noqa: E402
     VR.OUT = NEW / "vt"; VR.RD = VR.OUT / "read"; rep.update(vt_OUT=str(VR.OUT))
     for f in ("mattr_stats.json", "mtargets_val.json", "mattrs_real_val.json"):
-        assert (VR.OUT / f).exists(), f"缺 {VR.OUT / f}（驱动应从 outputs/e4/vt 复制）"
+        assert (VR.OUT / f).exists(), f"missing {VR.OUT / f}(Driver should be copied from outputs/e4/vt)"
 
 import importlib                                                       # noqa: E402
 M = importlib.import_module(target)

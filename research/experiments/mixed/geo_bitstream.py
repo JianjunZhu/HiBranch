@@ -1,29 +1,29 @@
 #!/usr/bin/env python3
-"""几何层（中心线树）的真实码流（EXPERIMENT_LOG §82.30）。
+"""Geometry layer (centerline tree) bitstream (EXPERIMENT_LOG §82.30).
 
-此前报的几何字节 = TreeContextPrior 的理想码长 + 补边定长上界（encode_shape.codec_tree）。解码端还要、却没计费或没核对的：
-  · 逐分支增益 g：连续值，解码用 yq·exp(−g)（§31 记为未计费边信息）；
-  · 拓扑：tree_codec_net2.addresses 的注释写明「拓扑免费给解码端」；根位姿 root_pos / root_frame；
-  · 缝合分组 junc：库里存的补边由 branch_graph 按「每个结点星形连接 + 并查集」挑出，与 DFS 生成树不配套——
-    Val 602/704 例用「生成树 + 存储补边」还原不出 junc（条数相同，所以旧的定长上界数值不变，但要重挑是哪几条）；
-    junc 的分组顺序解码端也推不出，而形状码的分叉码正按这个顺序排列。
-本脚本把这些全部放进一条区间编码码流（constriction 0.5.0，queue.RangeEncoder），逐例全字段解码核对：
-  头     解剖 Uniform(7)、nb、补边数、裁剪框维度各 Uniform(2^16)、体素间距 3×float32（拆成 6×Uniform(2^16)）
-  拓扑   出栈顺序的子分支数序列（与 branch_graph 的栈式遍历同规则；Val 704/704 例还原出同一父指针），
-         逐解剖分类分布（Train 计数 + ½ 平滑）
-  补边   在「子分支头端 ~ 父分支尾端」（Val 292477/292477 条父子关系都如此）之外、还原 junc 所需的端点对，每端点 Uniform(2nb)
-  根位姿 root_pos 3×Uniform(2^21)（1/256 mm）；root_frame = _frame0(t)（库里逐位成立），t 的球面角 2×Uniform(2^16)
-  增益   方案见 gains_for；逐分支方案 ĝ = Δ·k，k 用逐解剖离散 Laplace（均值 α·k_父 + c，根另拟合），逐层
-  潜码   yq = round(y·exp(ĝ))，TreeContextPrior 的离散高斯；(μ, σ) 用 float64 CPU 副本逐层求，编解码两端同一份计算
-解码端由拓扑推出地址 A、由「生成树关系 + 补边」推出规范顺序（按组内最小端点编号排序）的 junc。
+The previously reported geometry bytes = TreeContextPrior's ideal code length + boundary padding upper bound (encode_shape.codec_tree). The decoding end also needs but has not accounted for or verified the cost:
+  · Branch-wise gain g: continuous value, decoded as yq·exp(−g) (§31 referred to as uncoded edge information);
+  Topology: comment in tree_codec_net2.addresses states "topology is free for decoder"; root pose root_pos / root_frame;
+  · Stitch group junc: Stitch edges in bank selected by branch_graph via "star connection per node + union-find" are mismatched with DFS-generated tree —
+    Val 602/704 case uses "spanning tree + stored complement edges" to reconstruct junc; (same number, so original fixed upper bound values remain unchanged, but the selection of which edges must be rechosen);
+    The grouping order decoding end of junc also cannot be inferred, while the branching code of shape code is arranged in this order.
+This script places all of them into a single range-encoded bitstream (constriction 0.5.0, queue.RangeEncoder), per-case full-field decode and verification:
+  Head anatomy Uniform(7), nb, edge padding count, clip box dimensions Uniform(2^16), voxel spacing 3×float32 (split into 6×Uniform(2^16))
+  Topological sequence of sub-branch counts for stack exit (follows stack traversal rules of branch_graph; Val 704/704 case restores same parent pointer),
+         Anatomy-based classification distribution (Train count + ½ smoothing)
+  Extend edges: beyond "child branch head endpoint ~ parent branch tail endpoint" (Val 292477/292477, same parent-child relationship), restore endpoint pairs required by junc, each endpoint uniformly sampled from Uniform(2nb)
+  root_pose 3×Uniform(2^21) (1/256 mm); root_frame = _frame0(t) (bank-wise pose established), t's spherical angle 2×Uniform(2^16)
+  See gains_for. For each branch, ĝ = Δ·k. Encode k with a per-anatomy discrete Laplace model with mean α·k_parent + c and a separately fitted root distribution
+  latent code yq = round(y · exp(ĝ)), discrete Gaussian of TreeContextPrior; (μ, σ) computed layer-by-layer using float64 CPU copy, same computation at encoding and decoding ends
+Decode endpoint derived from topology address A, junction order derived from "spanning tree relation + edge complement" sorted by minimum endpoint index within group junc.
 
-子命令
-  anatg  Train 全部分支增益的逐解剖中位数（「每解剖一个增益」方案的常数）
-  stats  --split Train|Val：逐树跑编解码器，记下增益 g、拓扑与各增益方案的失真（训练目标 wl1、评估口径 MAE，管半径单位）
-         与潜码理想码长。
-  select 只读 Train 的 stats：按编解码器自己的训练目标 D + λ·比特/分支（λ = 检查点 rate_lambda）选增益方案；
-         拟合增益熵模型与子分支数分布，写配置 JSON。
-  code   --split Val：按配置逐例编真实码流 + 全字段解码核对，报各部分理想码长与真实总字节。
+Subcommands
+  anatg Train branch gain median (per anatomy gain scheme; constant)
+  stats  --split Train|Val: Run codec per tree, record gains g, topology, and distortion for each gain scheme (training target wl1, evaluation protocol MAE, tube radius unit)
+         Latent code ideal codeword length.
+  select readonly Train stats: choose gain scheme based on codec's own training objective D + λ·bits/branch (λ = checkpoint rate_lambda);
+         {"fit_gain_entropy_model": true, "branch_distribution": "sub_branch_count"}.
+  code --split Val: per case decode real bitstream + full-field decode verification, report ideal bit length per section vs. actual total bytes.
 """
 import argparse, copy, json, math, pickle, sys, time
 from collections import defaultdict
@@ -41,18 +41,18 @@ from tree_codec_net2 import addresses                                # noqa: E40
 from tree_codec import _frame0                                       # noqa: E402
 from order_codec import pack, wl1                                    # noqa: E402
 
-AR_N = 64                    # 子分支数支撑 0..63（Val 实测最大 44；超出即报错，不静默截断）
-YQ_S = 4095                  # 潜码符号支撑 ±4095（超出即报错）
+AR_N = 64                    # branch support 0..63 (val measured max 44; error on overflow, no silent truncation)
+YQ_S = 4095                  # Latent code symbol support ±4095 (error on overflow)
 POS_BITS, POS_SCALE = 21, 256.0
 ANG = 1 << 16
-TREE_STEP = 1.0 / 64         # 「每树一个增益」的量化步长；g ∈ [−4, 4] → 513 级
-G_MAX = 4.0                  # MixedCodec.encode 把 g 截在 [−4, 4]
+TREE_STEP = 1.0 / 64         # "Gain quantization step per tree; g ∈ [−4, 4] → 513 levels
+G_MAX = 4.0                  # MixedCodec.encode clips g to [−4, 4]
 DELTAS = (1 / 64, 1 / 32, 1 / 16, 1 / 8, 1 / 4, 1 / 2)
 LN2 = math.log(2.0)
 
 
 def gains_for(anat_g=None, deltas=DELTAS):
-    """增益方案 → 函数 (g, anatomy) ↦ ĝ。cont 是现状（不可传，只作参照）。"""
+    """Gain scheme → function (g, anatomy) ↦ ĝ. cont is current (immutable, for reference only)."""
     out = {"cont": lambda g, an: g}
     for d in deltas:
         out[f"b{round(1 / d)}"] = (lambda dd: lambda g, an: dd * torch.round(g / dd))(d)
@@ -67,10 +67,10 @@ def delta_of(name):
 
 
 # ------------------------------------------------------------------------------------------------
-# 拓扑：出栈顺序的子分支数序列 ↔ 父指针
+# Topology: sequence of sub-branch counts in stack exit order ↔ parent pointer
 # ------------------------------------------------------------------------------------------------
 def pop_order(par):
-    """解码端消费子分支数符号的顺序（branch_graph 的栈式遍历：弹出 b 时其子分支连续编号并按编号升序入栈）。"""
+    """Decoding order of child branch count symbol via branch_graph's stack traversal: when popping b, push its child branch consecutive indices in ascending order."""
     nb = len(par); kids = [[] for _ in range(nb)]
     for c in range(nb):
         if par[c] >= 0:
@@ -93,7 +93,7 @@ def topo_decode(ar_pop, nb):
         while st:
             b = st.pop(); a = int(ar_pop[k]); k += 1
             if nxt + a > nb:
-                raise ValueError("子分支数序列越界")
+                raise ValueError("Branch count sequence out of bounds")
             ch = list(range(nxt, nxt + a)); nxt += a
             par[ch] = b; st.extend(ch)
     return par
@@ -115,7 +115,7 @@ def addr_matrix(par):
 
 
 # ------------------------------------------------------------------------------------------------
-# 缝合分组：生成树关系 + 补边 → junc（规范顺序）
+# Suturing group: generate tree relations + add edges → junc (normalized order)
 # ------------------------------------------------------------------------------------------------
 class UF:
     def __init__(self):
@@ -139,16 +139,16 @@ def _tree_uf(par):
     uf = UF()
     for c in range(len(par)):
         if par[c] >= 0:
-            uf.union(2 * c, 2 * int(par[c]) + 1)          # 子分支头端 ~ 父分支尾端
+            uf.union(2 * c, 2 * int(par[c]) + 1)          # child_branch_head ~ parent_branch_tail
     return uf
 
 
 def links_needed(par, junc):
-    """junc 在生成树关系之外还需要的端点对（端点编号 2b+e），按组内最小端点星形补齐。"""
+    """endpoints required beyond the generated tree relationships (endpoint indices 2b+e), supplemented by minimum star-shaped endpoints within groups."""
     where = {2 * b + e: gi for gi, g in enumerate(junc) for b, e in g}
     for c in range(len(par)):
         if par[c] >= 0 and (where.get(2 * c) is None or where.get(2 * c) != where.get(2 * int(par[c]) + 1)):
-            raise ValueError(f"父子关系 {par[c]}→{c} 不是「子头 ~ 父尾」，本码流不覆盖")
+            raise ValueError(f"parent-child relations {par[c]}→{c} Not «child head ~ parent tail», this bitstream does not cover")
     uf = _tree_uf(par); out = []
     for g in junc:
         ks = sorted(2 * b + e for b, e in g)
@@ -174,12 +174,12 @@ def same_groups(ja, jb):
 
 
 # ------------------------------------------------------------------------------------------------
-# 根位姿
+# root pose
 # ------------------------------------------------------------------------------------------------
 def pose_sym(root_pos, root_frame):
     q = np.round(np.asarray(root_pos, np.float64) * POS_SCALE).astype(np.int64) + (1 << (POS_BITS - 1))
     if (q < 0).any() or (q >= (1 << POS_BITS)).any():
-        raise ValueError("root_pos 超出 21 bit 支撑")
+        raise ValueError("root_pos exceeds 21 bit support")
     t = np.asarray(root_frame, np.float64)[0]
     th = math.acos(max(-1.0, min(1.0, float(t[2])))); ph = math.atan2(float(t[1]), float(t[0]))
     return [int(x) for x in q] + [int(round(th / math.pi * (ANG - 1))), int(round((ph + math.pi) / (2 * math.pi) * ANG)) % ANG]
@@ -193,7 +193,7 @@ def pose_from(s):
 
 
 # ------------------------------------------------------------------------------------------------
-# 增益熵模型：离散 Laplace（任意均值）
+# Gain entropy model: discrete Laplace (arbitrary mean)
 # ------------------------------------------------------------------------------------------------
 def lap_logp(k, mu, b):
     k = np.asarray(k, np.float64); mu = np.asarray(mu, np.float64)
@@ -218,7 +218,7 @@ def fit_b(k, mu):
 
 
 def fit_gain_model(ks, kps, roots):
-    """同一解剖的全部分支：k、父分支 k（根无）、是否根 → 根：均值 c_r、尺度 b_r；非根：均值 α·k_父 + c、尺度 b（α 网格搜）。"""
+    """All branches of the same anatomy: k, parent branch k (root has none), is root → root: mean c_r, scale b_r; non-root: mean α·k_parent + c, scale b (α grid search)."""
     ks = np.asarray(ks, np.float64); kps = np.asarray(kps, np.float64); rt = np.asarray(roots, bool)
     kr = ks[rt]; c_r = float(np.median(kr)) if len(kr) else 0.0; b_r = fit_b(kr, np.full(len(kr), c_r))
     kn, kp = ks[~rt], kps[~rt]; best = None
@@ -231,7 +231,7 @@ def fit_gain_model(ks, kps, roots):
 
 
 def gain_means(m, k, par, rows):
-    """rows 这些分支（父分支已解）的均值与尺度。"""
+    """mean values and scales of these branches (parent branches already resolved)."""
     p = par[rows]; rt = p < 0
     mu = np.where(rt, m["c_r"], m["alpha"] * np.where(rt, 0, k[np.maximum(p, 0)]) + m["c"])
     sc = np.where(rt, m["b_r"], m["b"])
@@ -239,10 +239,10 @@ def gain_means(m, k, par, rows):
 
 
 # ------------------------------------------------------------------------------------------------
-# 编解码器相关
+# Codec-related
 # ------------------------------------------------------------------------------------------------
 class Prior64:
-    """TreeContextPrior 与地址嵌入的 float64 CPU 副本：编码端与解码端逐层用同一份计算求 (μ, σ)。"""
+    """TreeContextPrior and address embedding float64 CPU copy: encoder and decoder use the same computation per layer to compute (μ, σ)."""
 
     def __init__(self, codec):
         self.net = copy.deepcopy(codec.ctx_prior.net).double().cpu().eval()
@@ -266,13 +266,13 @@ class Prior64:
         mu, ls = h.chunk(2, -1); rt = torch.as_tensor(np.asarray(root))[:, None]
         mu = torch.where(rt, self.root[:self.P].expand_as(mu), mu)
         ls = torch.where(rt, self.root[self.P:].expand_as(ls), ls)
-        from entropy_model import qparams                                # §82.31.3：参数格点化，两端逐位一致
+        from entropy_model import qparams                                # §82.31.3: Parameter gridization, bit-by-bit consistent at both ends
         return qparams(mu.numpy(), (F.softplus(ls) + 1e-3).numpy())
 
 
 @torch.no_grad()
 def codec_variants(codec, r, dev, gains):
-    """一次编码，逐方案「量化增益 → 重算 yq → 解码」；返回 (x, A, mk, w, y, g, {方案: dict})。"""
+    """One encoding, per scheme: "quantize gain → recompute yq → decode"; return (x, A, mk, w, y, g, {scheme: dict})."""
     an = r["anatomy"]; x, _, A, mk, w = pack([r], dev)
     y, g = codec.encode(x, A, mk, an)
     res = {}
@@ -292,9 +292,9 @@ def grid_of(uid):
 
 
 # ------------------------------------------------------------------------------------------------
-# 码流
+# bitstream
 # ------------------------------------------------------------------------------------------------
-P_FLOOR = 2.0 ** -24          # constriction 漏泄量化给每个支撑内符号的最小概率量级；分项理想码长按它截断，与真实码长同口径
+P_FLOOR = 2.0 ** -24          # constriction leakage quantified as the minimum probability magnitude assigned to each symbol within a support; segment ideal codeword length truncated by it, matching true codeword length in protocol
 
 
 def _norm_logp(k, mu, sd):
@@ -303,9 +303,9 @@ def _norm_logp(k, mu, sd):
 
 
 def encode_tree(cfg, P64, an, par, junc, root_pos, root_frame, grid, gsym, yq, enc=None, skip_latent=False):
-    """→ (words, ideal_bits 分项, links)。gsym：逐分支增益符号（int，逐分支方案）/ 每树一个（int）/ None（每解剖一个）。
+    """→ (words, ideal_bits_per_branch, links). gsym: branch-wise gain symbol (int, per-branch scheme) / per-tree (int) / None (per-anatomy).
 
-    enc 给定时写进这个编码器并返回 words=None；skip_latent 时不写潜码（由别的熵模型接着写，§82.35.2）。缺省行为不变。"""
+    enc write latent code into this encoder and return words=None; skip_latent disables latent code writing (handled by subsequent entropy model, §82.35.2). Default behavior unchanged."""
     import constriction
     M = constriction.stream.model; own = enc is None
     enc = constriction.stream.queue.RangeEncoder() if own else enc
@@ -316,28 +316,28 @@ def encode_tree(cfg, P64, an, par, junc, root_pos, root_frame, grid, gsym, yq, e
         vals = np.asarray(vals, np.int64).reshape(-1)
         if len(vals):
             if (vals < 0).any() or (vals >= n).any():
-                raise ValueError(f"{part} 超出 Uniform({n})")
+                raise ValueError(f"{part} exceeds Uniform({n})")
             enc.encode(vals.astype(np.int32), U(n)); ib[part] += len(vals) * math.log2(n)
     ai = P64.anats.index(an); shp, sp = grid
     put([ai], len(P64.anats), "header"); put([nb], 1 << 16, "header"); put([len(links)], 1 << 16, "header")
     put(shp, 1 << 16, "grid"); sb = np.asarray(sp, np.float32).view(np.uint32).astype(np.int64)
     put(np.stack([sb >> 16, sb & 0xFFFF], 1), 1 << 16, "grid")
     ps = pose_sym(root_pos, root_frame); put(ps[:3], 1 << POS_BITS, "pose"); put(ps[3:], ANG, "pose")
-    # 拓扑
+    # topology
     ar = np.bincount(par[par >= 0], minlength=nb); arp = ar[pop_order(par)]
     if (arp >= AR_N).any():
-        raise ValueError(f"子分支数 {int(arp.max())} 超出支撑 {AR_N}")
+        raise ValueError(f"child count {int(arp.max())} outside support {AR_N}")
     pr = np.asarray(cfg["arity"][an], np.float64)
     enc.encode(arp.astype(np.int32), M.Categorical(pr, perfect=False)); ib["topo"] += float(-np.log2(pr[arp] / pr.sum()).sum())
-    # 补边
+    # additional edges
     put(np.asarray(links, np.int64).reshape(-1), 2 * nb, "links")
-    # 增益
+    # gain
     lv = depth_levels(par); kind = cfg["gain"]["kind"]
     if kind == "branch":
         m = cfg["gain"]["model"][an]; kmax = int(math.ceil(G_MAX / cfg["gain"]["delta"])) + 1
         k = np.asarray(gsym, np.int64)
         if np.abs(k).max() > kmax:
-            raise ValueError("增益符号超出支撑")
+            raise ValueError("Gain symbol out of support")
         Lq = M.QuantizedLaplace(-kmax, kmax)
         for rows in lv:
             mu, sc = gain_means(m, k, par, rows)
@@ -345,10 +345,10 @@ def encode_tree(cfg, P64, an, par, junc, root_pos, root_frame, grid, gsym, yq, e
             ib["gain"] += float(-np.maximum(lap_logp(k[rows], mu, sc), math.log(P_FLOOR)).sum() / LN2)
     elif kind == "tree":
         put([int(gsym) + int(round(G_MAX / TREE_STEP))], 2 * int(round(G_MAX / TREE_STEP)) + 1, "gain")
-    # 潜码
+    # latent code
     yq = np.asarray(yq, np.int64)
     if np.abs(yq).max() > YQ_S:
-        raise ValueError(f"潜码符号 {int(np.abs(yq).max())} 超出支撑 ±{YQ_S}")
+        raise ValueError(f"latent code symbols {int(np.abs(yq).max())} Beyond support ±{YQ_S}")
     if not skip_latent:
         A = addr_matrix(par); emb = P64.embed(A, an); Gq = M.QuantizedGaussian(-YQ_S, YQ_S)
         for rows in lv:
@@ -360,7 +360,7 @@ def encode_tree(cfg, P64, an, par, junc, root_pos, root_frame, grid, gsym, yq, e
 
 
 def decode_tree(cfg, P64, words, dec=None, skip_latent=False):
-    """码流 → 解码端能拿到的全部字段（不读任何编码端信息）。dec 给定时从它接着读；skip_latent 时不读潜码（yq 为 None）。"""
+    """bitstream → all fields accessible to the decoder (no information read from the encoder). dec reads from it when given; latent code is not read (yq is None)."""
     import constriction
     M = constriction.stream.model; dec = constriction.stream.queue.RangeDecoder(words) if dec is None else dec
     U = lambda n: M.Uniform(int(n))
@@ -402,7 +402,7 @@ def gain_value(cfg, an, gsym, nb):
 
 
 def gain_symbols(cfg, an, gh):
-    """编码端：量化后的 ĝ（torch，(1, nb, 1)）→ 增益符号。"""
+    """Encoding end: quantized ĝ (torch, (1, nb, 1)) → gain symbol."""
     v = gh[0, :, 0].double().cpu().numpy(); kind = cfg["gain"]["kind"]
     if kind == "branch":
         return np.round(v / cfg["gain"]["delta"]).astype(np.int64)
@@ -422,8 +422,8 @@ def gain_fn(cfg):
 
 @torch.no_grad()
 def honest_geometry(codec, stats, cfg, P64, r, dev):
-    """编码端：量化增益 → 码流 → 解码 → 全字段核对 → 解码端的几何。
-    返回 (rr：decode_graph_meta 用的 dict，全部取自解码结果；info：字节与核对)。r 须已 prepare。"""
+    """Encoder: quantization gain → bitstream → decode → full-field validation → decoder geometry.
+    Return (rr: dict used by decode_graph_meta, entirely derived from decoding result; info: byte alignment check). r must be prepared."""
     an = r["anatomy"]; nb = int(r["n_branch"])
     x, A, mk, w, y, g, res = codec_variants(codec, r, dev, {"cont": lambda g, an: g, "q": gain_fn(cfg)})
     q = res["q"]; gs = gain_symbols(cfg, an, q["gh"]); yq = q["yq"][0].round().long().cpu().numpy()
@@ -451,23 +451,23 @@ def honest_geometry(codec, stats, cfg, P64, r, dev):
                 D_cont=res["cont"]["D"], D_q=q["D"], mae_cont=res["cont"]["mae"], mae_q=q["mae"],
                 bits_cont=res["cont"]["bits"], bits_q=q["bits"], nb=nb)
     info["_sym"] = dict(yq=D["yq"].astype(np.int16), k=np.asarray(D["gsym"] if D["gsym"] is not None else [], np.int16),
-                        par=D["parent_idx"].astype(np.int32))           # 解码端拿到的几何整数（形状码上下文熵模型用，§82.31）
+                        par=D["parent_idx"].astype(np.int32))           # Geometry integer decoded by decoder (for shape code context model, §82.31)
     return rr, info
 
 
 def load_cfg(path, codec):
     cfg = json.loads(Path(path).read_text())
-    assert cfg["anats"] == list(codec.anats), "配置里的解剖顺序与编解码器不一致"
+    assert cfg["anats"] == list(codec.anats), "Anatomy order in configuration does not match the codec"
     return cfg
 
 
 # ------------------------------------------------------------------------------------------------
-# 子命令
+# Subcommands
 # ------------------------------------------------------------------------------------------------
 def _codec(a):
     from evaluate import load_codec
     from mixed_codec import prepare
-    dev = torch.device(a.device); torch.backends.cuda.matmul.allow_tf32 = True      # 与 encode_shape.main 同设置
+    dev = torch.device(a.device); torch.backends.cuda.matmul.allow_tf32 = True      # Set same as encode_shape.main
     codec, stats = load_codec(a.codec, dev)
     lam = float(torch.load(a.codec, map_location="cpu", weights_only=False)["meta"]["args"]["rate_lambda"])
     return codec, stats, prepare, dev, lam
@@ -479,7 +479,7 @@ def _ids(split, shards, shard):
 
 
 def cmd_anatg(a):
-    """「每解剖一个增益」方案用的常数：Train 全部分支增益的逐解剖中位数（只编码、不解码）。"""
+    """"Constant for each anatomy in a "gain" scheme: median per-branch gain of the training set (only coded, not decoded)."""
     codec, stats, prepare, dev, lam = _codec(a)
     acc = defaultdict(list)
     for u in _ids("Train", 1, 0):
@@ -489,14 +489,14 @@ def cmd_anatg(a):
         acc[r["anatomy"]].append(g[0, :, 0].cpu().numpy())
     anat_g = {an: float(np.median(np.concatenate(v))) for an, v in acc.items()}
     a.out.parent.mkdir(parents=True, exist_ok=True); a.out.write_text(json.dumps(anat_g, indent=1))
-    print("逐解剖增益中位数（Train）", anat_g, flush=True)
+    print("Median gain in stepwise anatomy (Train)", anat_g, flush=True)
 
 
 def cmd_stats(a):
     codec, stats, prepare, dev, lam = _codec(a)
     anat_g = json.loads(Path(a.anat_g).read_text()) if a.anat_g else None
     extra = tuple(1.0 / int(x) for x in a.extra_deltas.split(",") if x) if a.extra_deltas else ()
-    gains = gains_for(anat_g, DELTAS + extra); rows = []; t0 = time.monotonic()      # §82.35.3：粗档可扩增益网格
+    gains = gains_for(anat_g, DELTAS + extra); rows = []; t0 = time.monotonic()      # §82.35.3: Coarse tier can amplify gain mesh
     for i, u in enumerate(_ids(a.split, a.shards, a.shard)):
         r = load_rep(u, codec.rep_version); prepare([r], stats)
         x, A, mk, w, y, g, res = codec_variants(codec, r, dev, gains)
@@ -505,10 +505,10 @@ def cmd_stats(a):
                          junc=junc_of(r), extra_bits=float(r["extra_bits"]),
                          v={k: dict(D=v["D"], mae=v["mae"], bits=v["bits"], yq_max=v["yq_max"]) for k, v in res.items()}))
         if i % 200 == 0:
-            print(f"  {i} 例 {time.monotonic() - t0:.0f}s", flush=True)
+            print(f"  {i} cases {time.monotonic() - t0:.0f}s", flush=True)
     a.out.parent.mkdir(parents=True, exist_ok=True)
     pickle.dump(dict(rows=rows, lam=lam, anat_g=anat_g, codec=str(a.codec)), open(a.out, "wb"))
-    print(f"{a.split} {len(rows)} 例 → {a.out}（{time.monotonic() - t0:.0f}s）")
+    print(f"{a.split} {len(rows)} cases → {a.out} ({time.monotonic() - t0:.0f}s)")
 
 
 def _load_stats(paths):
@@ -519,7 +519,7 @@ def _load_stats(paths):
 
 
 def gain_bits_rows(rows, name, models):
-    """每树增益理想比特（按该方案的熵模型）。"""
+    """Gain per tree in ideal bits (according to this scheme's entropy model)."""
     out = []
     for r in rows:
         if name == "anat":
@@ -533,7 +533,7 @@ def gain_bits_rows(rows, name, models):
 
 
 def fit_gain_models(rows):
-    """stats 里算过的每个逐分支方案（名字 b<1/Δ>）各拟合一套逐解剖增益熵模型。"""
+    """each branch-wise scheme (name b<1/Δ>) calculated in stats is fitted with a corresponding branch-anatomy gain entropy model."""
     models = {}
     for name in [n for n in rows[0]["v"] if n.startswith("b")]:
         d = delta_of(name); per = defaultdict(lambda: ([], [], []))
@@ -561,8 +561,8 @@ def variant_table(rows, lam, models, title):
             by_b[ds].append((v["bits"] + b) / 8.0); byl[ds].append(b / r["nb"])
         tab[n] = dict(L=J_of(L), D=J_of(Dm), mae=J_of(M), bytes=J_of(by_b, "median"), gbits=J_of(byl),
                       yq_max=max(r["v"][n]["yq_max"] for r in rows))
-    print(f"{title} {len(rows)} 例，λ = {lam}；数据集等权：RD 代价 L = D + λ·(潜码 + 增益)比特/分支")
-    print(f"{'方案':6s} {'L':>9s} {'D':>9s} {'MAE':>8s} {'增益 bit/分支':>12s} {'潜码+增益 B/树':>14s} {'|yq|max':>8s}")
+    print(f"{title} {len(rows)} Example, λ = {lam}; Dataset equally weighted: RD cost L = D + λ·(latent code + gain) bits/branch")
+    print(f"{'scheme':6s} {'L':>9s} {'D':>9s} {'MAE':>8s} {'gain bit/branch':>12s} {'latent code + gain B/tree':>14s} {'|yq|max':>8s}")
     for n in names:
         t = tab[n]
         print(f"{n:6s} {t['L']:9.5f} {t['D']:9.5f} {t['mae']:8.4f} {t['gbits']:12.2f} {t['bytes']:14.0f} {t['yq_max']:8d}")
@@ -570,7 +570,7 @@ def variant_table(rows, lam, models, title):
 
 
 def cmd_table(a):
-    """Val 上各增益方案的同口径表（熵模型取配置里的 Train 拟合；只报告，不选择）。"""
+    """Gain schemes table for each Val protocol (entropy model uses Train fit from configuration; only report, no selection)."""
     rows, lam, anat_g, ck = _load_stats(a.stats); cfg = json.loads(Path(a.config).read_text())
     tab = variant_table(rows, lam, cfg["gain_models_all"], a.title)
     if a.json:
@@ -583,22 +583,22 @@ def cmd_select(a):
     tab = variant_table(rows, lam, models, "Train")
     cand = [n for n in names if n != "cont"]; best = min(cand, key=lambda n: tab[n]["L"])
     kind = "branch" if best.startswith("b") else best
-    # 子分支数分布
+    # Branch number distribution
     cnt = defaultdict(lambda: np.zeros(AR_N))
     for r in rows:
         par = r["par"].astype(np.int64); ar = np.bincount(par[par >= 0], minlength=len(par))
         cnt[r["anatomy"]] += np.bincount(np.minimum(ar, AR_N - 1), minlength=AR_N)[:AR_N]
-        assert ar.max() < AR_N, "Train 里有子分支数超出支撑"
+        assert ar.max() < AR_N, "Number of child branches in Train exceeds support"
     arity = {an: list((c + 0.5) / (c + 0.5).sum()) for an, c in cnt.items()}
     cfg = dict(section="EXPERIMENT_LOG §82.30", codec=ck, stats=[str(p) for p in a.stats], lam=lam, n_train=len(rows),
                anats=sorted(arity), arity=arity, anat_g=anat_g, table=tab,
                gain=dict(kind=kind, name=best, delta=delta_of(best), model=models.get(best)),
                gain_models_all=models)
     a.out.write_text(json.dumps(cfg, indent=1, ensure_ascii=False))
-    print(f"选定增益方案 {best}（{kind}）→ {a.out}")
+    print(f"Select gain scheme {best} ({kind})→ {a.out}")
     if kind == "branch":
         for an, m in sorted(models[best].items()):
-            print(f"  {an:10s} 根 c={m['c_r']:.1f} b={m['b_r']:.2f}；非根 α={m['alpha']:.2f} c={m['c']:.1f} b={m['b']:.2f}（{m['n']} 分支）")
+            print(f"  {an:10s} root c={m['c_r']:.1f} b={m['b_r']:.2f}; non-root α={m['alpha']:.2f} c={m['c']:.1f} b={m['b']:.2f} ({m['n']} branches)")
 
 
 def cmd_code(a):
@@ -618,7 +618,7 @@ def cmd_code(a):
             except Exception as e:
                 row = dict(uid=u, error=repr(e)[:300])
             fh.write(json.dumps(row) + "\n"); fh.flush(); n += 1
-    print(f"{a.split} 第 {a.shard}/{a.shards} 片 {n} 例（{time.monotonic() - t0:.0f}s）→ {a.out}")
+    print(f"{a.split} index {a.shard}/{a.shards} shard {n} Example ({time.monotonic() - t0:.0f}s)→ {a.out}")
 
 
 def cmd_summary(a):
@@ -637,15 +637,15 @@ def cmd_summary(a):
              mae_cont=float(np.mean([np.mean([x["mae_cont"] for x in v]) for v in by.values()])),
              mae_q=float(np.mean([np.mean([x["mae_q"] for x in v]) for v in by.values()])),
              links=med(lambda x: x["n_links"]), links_stored=med(lambda x: x["n_links_stored"]))
-    print(f"{len(rows)} 例（{len(by)} 个数据集），出错 {len(err)}，解码核对失败 {len(bad)}")
-    print(f"几何真实码流 {J['bytes']:.0f} B/树（理想 {J['ideal']:.0f}；旧口径估计 {J['old']:.0f}）")
-    print("  分项理想码长 B/树：" + "  ".join(f"{k[5:]} {J[k]:.1f}" for k in J if k.startswith("part_")))
-    print(f"  几何 MAE（管半径）连续增益 {J['mae_cont']:.4f} → 量化增益 {J['mae_q']:.4f}；补边 {J['links']:.1f}（库存 {J['links_stored']:.1f}）条/树")
+    print(f"{len(rows)} Example ({len(by)} Error in dataset) {len(err)}, Decoding verification failed {len(bad)}")
+    print(f"geometry bitstream {J['bytes']:.0f} B-tree (ideal {J['ideal']:.0f}; Old protocol estimate {J['old']:.0f})")
+    print("  Item ideal code length B/tree: " + "  ".join(f"{k[5:]} {J[k]:.1f}" for k in J if k.startswith("part_")))
+    print(f"  Geometry MAE (tube radius) continuous gain {J['mae_cont']:.4f} → Quantized gain {J['mae_q']:.4f}; additional edges {J['links']:.1f}(available {J['links_stored']:.1f})per tree")
     for ds in sorted(by):
         v = by[ds]
-        print(f"  {ds:16s} n={len(v):3d} 真实 {np.median([x['bytes'] for x in v]):7.0f}  旧估计 {np.median([x['old_estimate'] for x in v]):7.0f}"
-              f"  拓扑 {np.median([x['parts'].get('topo', 0) for x in v]):5.0f}  增益 {np.median([x['parts'].get('gain', 0) for x in v]):5.0f}"
-              f"  潜码 {np.median([x['parts'].get('latent', 0) for x in v]):6.0f}  补边 {np.median([x['parts'].get('links', 0) for x in v]):5.0f}")
+        print(f"  {ds:16s} n={len(v):3d} real {np.median([x['bytes'] for x in v]):7.0f}  previous estimate {np.median([x['old_estimate'] for x in v]):7.0f}"
+              f"  topology {np.median([x['parts'].get('topo', 0) for x in v]):5.0f}  gain {np.median([x['parts'].get('gain', 0) for x in v]):5.0f}"
+              f"  latent code {np.median([x['parts'].get('latent', 0) for x in v]):6.0f}  additional edges {np.median([x['parts'].get('links', 0) for x in v]):5.0f}")
     if a.json:
         Path(a.json).write_text(json.dumps(dict(J=J, n=len(rows), errors=err, decode_fail=bad), indent=1, ensure_ascii=False))
 
@@ -661,8 +661,8 @@ def main():
         s.add_argument("--device", default="cuda:4"); s.add_argument("--out", type=Path, required=True)
         s.add_argument("--threads", type=int, default=4)
         if name == "stats":
-            s.add_argument("--anat-g", default=None, help="逐解剖增益中位数 JSON（anatg 子命令在 Train 上算出）；不给则不跑「每解剖一个」方案")
-            s.add_argument("--extra-deltas", default="", help="另加的逐分支增益步长的倒数，如 128,256（缺省不加，§82.35.3）")
+            s.add_argument("--anat-g", default=None, help="Median gain per anatomy in JSON (anatg subcommand on Train to compute); not run if not provided for ’per anatomy’ scheme")
+            s.add_argument("--extra-deltas", default="", help="Additional inverse branch gain step sizes, e.g., 128, 256 (default: none, §82.35.3)")
         elif name == "code":
             s.add_argument("--config", type=Path, required=True)
     s = sub.add_parser("select"); s.add_argument("--stats", type=Path, nargs="+", required=True); s.add_argument("--out", type=Path, required=True)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""§82.42.2：本方法的更小档（形状码阶数上限 3、可不带逐例调制、可换几何层 λ）。encode_shape.py 原样执行。
-只给码率代理 CtxRate.bits 补一层：码曲线阶数上限 < 5 时，把松弛符号在控制点维补零到 6 个。补的位置都在 d_b 之后，
-被 act 掩码屏蔽，不进比特；阶数上限为 5 时与原函数逐位相同。已采纳的 ctx_rate.py 不改。"""
+"""§82.42.2: Smaller tier (shape code order upper limit 3, optional per-case modulation, optional geometry layer λ). encode_shape.py executed as is.
+Add a layer to CtxRate.bits: when the bitrate curve order is less than 5, pad zero symbols in the control point dimension to 6, at the position after d_b,
+Masked by act, no bit entry; identical bit-wise to original function when order cap is 5. ctx_rate.py adopted, unchanged."""
 import sys
 from pathlib import Path
 
@@ -25,8 +25,8 @@ CR.CtxRate.bits = bits
 
 
 def rate_of(items, a, dev):
-    """同 ES.rate_of，只改静态先验的切片：P_v1 每个解剖的尺度向量按 6 个控制点排布（6×8 + 分叉 8 + FiLM 2×层数），
-    阶数上限 < 5 时，分叉与 FiLM 的尺度仍取第 48 位之后，而不是 nk×8 之后（原函数在 nk = 6 时与此逐位相同）。"""
+    """Same as ES.rate_of, only modify the static prior slices: P_v1 scales vector per anatomy arranged at 6 control points (6×8 + branching 8 + FiLM 2×layers),
+    Upper stage limit < 5: branching and FiLM scale still take after position 48, not after nk×8 (original function matches bit by bit at nk = 6)."""
     import numpy as np
     if not a.rate_lam or a.PRIOR is None:
         return None

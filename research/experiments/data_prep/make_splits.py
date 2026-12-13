@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""数据集划分 v1（EXPERIMENT_LOG §80）：按受检者切 T / S / G / test，剔除正常形态 v1.1 不合格的病例。
+"""Dataset split v1 (EXPERIMENT_LOG §80): split by subject into T / S / G / test, exclude cases with abnormal morphology v1.1.
 
-  T     训练：一切学习部件只在 T 上训练
-  S     选择折：早停、选检查点、选配置、扫旋钮
-  G     门槛集：开发期 go / no-go 判据（设计稿 §3.1），也作开发集报告
-  test  冻结后只读一次
+  T     training: all learning components are trained only on T
+  S     Select fold: early stopping, select checkpoint, select configuration, sweep settings
+  G     Threshold set: development period go/no-go criterion (design draft §3.1), also known as development set report
+  test freeze then read once only
 
-规则（固定种子 20260925，受检者为单位；同一受检者的动脉 / 静脉、CT / MR 同属一部分）：
-  * 有官方 train / val / test 的（CrossAir、Lung3D）：官方 test -> test，官方 val -> G，官方 train 按组抽 10% -> S；
-  * COSTA：官方 Ts -> test；Tr 内按中心分层抽总数的 10% -> G、10% -> S；
-  * 此前已冻结的 test 预留（§77.2：AirRC、ImageCAS、HVA-CT、AVT、ColonVessels、TopBrain）原样转为 test；
-    HVM 中心 1 整体为外部 test（U14）；
-  * 其余（ATM'22、HiPaS、PARSE2022、TS-Aorta）按受检者抽 20% -> test；ATM 过去在 CrossAir 线上作外部验证读过的
-    70 例（atm_all）不进 test；
-  * 剩余部分再各抽总数的 10% -> G、10% -> S，其余为 T。
+Rule (fixed seed 20260925, subject at unit level; arteries/veins, CT/MR of the same subject belong to the same part):
+  * With official train/val/test splits (CrossAir, Lung3D): official test → test, official val → G, official train: 10% per group → S;
+  * COSTA: official Ts -> test; Tr stratified by center, sample 10% of total -> G, 10% -> S;
+  Previously frozen test reservations (§77.2: AirRC, ImageCAS, HVA-CT, AVT, ColonVessels, TopBrain) are preserved as test;
+    HVM Center 1 overall is external test (U14);
+  The rest (ATM'22, HiPaS, PARSE2022, TS-Aorta) are split 20% -> test; ATM was previously externally validated on CrossAir
+    70 cases (atm_all) do not enter test;
+  Remaining parts each draw 10% of total -> G, 10% -> S, the rest is T.
 """
 import os, csv, hashlib, json, re, zlib
 from collections import defaultdict
@@ -31,7 +31,7 @@ EXCL = {(ds, e["case"]) for ds, v in CUR["datasets"].items() for e in v["exclude
 DATASETS = ["CrossAir", "ATM22", "COSTA", "TopBrain-CT-A", "TopBrain-MR-A", "Lung3D-A", "Lung3D-V", "AirRC-A",
             "AirRC-V", "HiPaS-A", "HiPaS-V", "PARSE2022", "ImageCAS", "HVM-PV", "HVM-HV", "HVA-CT-PV", "HVA-CT-HV",
             "TS-Aorta", "AVT", "ColonVessels-A", "ColonVessels-V"]
-# 同一受检者共用划分的数据集家族
+# Shared dataset family across the same examined subject
 FAMILY = {"Lung3D-A": "Lung3D", "Lung3D-V": "Lung3D", "AirRC-A": "AirRC", "AirRC-V": "AirRC",
           "HiPaS-A": "HiPaS", "HiPaS-V": "HiPaS", "HVM-PV": "HVM", "HVM-HV": "HVM", "HVA-CT-PV": "HVA-CT",
           "HVA-CT-HV": "HVA-CT", "TopBrain-CT-A": "TopBrain", "TopBrain-MR-A": "TopBrain",
@@ -55,7 +55,7 @@ def subject_of(ds, case, grp):
 
 
 def family_split():
-    """返回 {family: {subject: part}}，family 内所有数据集共用。"""
+    """Return {family: {subject: part}}, all datasets within family share."""
     by_fam = defaultdict(set)
     ca_grp, ca_off = {}, {}
     if any(row["ds"] == "CrossAir" for row in MAN):
@@ -74,7 +74,7 @@ def family_split():
             g_split = defaultdict(set)
             for cid, g in ca_grp.items():
                 g_split[g].add(ca_off[cid])
-            assert all(len(v) == 1 for v in g_split.values()), "CrossAir 组跨官方划分"
+            assert all(len(v) == 1 for v in g_split.values()), "CrossAir group across official division"
             off = {g: next(iter(v)) for g, v in g_split.items()}
             train = [g for g in subj if off[g] == "train"]
             s = take(train, int(round(0.10 * len(train))), "CrossAir/S")
@@ -93,7 +93,7 @@ def family_split():
                 test = {c for c in subj if c.startswith("C1/")}
             elif fam in ("AirRC", "ImageCAS", "HVA-CT", "AVT"):
                 test = set(RES[fam])
-                if fam == "AVT":                                  # 预留名单记的是病例目录名
+                if fam == "AVT":                                  # Reserved list records the case directory name
                     test = {c for c in subj if c.split("/")[-1] in test}
             elif fam == "TopBrain":
                 test = {p for p in subj if p in set(RES["TopCoW(+TopBrain) patients"])}
@@ -105,7 +105,7 @@ def family_split():
                     banned = {i.replace("_0000", "") for i in json.load(open(CFG / "curve_ids/atm_all.json"))["ids"]}
                 test = take([c for c in subj if c not in banned], twenty, f"{fam}/test")
             rest = [c for c in subj if c not in test]
-            if fam == "COSTA":                                    # 按中心分层
+            if fam == "COSTA":                                    # Layer by center
                 g, s = set(), set()
                 by_c = defaultdict(list)
                 for c in rest:
@@ -141,22 +141,22 @@ def main():
         entry["sha"] = {k: hashlib.sha256("\n".join(sorted(v)).encode()).hexdigest()[:16] for k, v in parts.items()}
         res["datasets"][ds] = entry
         rows.append((ds, {k: len(v) for k, v in parts.items()}, len(excluded)))
-    # 检查：同一家族内同一受检者只在一个部分；各部分互斥
+    # Check: Within the same family, each subject is represented in only one part; parts are mutually exclusive
     for ds, e in res["datasets"].items():
         allc = [c for k in ("T", "S", "G", "test") for c in e[k]]
-        assert len(allc) == len(set(allc)), f"{ds} 各部分有重叠"
+        assert len(allc) == len(set(allc)), f"{ds} Parts have overlap"
     json.dump(res, open(CFG / "splits_v1.json", "w"), ensure_ascii=False, indent=1)
-    # v2（用户 2026-09-25 选定三分法，EXPERIMENT_LOG §80.2）：Train = T ∪ S，Val = G，Test = test，名单不另抽样
+    # v2 (User 2026-09-25 selected the three-part method, EXPERIMENT_LOG §80.2): Train = T ∪ S, Val = G, Test = test, no additional sampling of the list
     v2 = {"version": "v2", "derived_from": "splits_v1.json", "seed": SEED, "curation": CUR.get("rule_version"),
-          "rule": "Train = v1 的 T ∪ S；Val = v1 的 G；Test = v1 的 test（内容不变）", "datasets": {}}
+          "rule": "Train = v1’s T ∪ S; Val = v1’s G; Test = v1’s test", "datasets": {}}
     for ds, e in res["datasets"].items():
         parts = {"Train": sorted(e["T"] + e["S"]), "Val": e["G"], "Test": e["test"]}
         assert not (set(parts["Train"]) & set(parts["Val"])) and not (set(parts["Train"]) & set(parts["Test"])) \
-            and not (set(parts["Val"]) & set(parts["Test"])), f"{ds} v2 各部分重叠"
+            and not (set(parts["Val"]) & set(parts["Test"])), f"{ds} v2 overlap of each part"
         v2["datasets"][ds] = {**parts, "excluded_by_curation": e["excluded_by_curation"],
                               "sha": {k: hashlib.sha256("\n".join(v).encode()).hexdigest()[:16] for k, v in parts.items()}}
     json.dump(v2, open(CFG / "splits_v2.json", "w"), ensure_ascii=False, indent=1)
-    print("| 数据集 | Train | Val | Test | 正常形态剔除 |"); print("|---|---:|---:|---:|---:|")
+    print("| dataset | Train | Val | Test | Normal morphology removal |"); print("|---|---:|---:|---:|---:|")
     for ds, c, ex in rows:
         print(f"| {ds} | {c['T'] + c['S']} | {c['G']} | {c['test']} | {ex} |")
 

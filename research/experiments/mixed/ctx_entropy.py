@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""形状码的上下文熵模型（EXPERIMENT_LOG §82.31）。
+"""Contextual entropy model of shape code (EXPERIMENT_LOG §82.31).
 
-分支码 S（分支 × 6 个控制点 × 8 维）：每一维取离散 Laplace(μ, b)，(μ, log b) = MLP(上下文)，同一控制点内逐维自回归（§82.31.1）。
-上下文只用解码端已有的量，编解码两端逐位一致：
-  解剖、k（one-hot）；拓扑（深度、子分支数、子树大小、是否根）；
-  分支几何（长度、平均半径、长度/半径、两端半径，取对数）：由几何码流的整数（潜码 yq、增益符号、父指针）
-    经编解码器解码器的 float64 CPU 前向算出，不用 GPU 上的浮点几何；
-  本分支前两个控制点、父分支全部 6 个控制点、本控制点已解出的前 d 维（及 d 的 one-hot）。
-编码顺序：父先于子，按深度逐层；层内 k = 0…5、d = 0…7 成批；MLP 用 float64 CPU。分叉码与 FiLM 仍用 P_v1（§82.29）。
-真实码流：constriction QuantizedLaplace（±255），每例解码核对；(μ, b) 先放到固定格点上（§82.31.3），编解码单线程，解码端独立重算几何特征。
+Branch code S (branch × 6 control points × 8D): each dimension sampled from discrete Laplace(μ, b), (μ, log b) = MLP(context), autoregressive across dimensions within the same control point (§82.31.1).
+Context uses only quantities available in the decoding end; encoder and decoder are bit-aligned:
+  anatomy, k (one-hot); topology (depth, child_branch_count, subtree_size, is_root);
+  Branch geometry (length, average radius, length/radius, end radii, log): from geometry bitstream's integers (latent code yq, gain symbol, parent pointer)
+    float64 CPU forward computation for weaving decoder, no floating-point geometry on GPU;
+  this branch's first two control points, parent branch's all six control points, this control point's already solved first d dimensions (and d's one-hot).
+Encoding order: parent before child, level-by-level; within layer k = 0...5, d = 0...7 in batches; MLP uses float64 CPU; fork code and FiLM still use P_v1 (§82.29).
+Real bitstream: constriction QuantizedLaplace (±255), per-case decode kernel verification; (μ, b) initially placed on fixed lattice (§82.31.3), encoding/decoding single-threaded, decoder independently re-computes geometry features.
 
-子命令
-  train  --runs <Train 运行目录…>：读符号与几何码流整数 → 样本 → 训练（按例留出 10% 早停；宽度 128 / 256 按留出 NLL 选）
-  code   --run <Val 运行目录>：逐例真实编码 + 解码核对，与同一批符号在 P_v1 下的真实字节（运行里的 rc 字段）配对
-  summary：汇总 code 的输出
+Subcommands
+  train --runs <Train run directory...>: read symbol and geometry bitstreams integers → sample → training (holdout 10% per case early stopping; width 128/256 selected by holdout NLL)
+  code --run <Val run directory>: per-case true encoding + decoding verification, paired with true bytes (run's rc field) of the same symbols under P_v1
+  summary: aggregate output of code
 """
 import argparse, copy, glob, json, math, sys, time
 from collections import defaultdict
@@ -38,10 +38,10 @@ LN2 = math.log(2.0)
 
 
 # ------------------------------------------------------------------------------------------------
-# 数据
+# data
 # ------------------------------------------------------------------------------------------------
 def load_run(run, q="0.1"):
-    """→ [dict(uid, ds, an, S, J, F, par, yq, k, rc)]；只取带几何码流整数的病例。"""
+    """→ [dict(uid, ds, an, S, J, F, par, yq, k, rc)]; only cases with integer geometry bitstream."""
     rows = {}
     for f in sorted(glob.glob(str(Path(run) / "val_s*.jsonl"))):
         for l in open(f):
@@ -60,12 +60,12 @@ def load_run(run, q="0.1"):
                         par=z["geo_par"].astype(np.int64), yq=z["geo_yq"].astype(np.int64), k=z["geo_k"].astype(np.int64),
                         rc=e["res"][q].get("rc"), geo_bytes=e.get("geo_bytes")))
     if miss:
-        print(f"  {run}：{miss} 例没有几何码流整数，跳过", flush=True)
+        print(f"  {run}: {miss} Example has no geometry bitstream integer, skip", flush=True)
     return out
 
 
 class GeoFeat:
-    """几何码流整数 → 分支几何特征（float64 CPU 前向，编解码两端同一份计算）。"""
+    """geometry bitstream integer → branch geometry features (float64 CPU forward, encoding and decoding ends share same computation)."""
 
     def __init__(self, codec, stats, cfg):
         self.c64 = copy.deepcopy(codec).double().cpu().eval()
@@ -74,7 +74,7 @@ class GeoFeat:
     @torch.no_grad()
     def __call__(self, c):
         an, par, yq = c["an"], c["par"], c["yq"]; nb = len(par)
-        rep = load_rep(c["uid"], self.c64.rep_version)             # 只取该解剖的阶数与基（每解剖固定）
+        rep = load_rep(c["uid"], self.c64.rep_version)             # Only take the order and base (per anatomy fixed)
         gh = gain_value(self.cfg, an, c["k"] if self.cfg["gain"]["kind"] in ("branch", "tree") else None, nb)
         A = torch.as_tensor(addr_matrix(par), dtype=torch.float64)[None]
         out = self.c64.decode(torch.as_tensor(yq, dtype=torch.float64)[None], torch.as_tensor(gh, dtype=torch.float64).view(1, -1, 1),
@@ -100,7 +100,7 @@ N_IN = len(ANS) + NK + 4 + 5 + 2 * D + NK * D + 2 * D
 
 
 def features(an, k, rows, par, S, topo, geo, gstat, d):
-    """rows 这些分支第 k 个控制点第 d 维的上下文（S 里只读因果部分：本分支 < k 的控制点、本控制点 < d 的维、父分支全部）。"""
+    """context of the k-th control point in dimension d of these branches (S reads only causal part: control points in this branch < k, dimensions in this control point < d, all parent branches)."""
     m = len(rows); X = np.zeros((m, N_IN))
     X[:, ANS.index(an)] = 1.0; X[:, len(ANS) + k] = 1.0; o = len(ANS) + NK
     X[:, o:o + 4] = topo[rows]; o += 4
@@ -113,14 +113,14 @@ def features(an, k, rows, par, S, topo, geo, gstat, d):
     o += D
     p = par[rows]; hp = p >= 0
     X[hp, o:o + NK * D] = S[p[hp]].reshape(int(hp.sum()), NK * D) / 4.0; o += NK * D
-    X[:, o + d] = 1.0; o += D                                          # §82.31.1：逐维自回归
+    X[:, o + d] = 1.0; o += D                                          # §82.31.1: Dimension-wise Autoregressive
     if d >= 1:
         X[:, o:o + d] = S[rows, k, :d] / 4.0
     return X
 
 
 def dl_bits(y, mu, b):
-    """离散 Laplace 的 −log2 P（torch；与 constriction 同口径地把概率截在 2^-24）。"""
+    """Discrete Laplace's −log2 P (torch; protocol matching constriction, clip probability at 2^-24)."""
     def cdf(x):
         return torch.where(x < 0, 0.5 * torch.exp(x.clamp(max=0) / b), 1 - 0.5 * torch.exp(-x.clamp(min=0) / b))
     return -torch.log2((cdf(y + 0.5 - mu) - cdf(y - 0.5 - mu)).clamp(min=2.0 ** -24))
@@ -138,7 +138,7 @@ class Net(torch.nn.Module):
 
 
 # ------------------------------------------------------------------------------------------------
-# 训练
+# training
 # ------------------------------------------------------------------------------------------------
 def build(cases, geos, gstat):
     X, Y, W = [], [], []
@@ -152,7 +152,7 @@ def build(cases, geos, gstat):
 
 
 def pick_device(want, need_gb):
-    """auto：GPU 4–7 中空闲显存最多且 ≥ need_gb 的那张，否则 CPU；指定的 GPU 显存不够时也退回 CPU。"""
+    """auto: the GPU among 4–7 with the most available VRAM and ≥ need_gb, otherwise CPU; falls back to CPU if the specified GPU's VRAM is insufficient."""
     if want == "cpu":
         return want
     import subprocess
@@ -172,13 +172,13 @@ def cmd_train(a):
     codec, stats = load_codec(a.codec, torch.device("cpu")); cfg = load_cfg(a.geo_cfg, codec); GF = GeoFeat(codec, stats, cfg)
     cases = [c for r in a.runs for c in load_run(r)]
     t0 = time.monotonic(); geos = [GF(c) for c in cases]
-    print(f"Train {len(cases)} 例（{len({c['ds'] for c in cases})} 个数据集），几何特征 {time.monotonic() - t0:.0f}s", flush=True)
+    print(f"Train {len(cases)} Example ({len({c['ds'] for c in cases})} (a dataset), geometry features {time.monotonic() - t0:.0f}s", flush=True)
     G = np.concatenate(geos); gstat = (G.mean(0), G.std(0) + 1e-6)
     X, Y, W = build(cases, geos, gstat)
     rng = np.random.default_rng(0); hold = set(rng.choice(len(cases), max(1, len(cases) // 10), replace=False).tolist())
     mt = torch.tensor([w not in hold for w in W]); mh = ~mt
     dev = torch.device(pick_device(a.device, need_gb=3 * X.numel() * 4 / 2 ** 30 + 2)); Xd, Yd = X.to(dev), Y.to(dev); res = {}
-    print(f"样本 {len(X)}，特征 {X.shape[1]}，设备 {dev}", flush=True)
+    print(f"samples {len(X)}, features {X.shape[1]}, device {dev}", flush=True)
     for H in (128, 256):
         torch.manual_seed(0); net = Net(X.shape[1], H).to(dev); opt = torch.optim.Adam(net.parameters(), 1e-3)
         best, bad = (float("inf"), None, -1), 0; idx_t = torch.nonzero(mt).squeeze(1).to(dev); idx_h = torch.nonzero(mh).squeeze(1).to(dev)
@@ -197,16 +197,16 @@ def cmd_train(a):
                 if bad >= a.patience:
                     break
         res[H] = best
-        print(f"  宽 {H}：留出 {best[0]:.4f} bit/符号（第 {best[2]} 轮最好）", flush=True)
+        print(f"  width {H}: holdout {best[0]:.4f} bits/symbol (index {best[2]} best epoch)", flush=True)
     H = min(res, key=lambda h: res[h][0])
     torch.save(dict(state=res[H][1], H=H, d_in=int(X.shape[1]), gstat=[g.tolist() for g in gstat], anats=ANS,
                     held_out_bits={int(h): float(v[0]) for h, v in res.items()}, n_cases=len(cases), runs=[str(r) for r in a.runs],
                     hold=sorted(int(x) for x in hold), codec=str(a.codec), geo_cfg=str(a.geo_cfg), section="EXPERIMENT_LOG §82.31"), a.out)
-    print(f"选宽 {H} → {a.out}")
+    print(f"selected width {H} → {a.out}")
 
 
 # ------------------------------------------------------------------------------------------------
-# 真实码流
+# real bitstream
 # ------------------------------------------------------------------------------------------------
 class Coder:
     def __init__(self, ck, prior):
@@ -216,14 +216,14 @@ class Coder:
     @torch.no_grad()
     def params(self, X):
         mu, b = self.net(torch.as_tensor(X, dtype=torch.float64))
-        return EM.qparams(mu.numpy(), b.numpy())                       # §82.31.3：格点化
+        return EM.qparams(mu.numpy(), b.numpy())                       # §82.31.3: Gridization
 
     def encode(self, c, geo):
         import constriction
         M = constriction.stream.model; Lq = M.QuantizedLaplace(-SUP, SUP); enc = constriction.stream.queue.RangeEncoder()
         S, par, an = c["S"], c["par"], c["an"]; tp = topo_feat(par); Sf = S.astype(np.float64); ib = 0.0
         if np.abs(S).max(initial=0) > SUP or np.abs(c["J"]).max(initial=0) > SUP:
-            raise ValueError("符号超出支撑")
+            raise ValueError("Symbol exceeds support")
         for rows in depth_levels(par):
             for k in range(NK):
                 for d in range(D):
@@ -237,7 +237,7 @@ class Coder:
         return enc.get_compressed(), ib / 8.0
 
     def _rest(self, c):
-        """分叉码 + FiLM 的符号与 P_v1 尺度（与 §82.29 同口径）。"""
+        """Split code + FiLM symbol with P_v1 scale (same protocol as §82.29)."""
         nb, nj = len(c["S"]), len(c["J"]); F = c["F"]
         cls = EM.classes(nb, nj, NK - 1, D, None if F is None else F.shape)
         sc = EM.scales_for(self.prior, c["an"], cls)[nb * NK * D:]
@@ -245,7 +245,7 @@ class Coder:
         return rest, sc
 
     def decode(self, words, c, geo):
-        """只用解码端已有的量：码流、拓扑（父指针）、几何特征、解剖、分叉数与 FiLM 形状。"""
+        """Only use quantities available at the decoder: bitstream, topology (parent pointers), geometric features, anatomy, branching number, and FiLM shape."""
         import constriction
         M = constriction.stream.model; Lq = M.QuantizedLaplace(-SUP, SUP); dec = constriction.stream.queue.RangeDecoder(words)
         par, an = c["par"], c["an"]; nb = len(par); tp = topo_feat(par); Sd = np.zeros((nb, NK, D))
@@ -262,7 +262,7 @@ class Coder:
 def cmd_code(a):
     from evaluate import load_codec
     from geo_bitstream import load_cfg
-    torch.set_num_threads(1)                                            # §82.31.3：编解码单线程，运算顺序固定
+    torch.set_num_threads(1)                                            # §82.31.3: Codec single-threaded, fixed computation order
     codec, stats = load_codec(a.codec, torch.device("cpu")); cfg = load_cfg(a.geo_cfg, codec); GF = GeoFeat(codec, stats, cfg)
     ck = torch.load(a.model, map_location="cpu", weights_only=False); coder = Coder(ck, EM.load(a.prior))
     cases = load_run(a.run); cases = [c for i, c in enumerate(cases) if i % a.shards == a.shard]
@@ -271,7 +271,7 @@ def cmd_code(a):
         for c in cases:
             try:
                 geo = GF(c); words, ideal = coder.encode(c, geo)
-                Sd, rest = coder.decode(words, c, GF(c))                 # 解码端从几何码流整数独立重算几何特征
+                Sd, rest = coder.decode(words, c, GF(c))                 # Decoder independently recomputes geometry features from integer geometry bitstream
                 r0, _ = coder._rest(c)
                 ok = bool(np.array_equal(Sd, c["S"]) and np.array_equal(rest, r0))
                 row = dict(uid=c["uid"], ds=c["ds"], bytes=int(words.nbytes), ideal=ideal, ok=ok,
@@ -280,7 +280,7 @@ def cmd_code(a):
             except Exception as e:
                 row = dict(uid=c["uid"], error=repr(e)[:300])
             fh.write(json.dumps(row) + "\n"); fh.flush()
-    print(f"{a.run} 第 {a.shard}/{a.shards} 片 {len(cases)} 例（{time.monotonic() - t0:.0f}s）→ {a.out}")
+    print(f"{a.run} index {a.shard}/{a.shards} shard {len(cases)} Example ({time.monotonic() - t0:.0f}s)→ {a.out}")
 
 
 def cmd_summary(a):
@@ -290,13 +290,13 @@ def cmd_summary(a):
             r = json.loads(l); rows[r["uid"]] = r
     err = [u for u, r in rows.items() if "error" in r]; ok = [r for r in rows.values() if "error" not in r]
     bad = [r["uid"] for r in ok if not r["ok"]]
-    if a.geo_override:                                                   # §82.31.3：几何字节取重新编码的码流
+    if a.geo_override:                                                   # §82.31.3: Geometry byte take re-encoded bitstream
         G = {}
         for p in a.geo_override:
             G.update({u: v for u, v in json.loads(Path(p).read_text()).items() if v.get("ok")})
         miss = [r["uid"] for r in ok if r["uid"] not in G]
         if miss:
-            raise SystemExit(f"几何重新编码缺 {len(miss)} 例：{miss[:3]}")
+            raise SystemExit(f"Geometry reencoding missing {len(miss)} cases: {miss[:3]}")
         for r in ok:
             r["geo_bytes"] = G[r["uid"]]["bytes"]
     by = defaultdict(list)
@@ -309,13 +309,13 @@ def cmd_summary(a):
     if have:
         out["J_pv1"] = J(lambda x: x["pv1"])
         out["J_total_ctx"] = J(lambda x: x["bytes"] + x["geo_bytes"]); out["J_total_pv1"] = J(lambda x: x["pv1"] + x["geo_bytes"])
-    print(f"{len(rows)} 例（{len(by)} 个数据集），出错 {len(err)}，解码核对失败 {len(bad)}")
-    print(f"形状码 + FiLM 真实字节：上下文模型 {out['J_ctx']:.0f}（理想 {out['J_ideal']:.0f}）" +
-          (f"；P_v1 {out['J_pv1']:.0f}（{100 * (out['J_ctx'] / out['J_pv1'] - 1):+.1f}%）；整树 {out['J_total_pv1']:.0f} → {out['J_total_ctx']:.0f}"
-           f"（{100 * (out['J_total_ctx'] / out['J_total_pv1'] - 1):+.1f}%）" if have else ""))
+    print(f"{len(rows)} Example ({len(by)} Error in dataset) {len(err)}, Decoding verification failed {len(bad)}")
+    print(f"Shape code + FiLM real bytes: context model {out['J_ctx']:.0f}(ideal {out['J_ideal']:.0f})" +
+          (f"; P_v1 {out['J_pv1']:.0f} ({100 * (out['J_ctx'] / out['J_pv1'] - 1):+.1f}%) ; whole tree {out['J_total_pv1']:.0f} → {out['J_total_ctx']:.0f}"
+           f" ({100 * (out['J_total_ctx'] / out['J_total_pv1'] - 1):+.1f}%)" if have else ""))
     for ds in sorted(by):
         v = by[ds]
-        print(f"  {ds:16s} n={len(v):3d} 上下文 {np.median([x['bytes'] for x in v]):7.0f}" +
+        print(f"  {ds:16s} n={len(v):3d} context {np.median([x['bytes'] for x in v]):7.0f}" +
               (f"  P_v1 {np.median([x['pv1'] for x in v]):7.0f}  {100 * (np.median([x['bytes'] / x['pv1'] for x in v]) - 1):+.1f}%" if have else ""))
     if a.json:
         Path(a.json).write_text(json.dumps(out, indent=1, ensure_ascii=False))
@@ -339,7 +339,7 @@ def main():
             s.add_argument("--shards", type=int, default=1); s.add_argument("--shard", type=int, default=0)
             s.add_argument("--out", type=Path, required=True)
     s = sub.add_parser("summary"); s.add_argument("runs", type=Path, nargs="+"); s.add_argument("--json", type=Path, default=None)
-    s.add_argument("--geo-override", type=Path, nargs="*", default=None, help="recode_geo.py 的输出：几何字节改用重新编码的码流")
+    s.add_argument("--geo-override", type=Path, nargs="*", default=None, help="recode_geo.py output: geometry bytes use reencoded bitstream")
     a = ap.parse_args()
     dict(train=cmd_train, code=cmd_code, summary=cmd_summary)[a.cmd](a)
 

@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
-"""§82.42.37 MedVAE 臂 1「预训练直用」的 GPU 段：官方 MVAERecon（third_party/MedVAE）的 encode / decode 原样调用。
+"""§82.42.37 MedVAE arm 1 "pre-trained for direct use" GPU section: original call of encode / decode from official MVAERecon (third_party/MedVAE).
 
-conda 环境 medvae。先设 CUDA_VISIBLE_DEVICES 再运行（脚本在 import torch 之前检查）。
-  enc  --model 4x|8x --split val|train|sel     库掩膜 → ±1 → 补到 16 的倍数（−1）→ 官方 encode（滑窗、后验采样，官方缺省）
-                                               → 潜张量 float32 存 medvae_work/<档>/lat/<uid>.npy，记录 enc.jsonl
-  dec  --model 4x|8x --split val|sel --tag fp32|q64|…   只读存下的潜张量（fp32：lat/；量化档：臂目录 deq/，由码流解出）
-                                               → 官方 decode（滑窗）→ 裁回 → 阈值 0 → 掩膜（不做连通分量保留）→ masks/ 与 bytes.jsonl
-后验：官方 forward 缺省 sample_posterior=True（推理时也采样）。--posterior mode 只作小批量诊断用，不进主行。
-采样种子：每例 = crc32(uid)（与处理顺序、断点续跑无关）。
-显存：进程上限 = 启动时该卡空闲 − 8 GB；显存不足时把官方的 gpu_dim 逐级调小（160 → 128 → 96 → 64）重做该例并记录。
+conda environment medvae. Set CUDA_VISIBLE_DEVICES first, then run (script checks before import torch).
+  enc  --model 4x|8x --split val|train|sel     bank mask → ±1 → pad to multiple of 16 (−1) → official encode (sliding window, posterior sampling, default)
+                                               → latent tensor float32 stored at medvae_work/<tier>/lat/<uid>.npy, recorded in enc.jsonl
+  dec  --model 4x|8x --split val|sel --tag fp32|q64|... readonly stored latent tensors (fp32: lat/; quantized tier: arm directory deq/, recovered from bitstream)
+                                               → official decode (sliding window) → crop → threshold 0 → mask (no connected component retention) → masks/ & bytes.jsonl
+Posterior: official forward default sample_posterior=True (sampling during inference). --posterior mode is for small-batch diagnostics only, not for main pipeline.
+Sampling seed: per case = crc32(uid) (independent of processing order, resume points).
+VRAM: process limit = VRAM idle at startup − 8 GB; when VRAM insufficient, gradually reduce official gpu_dim (160 → 128 → 96 → 64) and redo this case, record.
 """
 import argparse, os, sys, time, zlib
 from pathlib import Path
 
-assert os.environ.get("CUDA_VISIBLE_DEVICES", "") != "", "先设 CUDA_VISIBLE_DEVICES"
-os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")     # 官方 init_from_ckpt 用 torch.load 缺省参数读自己的 ckpt
+assert os.environ.get("CUDA_VISIBLE_DEVICES", "") != "", "Set CUDA_VISIBLE_DEVICES first"
+os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")     # Official init_from_ckpt uses torch.load with default parameters to load its own ckpt
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -36,12 +36,12 @@ def build(model, gpu_dim, threads):
     npar = {k: sum(p.numel() for p in getattr(net.model, k).parameters()) for k in
             ("encoder", "decoder", "quant_conv", "post_quant_conv", "channel_ds", "channel_proj")}
     npar["total"] = sum(p.numel() for p in net.model.parameters())
-    print(f"[build] {M['name']} 参数量 {npar}；卡 {os.environ['CUDA_VISIBLE_DEVICES']} 空闲 {free / 2 ** 30:.1f} GB，进程上限 {cap / 2 ** 30:.1f} GB", flush=True)
+    print(f"[build] {M['name']} parameter count {npar}; GPU {os.environ['CUDA_VISIBLE_DEVICES']} free {free / 2 ** 30:.1f} GB, process upper limit {cap / 2 ** 30:.1f} GB", flush=True)
     return net, dev, npar
 
 
 def with_fallback(fn, net, gpu_dim0):
-    """显存不足 → 调小官方 gpu_dim 重做（确定性：同一种子）。返回 (结果, 实际 gpu_dim)。"""
+    """Insufficient VRAM → reduce official gpu_dim and redo (determinism: same seed). Return (result, actual gpu_dim)."""
     import torch
     dims = [g for g in GPU_DIMS if g <= gpu_dim0] or [gpu_dim0]
     for i, g in enumerate(dims):
@@ -52,7 +52,7 @@ def with_fallback(fn, net, gpu_dim0):
             torch.cuda.empty_cache()
             if i == len(dims) - 1:
                 raise
-            print(f"  显存不足，gpu_dim {g} → {dims[i + 1]}", flush=True)
+            print(f"  Insufficient VRAM, gpu_dim {g} → {dims[i + 1]}", flush=True)
         finally:
             net.gpu_dim = gpu_dim0
 
@@ -88,7 +88,7 @@ def enc_main(a):
             torch.manual_seed(seed)
             with torch.no_grad():
                 if a.posterior == "sample":
-                    return net.encode(x)                                       # 官方：滑窗 + 高斯融合，后验采样
+                    return net.encode(x)                                       # Official: Sliding window + Gaussian fusion, posterior sampling
                 roi = roi_size_calc(x.shape[-3:], target_gpu_dim=net.gpu_dim); roi = [(r // cf) * cf for r in roi]
                 return sliding_window_inference(inputs=x, roi_size=roi, sw_batch_size=1, mode="gaussian",
                                                 predictor=lambda p: net.model(p, sample_posterior=False, decode=False)[0])
@@ -102,9 +102,9 @@ def enc_main(a):
                                              lat_mean=round(float(z.mean()), 5), lat_std=round(float(z.std()), 5), lat_absmax=round(float(np.abs(z).max()), 4),
                                              gpu_dim=g, seed=seed, posterior=a.posterior, enc_sec=round(time.monotonic() - t1, 2),
                                              peak_gb=round(torch.cuda.max_memory_allocated() / 2 ** 30, 2), gpu=os.environ["CUDA_VISIBLE_DEVICES"]))
-        nd += 1; del z; torch.cuda.empty_cache()                                # 不囤缓存显存（共卡）
+        nd += 1; del z; torch.cuda.empty_cache()                                # No cache memory (shared across cards)
         if nd % 20 == 0 or i == len(ids):
-            print(f"  enc {a.model} {a.split} {i}/{len(ids)}（本进程 {nd}）{time.monotonic() - t0:.0f}s", flush=True)
+            print(f"  enc {a.model} {a.split} {i}/{len(ids)}(this process {nd}){time.monotonic() - t0:.0f}s", flush=True)
     print("[enc] DONE", flush=True)
 
 
@@ -125,11 +125,11 @@ def dec_main(a):
         if uid in done:
             continue
         t1 = time.monotonic()
-        if a.tag == "fp32":                                                   # 只凭存下的潜张量 + 裁剪框形状（边信息）
+        if a.tag == "fp32":                                                   # Only relying on the saved latent tensor + cropping box shape (edge information)
             z = np.load(W / "lat" / f"{uid}.npy"); shape, _ = C.grid_of(uid)
             rec = dict(uid=uid, ds=uid.split("__")[0], bytes=int(4 * z.size), n_lat=int(z.size), lat_shape=list(z.shape), ints_ok=True,
-                       note="fp32 名义字节 = 潜元素数 × 4")
-        else:                                                                 # 只凭码流解出的潜张量与头部里的形状
+                       note="fp32 nominal bytes = element_count × 4")
+        else:                                                                 # The latent tensor recovered solely from bitstream versus the shape stored in the head
             if uid not in codec:
                 continue
             q = np.load(arm / "deq" / f"{uid}.npz"); z = q["z"]; shape = tuple(int(v) for v in q["shape"])
@@ -139,11 +139,11 @@ def dec_main(a):
 
         def run():
             with torch.no_grad():
-                return net.decode(zt)                                          # 官方：滑窗 + 高斯融合
+                return net.decode(zt)                                          # Official: Sliding window + Gaussian fusion
         torch.cuda.reset_peak_memory_stats()
         y, g = with_fallback(run, net, a.gpu_dim)
-        y = y[0, 0, : shape[1], : shape[2], : shape[0]]                        # 裁掉填充（模型轴序 [y, x, z]）
-        P = (y > C.THR).permute(2, 0, 1).cpu().numpy()                         # 换回库轴序 (z, y, x)
+        y = y[0, 0, : shape[1], : shape[2], : shape[0]]                        # Trim fill (model axis order [y, x, z])
+        P = (y > C.THR).permute(2, 0, 1).cpu().numpy()                         # Swap back bank axis order (z, y, x)
         omin, omax = float(y.min()), float(y.max())
         L, _ = C.load_mask(uid); assert P.shape == L.shape
         C.save_mask(arm, uid, P)
@@ -152,9 +152,9 @@ def dec_main(a):
                    gpu=os.environ["CUDA_VISIBLE_DEVICES"], mask_ok=True)
         rec["ok"] = bool(rec.get("ints_ok")) and True
         C.append_jsonl(arm / "bytes.jsonl", rec); nd += 1
-        del y, zt; torch.cuda.empty_cache()                                    # 不囤缓存显存（共卡）
+        del y, zt; torch.cuda.empty_cache()                                    # No cache memory (shared across cards)
         if nd % 20 == 0 or i == len(ids):
-            print(f"  dec {arm.name} {i}/{len(ids)}（本进程 {nd}）{time.monotonic() - t0:.0f}s", flush=True)
+            print(f"  dec {arm.name} {i}/{len(ids)}(this process {nd}){time.monotonic() - t0:.0f}s", flush=True)
     print("[dec] DONE", flush=True)
 
 
@@ -163,8 +163,8 @@ def main():
     ap.add_argument("cmd", choices=["enc", "dec"])
     ap.add_argument("--model", required=True, choices=list(C.MODELS)); ap.add_argument("--split", default="val", choices=["val", "train", "sel"])
     ap.add_argument("--tag", default="fp32", choices=["fp32"] + list(C.TAGS)); ap.add_argument("--arm-dir", default=None)
-    ap.add_argument("--limit", type=int, default=0); ap.add_argument("--shard", default=None, help="k/n：只做下标 ≡ k (mod n) 的病例")
-    ap.add_argument("--reverse", action="store_true"); ap.add_argument("--gpu-dim", type=int, default=160, help="官方缺省 160")
+    ap.add_argument("--limit", type=int, default=0); ap.add_argument("--shard", default=None, help="k/n: subscript only for cases where ≡ k (mod n)")
+    ap.add_argument("--reverse", action="store_true"); ap.add_argument("--gpu-dim", type=int, default=160, help="Official default 160")
     ap.add_argument("--posterior", default="sample", choices=["sample", "mode"]); ap.add_argument("--threads", type=int, default=2)
     a = ap.parse_args()
     enc_main(a) if a.cmd == "enc" else dec_main(a)

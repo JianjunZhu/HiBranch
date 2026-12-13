@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""表面层编码器（EXPERIMENT_LOG §82.42.41）：编码器输入的采样（观测张量）——训练缓存与评估端共用同一个函数。
+"""Surface layer encoder (EXPERIMENT_LOG §82.42.41): encoder input sampling (observation tensor) — training cache and evaluation end share the same function.
 
-输入只用逐例拟合时同样可见的信息：掩膜（其体素 EDT 符号距离场，与 encode_shape.codec_tree 同式）+ 已解码几何的锚点 (C, R = K·r, owner, t)。
-站位 = 已解码几何上的锚点（分支上的锚点按 t 排在各自分支上；缝合锚点各自一个站位）。
-每个站位的局部坐标系：轴向 T = 锚点特征里固定符号的局部切向（anchor_features_canon 的后 3 维，读出网络自己的输入）；
-参考法向 N = 与 T 最不平行的全局坐标轴在 T 的法平面上的投影（确定性，只依赖解码几何）；B = T × N。
-观测张量（每站位）：
-  ring  (N_RHO, N_TH)：法平面内 N_TH 个角度 × N_RHO 个径向壳（ρ / r ∈ RHO）处的 SDF / r，截到 [−CLIP, CLIP]
-  axial (2, N_RHO)   ：沿 ±T 方向同样的径向壳处的 SDF / r（分支端头 / 盲端的信息）
-  ctr   ()           ：站位处的 SDF / r
-本模块只依赖 numpy / scipy。
+Input information visible when fitting per case only: mask (its voxel EDT symbol distance field, same form as encode_shape.codec_tree) + decoded geometry anchors (C, R = K·r, owner, t).
+Position = decoded geometry anchor (branch anchors ordered by t on their respective branches; suture anchors each occupy one position).
+Local coordinate system at each position: axial T = local tangential of fixed symbol in anchor features (last 3 dimensions of anchor_features_canon, read as network input);
+Reference normal N = projection of the globally aligned axis least parallel to T onto the plane normal to T (deterministic, depends only on decoded geometry); B = T × N.
+Observation tensor (per station):
+  ring (N_RHO, N_TH): SDF / r clipped to [−CLIP, CLIP] at N_TH angles and N_RHO radial shells (ρ / r ∈ RHO) in the normal plane
+  axial (2, N_RHO): SDF / r at the same radial shell along ±T direction (branch tip / blind end information)
+  ctr   ()           : sdf / r
+This module only depends on numpy / scipy.
 """
 import numpy as np
 
@@ -21,7 +21,7 @@ KNN = 8
 
 
 def frames(T):
-    """T (n, 3)（可为零向量）→ 单位 T, N, B。"""
+    """T(n, 3) (may be zero vector) → unit T, N, B."""
     T = np.asarray(T, np.float64).copy(); nrm = np.linalg.norm(T, axis=1)
     bad = nrm < 1e-6; T[bad] = np.array([1.0, 0.0, 0.0]); T /= np.linalg.norm(T, axis=1, keepdims=True)
     ax = np.eye(3)[np.abs(T).argmin(1)]
@@ -30,7 +30,7 @@ def frames(T):
 
 
 def observe(sdf, sp, C, R, T, K):
-    """sdf：体素网格上的符号距离（mm，+ 在外）；sp：体素间距；C (n, 3) mm；R = K·r；T：切向。→ ring, axial, ctr（float16）。"""
+    """sdf: symbol distance on voxel grid (mm, + outside); sp: voxel spacing; C (n, 3) mm; R = K·r; T: tangential → ring, axial, ctr (float16)."""
     from scipy import ndimage as ndi
     C = np.asarray(C, np.float64); r = np.asarray(R, np.float64) / K; n = len(C)
     T, N, B = frames(T)
@@ -47,7 +47,7 @@ def observe(sdf, sp, C, R, T, K):
 
 
 def knn(C, k=KNN):
-    """每个锚点在空间上最近的 k 个其他锚点（不足补自己）。(n, k) int32。"""
+    """The k nearest anchors in space for each anchor (excluding itself). (n, k) int32."""
     from scipy.spatial import cKDTree
     C = np.asarray(C, np.float64); n = len(C); kk = min(k + 1, n)
     _, j = cKDTree(C).query(C, k=kk); j = np.asarray(j).reshape(n, kk)
@@ -58,7 +58,7 @@ def knn(C, k=KNN):
 
 
 def enc_inputs(raw, C, R, sdf, sp, t, K):
-    """codec_tree 的 raw + 锚点 + SDF → 编码器输入 dict（numpy）。训练缓存与评估端都走这里。"""
+    """codec_tree's raw + anchor + SDF → encoder input dict (numpy). Both training cache and evaluation proceed through this."""
     ring, axial, ctr = observe(sdf, sp, C, R, raw["F"][:, 4:7], K)
     return dict(ring=ring, axial=axial, ctr=ctr, nn=knn(C), F=raw["F"].astype(np.float32), C=np.asarray(C, np.float32), R=np.asarray(R, np.float32),
                 owner=raw["owner"].astype(np.int32), jid=raw["jid"].astype(np.int32), B=raw["B"].astype(np.float32),

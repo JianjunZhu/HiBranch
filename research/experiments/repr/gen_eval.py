@@ -1,28 +1,28 @@
 #!/usr/bin/env python3
-"""G0（EXPERIMENT_LOG §82.42.1）的统一测量管线与指标；真实样本、生成样本、R1 重建走同一条管线。
+"""Unified measurement pipeline and metrics for G0 (EXPERIMENT_LOG §82.42.1); real sample, generated sample, R1 reconstruction follow the same pipeline.
 
-子命令
-  subsets     写 outputs/repr/g0/subsets.json：每解剖从 Train 取两份互不相交、受检者组不相交的子集（各 n_val(a) 例）
-              sel_ref（选 τ 的参照集）与 anchor（B0 = 真实；R1 = 经本方法表示与重建）。
-  measure     [baselines 环境] 掩膜 → CMP 测量，逐样本写 meas/<类>/<id>.npz：
-                填洞（binary_fill_holes）→ 26 连通分量（β0、最大分量占比）→ kimimaro TEASAR 骨架（参数同 eval_masks.py，
-                各向异性 = 体素间距，在掩膜自身网格上跑）→ 只留最大分量上的骨架 → 骨架图（度 ≠ 2 的顶点为结点，链为分支）
-                → 去毛刺（一次性删除长度 < max(3·s_d, r_j) 的末端分支，s_d = 平均体素间距，r_j = 连接结点的骨架半径；不迭代）
-                → 合并度 2 结点 → 以最粗的末端分支为根做 BFS（代数）→ 逐分支：长度（3 点滑动平均后求和，mm）、平均半径
-                （骨架半径去掉两端后的中位数，mm）、迂曲度（长度 / 弦长）；逐分叉：分叉角（两个最粗子分支的方向夹角，方向取
-                子分支起点到弧长 min(L/2, 3 r̄) 处）、Murray 残差 Σr_c³ / r_p³；逐树：最大代数、log r̄ 对代数的斜率；
-                点云：沿分支按弧长均匀取 2048 点（种子 = 样本 id 的 sha256 前 8 位）；另存 PCA 对齐 + 尺度归一的形状口径点云。
-              另记有效性：V2 非空、V4 网格水密且边流形（marching cubes + trimesh）、V5 最大分量占比、V6 CMP 成功且分支数 ≥ 3。
-  verify-cache [baselines] 对若干 Val 例，把本管线的 kimimaro 骨架按 eval_masks.kimi_reference 同法体素化，与
-              outputs/baselines/refcache 的缓存逐位比较（确认 kimimaro 配置相同）。
-  r1recon     [nnunet_v4] 从 R1 编码（run_r1_encode.sh 的符号）重建掩膜：同 recon_from_syms.py（ES.codec_tree → Tree →
-              Support.rasterise → KC），只是不打分（不读参照骨架、不写库目录）。
-  metrics     P1a / P1b（1-NNA，Chamfer，mm 与形状口径）、P2（形态分 M）、S1 / S2（MMD-match / COV）、S6（逐级有效率）、
-              S9（复制率）、S10（多样性）；锚点 B0、R1。--stage tau | val。
-  select-tau  只用 Train 参照集（stage tau 的结果）按预先写定的规则选 τ，写 tau_select.json。
-  summary     汇总 → summary.json、summary.md。
-  figs        [nnunet_v4] 每解剖生成样例与真实样例的掩膜最大强度投影图。
-只读 Train / Val，不读 Test。
+Subcommands
+  write outputs/repr/g0/subsets.json: for each anatomy, take two disjoint, patient-group-disjoint subsets (each with n_val(a) cases) from Train
+              sel_ref (selection of reference set for τ) and anchor (B0 = true; R1 = represented and reconstructed by this method).
+  measure [baselines environment] mask → CMP measurement, write per sample to meas/<class>/<id>.npz:
+                binary_fill_holes → 26 connected components (β0, largest component proportion) → kimimaro TEASAR skeleton (parameters same as eval_masks.py),
+                Anisotropy = voxel spacing (on mask's own grid) → retain only the max component skeleton → skeleton graph (vertices with degree ≠ 2 are nodes, chains are branches)
+                → Deburr (one-time removal of terminal branches with length < max(3·s_d, r_j); s_d = average voxel spacing, r_j = skeleton radius of connection node; no iteration)
+                → Merge degree 2 node → perform BFS (generation) with the thickest terminal branch as root → per branch: length (3-point moving average sum, mm), average radius
+                (Branch radius median (excluding ends), mm; tortuosity (length / chord length); per bifurcation: bifurcation angle (angle between directions of two thickest daughter branches, direction taken)
+                branch start point to arc length min(L/2, 3 r̄), Murray residual Σr_c³ / r_p³; per tree: maximum generation, log r̄ vs. generation slope;
+                Point cloud: sample 2048 points uniformly along branch by arc length (seed = first 8 bits of sha256 of sample id); save PCA-aligned and scale-normalized shape protocol point cloud.
+              Note validity: V2 is non-empty, V4 mesh is watertight and manifold (marching cubes + trimesh), V5 has maximum component ratio, V6 CMP succeeds and branch count ≥ 3.
+  verify-cache [baselines] for several Val cases, voxelize the kimimaro skeleton of this pipeline according to eval_masks.kimi_reference, and
+              bit-by-bit comparison of cache in outputs/baselines/refcache to verify kimimaro configuration is identical.
+  r1recon [nnunet_v4] reconstruct mask from R1 encoding (symbol of run_r1_encode.sh): same as recon_from_syms.py (ES.codec_tree → Tree →
+              Support.rasterise → KC), scoring off (no reference skeleton read, no bank directory written).
+  metrics P1a / P1b (1-NNA, Chamfer, mm & morphology protocol), P2 (morphology score M), S1 / S2 (MMD-match / COV), S6 (stepwise efficiency),
+              S9 (replication rate), S10 (diversity); anchor B0, R1 --stage tau | val.
+  select-tau: use only the Train reference set (results from stage tau) to select τ according to predefined rules, write tau_select.json.
+  summary → summary.json, summary.md.
+  figs [nnunet_v4] mask intensity projection maps of example and ground truth masks per anatomy.
+Read only Train / Val, do not read Test.
 """
 import argparse, glob, hashlib, json, math, os, sys, time
 from collections import defaultdict
@@ -41,12 +41,12 @@ TEASAR = dict(scale=1.5, const=1.0, pdrf_scale=100000, pdrf_exponent=4)         
 NPTS = 2048
 MEAS = G.OUT / "meas"
 REFCACHE = ROOT / "outputs/baselines/refcache"
-K7 = ("L", "rbar", "DM", "theta", "depth", "slope", "murray")                         # P2 的 7 个量
-K7_ZH = dict(L="分支长", rbar="平均半径", DM="迂曲度", theta="分叉角", depth="最大代数", slope="log r̄ 对代数的斜率", murray="Murray 残差")
+K7 = ("L", "rbar", "DM", "theta", "depth", "slope", "murray")                         # 7 quantities of P2
+K7_ZH = dict(L="Branch length", rbar="Mean radius", DM="Tortuosity", theta="Bifurcation angle", depth="Maximum generation", slope="slope of log r̄ with respect to generation", murray="Murray residual")
 
 
 # =================================================================================================
-# 测量（CMP）
+# Measurement (CMP)
 # =================================================================================================
 def kimi(mask, sp):
     import kimimaro
@@ -59,7 +59,7 @@ def kimi(mask, sp):
 
 
 def voxelise(V, E, sp, mk):
-    """eval_masks.kimi_reference 的体素化：边两端之间按体素直线补全（26 连通），与掩膜求交。"""
+    """voxelization of eval_masks.kimi_reference: linear completion (26-connectivity) between edge ends, intersect with mask."""
     sk = np.zeros(mk.shape, bool); v = np.round(V / np.asarray(sp)).astype(np.int64)
     for a, b in E:
         p, q = v[a], v[b]; n = int(np.abs(q - p).max()) + 1
@@ -82,7 +82,7 @@ def arclen(P):
 
 
 def branches_of(V, E):
-    """度 ≠ 2 的顶点为结点，结点之间的度 2 链为分支（顶点下标列表）。纯环取下标最小的顶点为结点。"""
+    """Vertices with degree ≠ 2 are nodes; degree-2 chains between nodes are branches (list of vertex indices). For pure cycles, the node is taken as the vertex with the smallest index."""
     n = len(V); adj = [set() for _ in range(n)]
     for a, b in E:
         if a != b:
@@ -114,7 +114,7 @@ def end_degree(brs):
 
 
 def merge_deg2(brs):
-    """度 2 结点（恰两条分支在此相接）两侧的分支合并，直到没有（纯环保留）。"""
+    """Branches merging at degree 2 nodes (exactly two branches meet) on both sides until none remain (purely preserved)."""
     brs = [list(p) for p in brs]
     while True:
         cnt = end_degree(brs); hit = None
@@ -133,7 +133,7 @@ def merge_deg2(brs):
 
 
 def skeleton_tree(V, E, rad, sp):
-    """骨架图 → 去毛刺 → 合并度 2 → 根 + BFS → 逐分支 / 分叉 / 树的形态量与点云用折线。"""
+    """Skeleton → Deburr → Merge degree 2 → Root + BFS → Per branch / fork / tree morphology metrics with point cloud as polyline."""
     sd = float(np.mean(sp))
     brs = branches_of(V, E)
     if not brs:
@@ -192,7 +192,7 @@ def skeleton_tree(V, E, rad, sp):
                 theta.append(float(np.degrees(np.arccos(np.clip(dirs[0] @ dirs[1], -1.0, 1.0)))))
     g = np.array([d["gen"] for d in br], float); lr = np.log(np.maximum([d["rbar"] for d in br], 1e-6))
     slope = float(np.polyfit(g, lr, 1)[0]) if len(br) >= 3 and len(np.unique(g)) >= 2 else np.nan
-    # 有根无序树的规范哈希（同构判定）
+    # Normalized hash (isomorphism detection) for rooted unordered trees
     hsh = {}
     for b in reversed(order):
         hsh[b] = hashlib.sha1(("(" + "".join(sorted(hsh[c] for c in kids[b])) + ")").encode()).hexdigest()
@@ -213,7 +213,7 @@ def sample_cloud(br, sid, n=NPTS):
 
 
 def shape_norm(X):
-    """形状口径：去质心 → PCA 主轴对齐（方差降序；前两轴按三阶矩取正，第三轴 = 叉积，保持右手）→ 除以 RMS 半径。"""
+    """Shape protocol: decenter → PCA axis alignment (variance descending; first two axes take positive third-moment, third axis = cross product, right-hand rule) → divide by RMS radius."""
     X = X.astype(np.float64) - X.mean(0); w, U = np.linalg.eigh(np.cov(X.T)); U = U[:, np.argsort(-w)]
     for i in range(2):
         if np.mean((X @ U[:, i]) ** 3) < 0:
@@ -223,8 +223,8 @@ def shape_norm(X):
 
 
 def betti1(F, b0):
-    """填洞后的掩膜：β2 = 0（背景 6 连通、不触边界的空腔已被 binary_fill_holes 填掉），β1 = β0 − χ；χ 同 eval_masks.betti
-    （skimage euler_number，connectivity = 3）。只在包围盒外扩 1 体素内算。"""
+    """Mask after filling holes: β2 = 0 (background 6-connected hollow regions not touching boundary are filled by binary_fill_holes), β1 = β0 − χ; χ is the same as in eval_masks.betti
+    (skimage.euler_number(connectivity=3) # only count within 1 voxel expansion outside bounding box."""
     from skimage.measure import euler_number
     idx = np.argwhere(F); lo = idx.min(0); hi = idx.max(0) + 1
     return int(b0 - euler_number(np.pad(F[lo[0]:hi[0], lo[1]:hi[1], lo[2]:hi[2]], 1), connectivity=3))
@@ -240,8 +240,8 @@ def watertight(mask):
     return bool(t.is_watertight and t.is_winding_consistent)
 
 
-VOX_GUARD = 2.0                                                              # CMP 计算保护：掩膜体素数 > 2 × 该解剖 Train 最大前景体素数
-GRID_FACTOR = 2.0                                                            # 与 gen_g0.GRID_FACTOR 同：网格 > 2 × Train 最大裁剪框体素数判 V3 无效
+VOX_GUARD = 2.0                                                              # CMP protection calculation: mask voxel count > 2 × the maximum foreground voxel count of this anatomy train
+GRID_FACTOR = 2.0                                                            # Same as gen_g0.GRID_FACTOR: grid > 2 × train max crop voxel count invalid V3
 def crop_max(an):
     from train_limits import load
     return load("crop")[an]["max"]
@@ -257,15 +257,15 @@ def anat_of_key(kind, key):
 
 
 def measure_mask(P, sp, sid, limit=np.inf):
-    """一个掩膜 → 测量记录（dict，可直接 np.savez）。体素数超过 limit（计算保护）判 CMP 失败，不跑骨架。"""
+    """A mask → save measurement record (dict, can be directly np.savez). If voxel count exceeds limit (computation protection), CMP fails, skip skeletonization."""
     import cc3d
     from scipy import ndimage as ndi
     t0 = time.monotonic(); sp = np.asarray(sp, np.float64)
     out = dict(sid=sid, spacing=sp, nonempty=bool(P.any()), ok=False, reason="")
     if not P.any():
-        out["reason"] = "空掩膜"; return out
+        out["reason"] = "empty mask"; return out
     if int(P.sum()) > limit:
-        out.update(reason="体素数超过计算保护（2 × Train 最大前景体素数）", n_vox=int(P.sum())); return out
+        out.update(reason="Voxel count exceeds computation protection (2 × Train max foreground voxel count)", n_vox=int(P.sum())); return out
     F = ndi.binary_fill_holes(P)
     lab = cc3d.connected_components(F.astype(np.uint8), connectivity=26); cnts = np.bincount(lab.ravel()); cnts[0] = 0
     big = int(np.argmax(cnts)); out.update(b0=int((cnts > 0).sum()), largest_frac=float(cnts[big] / cnts.sum()), n_vox=int(cnts.sum()))
@@ -283,13 +283,13 @@ def measure_mask(P, sp, sid, limit=np.inf):
         E = E[keep[E[:, 0]] & keep[E[:, 1]]]; V, rad = V[keep], rad[keep]; E = new[E]
     out["n_vert"] = int(len(V))
     if len(V) < 2 or len(E) < 1:
-        out["reason"] = "骨架少于 2 个顶点"; return out
+        out["reason"] = "Fewer than 2 vertices in skeleton"; return out
     T = skeleton_tree(V, E, rad, sp)
     if T is None:
-        out["reason"] = "骨架图无分支"; return out
+        out["reason"] = "Skeleton graph has no branch"; return out
     pc = sample_cloud(T["br"], sid)
     if pc is None:
-        out["reason"] = "骨架总长为 0"; return out
+        out["reason"] = "Skeleton total length is 0"; return out
     br = T["br"]
     out.update(ok=True, pc=pc, pcn=shape_norm(pc), L=np.array([d["L"] for d in br]), rbar=np.array([d["rbar"] for d in br]),
                DM=np.array([d["DM"] for d in br]), gen=np.array([d["gen"] for d in br]), theta=T["theta"], murray=T["murray"],
@@ -307,7 +307,7 @@ def _measure_job(job):
     kind, key, src = job
     f = meas_path(kind, key)
     if f.exists():
-        return key, "已有"
+        return key, "existing"
     limit = vox_limit(anat_of_key(kind, key))
     try:
         if src.startswith("bank:"):
@@ -319,17 +319,17 @@ def _measure_job(job):
         rec = measure_mask(P, sp, key if kind != "r1" else f"r1__{key}", limit=limit)
     except Exception as ex:
         import traceback
-        rec = dict(sid=key, ok=False, nonempty=False, reason="异常 " + repr(ex)[:200], tb=traceback.format_exc()[-600:])
+        rec = dict(sid=key, ok=False, nonempty=False, reason="error " + repr(ex)[:200], tb=traceback.format_exc()[-600:])
     f.parent.mkdir(parents=True, exist_ok=True); tmp = f.with_suffix(".tmp.npz")
     np.savez(tmp, **{k: (np.asarray(v) if not isinstance(v, str) else np.array(v)) for k, v in rec.items()}); tmp.replace(f)
     return key, rec.get("reason") or "ok"
 
 
 def gen_jobs(gen_dir, variant):
-    """生成样本：只测通过 V1–V3–V2 的；其余按意向生成记无效，不跑骨架。variant：pv1 / zero。"""
+    """Generate sample: measure only through V1–V3–V2; others generated intentionally as invalid, do not run skeleton. variant: pv1 / zero."""
     lim = train_max_ext(); jobs, skipped = [], []
     for sid, r in gen_records(gen_dir).items():
-        if isinstance(r.get("mask_ext_mm_by"), dict):                      # 10-21：与 g1_eval.Ctx.add 一致，换成本变体自己的掩膜包围盒（否则 V3 判定两边不一致）
+        if isinstance(r.get("mask_ext_mm_by"), dict):                      # 10-21: Consistent with g1_eval.Ctx.add, use this variant's own mask bounding box (otherwise V3 determines both sides inconsistent)
             r = dict(r); r["mask_ext_mm"] = r["mask_ext_mm_by"].get(variant)
         mp = Path(gen_dir) / variant / "masks" / f"{sid}.npz"
         if validity_pre(r, lim, variant)["V2"] and mp.exists():
@@ -345,15 +345,15 @@ def train_max_ext(workers=12):
 
 
 def validity_pre(r, lim, variant="pv1"):
-    """V1（几何有限、拓扑闭合、有锚点）→ V3（几何层：管腔包围盒（锚点 ± r）与掩膜包围盒逐轴 ≤ 1.5 × Train 最大值，
-    且未触发网格计算保护）→ V2（该口径的掩膜非空）。V3 在光栅化之前按几何判（失控几何不光栅化，gen_g0 记 skip_recon），
-    故逐级累积顺序为 V1 → V3 → V2 → V4 → V5 → V6；全部通过的比例与顺序无关。网格 = 样本自身支撑包围盒外扩 8 体素，
-    掩膜不会触网格边界；真实掩膜常止于视野边界，故不以「触边界」判无效。"""
+    """V1 (geometry finite, topology closed, with anchor) → V3 (geometry layer: lumen bounding box (anchor ± r) and mask bounding box axis-wise ≤ 1.5 × Train maximum),
+    and grid computation protection not triggered) → V2 (mask for this protocol is not empty). V3 performs geometry check before rasterization (uncontrolled geometry not rasterized, gen_g0 records skip_recon),
+    Thus, the cumulative order is V1 → V3 → V2 → V4 → V5 → V6; the overall pass rate is independent of order. Grid = sample's self-supporting bounding box expanded by 8 voxels,
+    The mask does not touch the grid boundary; real masks typically end at the field of view boundary, so "touching the boundary" is not a criterion for invalidity."""
     lim = lim.get("by_anat", lim)
     v1 = "error" not in r and bool(r.get("finite")) and r.get("n_anchor", 0) > 0
     lm = np.asarray(lim[r["an"]]) * 1.5 if r.get("an") in lim else None
     ok_ext = lambda e: e is None or bool(np.all(np.asarray(e) <= lm))
-    grid_ok = r.get("grid_shape") is None or float(np.prod(r["grid_shape"])) <= GRID_FACTOR * crop_max(r["an"])   # 计算保护，对全部样本一致
+    grid_ok = r.get("grid_shape") is None or float(np.prod(r["grid_shape"])) <= GRID_FACTOR * crop_max(r["an"])   # Calculation protection, consistent for all samples
     v3 = v1 and lm is not None and "skip_recon" not in r and r.get("tube_ext_mm") is not None and ok_ext(r.get("tube_ext_mm")) \
         and ok_ext(r.get("mask_ext_mm")) and grid_ok
     v2 = v3 and (r.get("mask_vox") or {}).get(variant, 0) > 0
@@ -363,39 +363,39 @@ def validity_pre(r, lim, variant="pv1"):
 def cmd_measure(a):
     global MEAS
     from multiprocessing import Pool
-    if getattr(a, "meas_dir", None):                                        # 可选（G1，§82.42.30）：测量写到别的根目录；缺省行为不变
+    if getattr(a, "meas_dir", None):                                        # Optional (G1, §82.42.30): Measurement written to another root directory; default behavior unchanged
         MEAS = Path(a.meas_dir)
     jobs = []
     for spec in a.what:
         kind, _, arg = spec.partition(":")
-        if kind == "train":                                                 # 全部 Train（S9 的训练集一侧、IQR、V3 上限）
+        if kind == "train":                                                 # All Train (S9 training set side, IQR, V3 upper limit)
             jobs += [("real", u, "bank:" + u) for an in G.AN_ORDER for u in G.by_anat("Train")[an]]
         elif kind == "val":
             jobs += [("real", u, "bank:" + u) for an in G.AN_ORDER for u in G.by_anat("Val")[an]]
         elif kind == "subsets":
             s = G.load_subsets(); jobs += [("real", u, "bank:" + u) for k in ("sel_ref", "anchor") for an in G.AN_ORDER for u in s[k][an]]
-        elif kind == "r1":                                                  # R1 块与阶梯用到的重建（已重建的）
+        elif kind == "r1":                                                  # R1 blocks and ladders used in reconstruction (already reconstructed)
             bl = load_blocks(); us = [r["uid"] for an in G.AN_ORDER for r in bl["r1"][an]]
             jobs += [("r1", u, "r1:" + u) for u in us if (G.OUT / "r1" / "masks" / f"{u}.npz").exists()]
-        elif kind == "blocks":                                              # blocks.json 引用的全部真实掩膜（B0、B0′、R1 块参照）
+        elif kind == "blocks":                                              # all real masks referenced in blocks.json (B0, B0', R1 block references)
             bl = load_blocks()
             us = [u for k in ("b0_tau", "b0_val") for an in G.AN_ORDER for u in bl[k][an]] + \
                  [x for an in G.AN_ORDER for r in bl["r1"][an] for x in (r["uid"], r["ref"])]
             jobs += [("real", u, "bank:" + u) for u in us]
-        elif kind.startswith("gen"):                                        # gen:<目录>:<pv1|zero>
+        elif kind.startswith("gen"):                                        # gen:<directory>:<pv1>|zero>
             d, _, var = arg.rpartition(":"); j, sk = gen_jobs(d, var); jobs += j
-            print(f"{d} {var}：测 {len(j)}，V1–V3 未过（不测） {len(sk)}", flush=True)
+            print(f"{d} {var}: measure {len(j)}, V1–V3 not passed (not assessed) {len(sk)}", flush=True)
     seen = set(); jobs = [j for j in jobs if not ((j[0], j[1]) in seen or seen.add((j[0], j[1])))]
     todo = [j for j in jobs if not meas_path(j[0], j[1]).exists()]
-    if a.reverse:                                                            # 与另一个正序的测量进程从两端相向处理同一队列
+    if a.reverse:                                                            # Processing the same queue bidirectionally from both ends with another forward-measurement process
         todo = todo[::-1]
-    print(f"测量 {len(jobs)} 个，待算 {len(todo)}，进程 {a.workers}", flush=True)
+    print(f"measurement {len(jobs)} items, pending {len(todo)}, process {a.workers}", flush=True)
     t0 = time.monotonic(); n = 0; bad = 0
     with Pool(a.workers, maxtasksperchild=50) as pool:
         for key, msg in pool.imap_unordered(_measure_job, todo, chunksize=1):
-            n += 1; bad += msg not in ("ok", "已有")
+            n += 1; bad += msg not in ("ok", "existing")
             if n % 100 == 0 or n == len(todo):
-                print(f"  {n}/{len(todo)}（{time.monotonic() - t0:.0f}s，未成功 {bad}）", flush=True)
+                print(f"  {n}/{len(todo)} ({time.monotonic() - t0:.0f}s, not successful {bad})", flush=True)
 
 
 def _betti_job(job):
@@ -412,25 +412,25 @@ def _betti_job(job):
         tmp = f.with_suffix(".tmp.npz"); np.savez(tmp, **z); tmp.replace(f)
         return key, "ok"
     except Exception as ex:
-        return key, "异常 " + repr(ex)[:120]
+        return key, "error " + repr(ex)[:120]
 
 
 def cmd_betti(a):
-    """给早于 β1 字段的真实掩膜测量补算 β1（不重跑骨架）：Val 全部与 blocks.json 引用的真实掩膜。"""
+    """Compute β1 for true mask measurements earlier than β1 field (without rerunning skeleton): Val fully referenced from blocks.json true mask."""
     from multiprocessing import Pool
     bl = load_blocks()
     us = [u for an in G.AN_ORDER for u in G.by_anat("Val")[an]] + [u for k in ("b0_tau", "b0_val") for an in G.AN_ORDER for u in bl[k][an]] + \
          [x for an in G.AN_ORDER for r in bl["r1"][an] for x in (r["uid"], r["ref"])]
     jobs = [("real", u, "bank:" + u) for u in dict.fromkeys(us) if meas_path("real", u).exists()]
-    print(f"β1 补算候选 {len(jobs)}", flush=True); n = 0
+    print(f"β1 backup candidate {len(jobs)}", flush=True); n = 0
     with Pool(a.workers) as pool:
         for key, msg in pool.imap_unordered(_betti_job, jobs, chunksize=4):
             n += msg == "ok"
-    print(f"补算 {n}", flush=True)
+    print(f"recompute missing values {n}", flush=True)
 
 
 def cmd_verify_cache(a):
-    """本管线的 kimimaro 骨架（体素化后）与 refcache（eval_masks.py 写的）逐位比较。"""
+    """Compare bit-by-bit the kimimaro skeleton (volumetrically processed) of this pipeline with refcache (as written in eval_masks.py)."""
     va = G.by_anat("Val"); rng = np.random.default_rng(0); res = []
     for an in G.AN_ORDER:
         for u in rng.choice(va[an], min(a.n, len(va[an])), replace=False):
@@ -439,16 +439,16 @@ def cmd_verify_cache(a):
             res.append(dict(uid=str(u), an=an, equal=bool(np.array_equal(sk, ref)), n_ref=int(ref.sum()), n_mine=int(sk.sum())))
             print(res[-1], flush=True)
     (G.OUT / "verify_refcache.json").write_text(json.dumps(res, indent=1))
-    print(f"逐位相同 {sum(r['equal'] for r in res)}/{len(res)}")
+    print(f"bitwise identical {sum(r['equal'] for r in res)}/{len(res)}")
 
 
 # =================================================================================================
-# R1 的子集（编码受 GPU 限制后改定义，见 g0_common.R1_RUNS）与重建（nnunet_v4）
+# Subset of R1 (redefined after GPU limitation, see g0_common.R1_RUNS) and reconstruction (nnunet_v4)
 # =================================================================================================
 def cmd_r1subset(a):
-    """每解剖：有定稿方法编码的 Train 病例（三个来源的并集）里取 n_R1 = min(n_val, 可用数) 例（可用数多于 n_val 时按固定种子
-    无放回随机取）。n_R1 < n_val 的解剖另按固定种子从 Val 随机取 n_R1 例作 R1 块的参照（1-NNA 要求两侧等量）。
-    R1 块的行：B0'（同一批 Train 病例的真实掩膜）、R1（经本方法表示与重建）、G0（前 n_R1 个样本），都对这份参照。"""
+    """For each anatomy: sample n_R1 = min(n_val, available_count) cases (from the union of three sources) with final method coding; if available_count > n_val, use fixed seed
+    Randomly sample without replacement). If n_R1 < n_val, randomly select n_R1 cases from Val with fixed seed to serve as reference for R1 block (1-NNA requires equal quantities on both sides).
+    Row of block R1: B0' (true mask of same batch of train cases), R1 (representation and reconstruction by this method), G0 (first n_R1 samples), all refer to this reference."""
     from build_bank import ANATOMY
     rows = G.r1_rows(); va = G.by_anat("Val"); out = dict(rule=cmd_r1subset.__doc__.strip(), runs=[str(r) for r in G.R1_RUNS],
                                                          by_anat={}, ref={}, source={})
@@ -458,13 +458,13 @@ def cmd_r1subset(a):
         pick = sorted(rng.choice(av, n, replace=False).tolist()) if len(av) > n else av
         out["by_anat"][an] = pick; out["source"].update({u: rows[u][0] for u in pick})
         out["ref"][an] = sorted(rng.choice(va[an], len(pick), replace=False).tolist()) if len(pick) < n else va[an]
-        print(an, "可用", len(av), "取", len(pick), "n_val", n)
+        print(an, "available", len(av), "take", len(pick), "n_val", n)
     (G.OUT / "r1_subset.json").write_text(json.dumps(out, indent=1, ensure_ascii=False))
 
 
 
 def cmd_r1recon(a):
-    """同 experiments/mixed/recon_from_syms.py 的形状层重建（codec_tree → Tree → Support.rasterise → KC），不打分。"""
+    """Same as experiments/mixed/recon_from_syms.py's shape layer reconstruction (codec_tree → Tree → Support.rasterise → KC), no scoring."""
     import torch
     sys.path.insert(0, str(ROOT / "experiments/mixed")); sys.path.insert(0, str(ROOT / "experiments/spectral/scripts"))
     import encode_shape as ES
@@ -477,7 +477,7 @@ def cmd_r1recon(a):
     gen, dec, ck = ES.load_shape(ROOT / FC["shape_readout"]["path"], dev); K = float(ck["K"]); D = ck["latent_dim"]; A = ck["args"]
     codec, stats = load_codec(ROOT / FC["geometry_codec"]["path"], dev)
     GEO = (load_cfg(ROOT / FC["geometry_stream"]["path"], codec), Prior64(codec)); q, fq = 0.1, 0.02
-    rows = {u: r for u, (_, r) in G.r1_rows().items()}                  # 三个来源里全部有定稿编码的 Train 病例
+    rows = {u: r for u, (_, r) in G.r1_rows().items()}                  # Train cases with final code present in all three sources
     od = G.OUT / "r1"; (od / "masks").mkdir(parents=True, exist_ok=True); logf = od / f"recon_s{a.shard:02d}.jsonl"
     todo = [u for i, u in enumerate(sorted(rows)) if i % a.shards == a.shard]
     done = {u for u in todo if (od / "masks" / f"{u}.npz").exists()}
@@ -500,7 +500,7 @@ def cmd_r1recon(a):
                 if tree.n_junc:
                     Zj[:tree.n_junc] = sym[ns:].reshape(tree.n_junc, D) * q
                 sf = torch.as_tensor(z["sym_film"].astype(np.float32), device=dev) * fq
-                P = Sup.rasterise(tree, gen, dec, Zs, Zj, dev, chunk=50_000, film=(sf[0], sf[1])); P = keep_components(P) if P.any() else P   # 分块只影响浮点末位
+                P = Sup.rasterise(tree, gen, dec, Zs, Zj, dev, chunk=50_000, film=(sf[0], sf[1])); P = keep_components(P) if P.any() else P   # Chunking affects only the last digits of floating-point results
                 G.save_mask(od / "masks" / f"{u}.npz", P, spacing=sp)
                 inter = int((P & L).sum()); rec.update(check=chk, dice=2 * inter / max(1, int(P.sum() + L.sum())), vox=int(P.sum()))
             except Exception as ex:
@@ -509,22 +509,22 @@ def cmd_r1recon(a):
 
 
 # =================================================================================================
-# 指标
+# indicator
 # =================================================================================================
 class Store:
-    """测量结果的内存索引：(类, id) → 记录。"""
+    """Memory index of measurement results: (Class, id) → record."""
 
     def __init__(self):
         self.c = {}
 
     def get(self, kind, key):
-        """计算保护对所有条目一致生效：体素数超过 2 × Train 最大前景体素数的，即使早先测过，也按 CMP 失败处理。"""
+        """Protection applies uniformly to all entries: voxels exceeding 2 × maximum foreground voxels in Train are treated as CMP failure even if previously measured."""
         k = (kind, key)
         if k not in self.c:
             p = meas_path(kind, key)
             r = dict(np.load(p, allow_pickle=False)) if p.exists() else None
             if r is not None and "n_vox" in r and int(r["n_vox"]) > vox_limit(anat_of_key(kind, key)):
-                r["ok"] = np.asarray(False); r["reason"] = np.array("体素数超过计算保护（2 × Train 最大前景体素数）")
+                r["ok"] = np.asarray(False); r["reason"] = np.array("Voxel count exceeds computation protection (2 × Train max foreground voxel count)")
             self.c[k] = r
         return self.c[k]
 
@@ -539,7 +539,7 @@ _CL = None
 
 
 def _cd_rows(args):
-    """一组行 i 对列 j 的 CD（_CL：云数组列表，在 fork 前设好）；sym 时只算 j > i 的上三角。"""
+    """A group of row i vs. column j CD (_CL: cloud array list, pre-set before fork); when sym, only count upper triangle where j > i."""
     from scipy.spatial import cKDTree
     rows, cols, sym = args; X = _CL; out = np.full((len(rows), len(cols)), np.nan); tc = {}
     for a_, i in enumerate(rows):
@@ -554,14 +554,14 @@ def _cd_rows(args):
 
 
 def dist_matrix(clouds, rows, cols, workers):
-    """clouds：列表；rows、cols：下标列表 → (len(rows), len(cols)) 的 CD 矩阵（并行，按行分块）。
-    rows == cols 时只算上三角再镜像（CD 对称），对角为 0。"""
+    """clouds: list; rows, cols: index lists → (len(rows), len(cols)) CD matrix (parallel, row-blocked).
+    when rows == cols, only compute the upper triangle and mirror (CD symmetry), diagonal is 0."""
     global _CL
     from multiprocessing import Pool
     sym = list(rows) == list(cols)
     _CL = clouds; D = np.zeros((len(rows), len(cols))); pos = {r: k for k, r in enumerate(rows)}
     order = list(rows)
-    if sym:                                                               # 上三角各行工作量不等：交错分块均衡负载
+    if sym:                                                               # Unequal workload across rows of upper triangle: interleaved blocking for load balancing
         nb = workers * 8; chunks = [(order[k::nb], cols, True) for k in range(nb) if order[k::nb]]
     else:
         blk = max(1, int(math.ceil(len(rows) / (workers * 4)))); chunks = [(order[i:i + blk], cols, False) for i in range(0, len(order), blk)]
@@ -575,9 +575,9 @@ def dist_matrix(clouds, rows, cols, workers):
 
 
 def one_nna(D, lab, valid, rng):
-    """1-NNA（留一最近邻；有限距离并列时随机打破）。lab：0 生成 / 1 参照。
-    生成侧的无效样本（意向生成）计为分类正确、且不作任何样本的近邻候选；参照侧测量失败的样本（不应出现）不计入、也不作候选。
-    → (总准确率, 生成侧, 参照侧)"""
+    """1-NNA (Leave-one-neighbor; random break tie with finite distance). lab: 0 generated / 1 reference.
+    Invalid samples on the generation side (intentional generation) are counted as classification correct and are not considered as neighbors for any sample; samples with measurement failure on the reference side (should not occur) are excluded and not considered as candidates.
+    → (Overall Accuracy, Generated Side, Reference Side)"""
     n = len(lab); D = D.copy(); np.fill_diagonal(D, np.inf); D[:, ~valid] = np.inf
     corr = np.zeros(n, bool); use = valid | (lab == 0)
     for i in range(n):
@@ -592,7 +592,7 @@ def one_nna(D, lab, valid, rng):
 
 
 def one_nna_boot(D, lab, valid, B, seed):
-    """排除同源副本的自助法（GENERATION_PLAN_v1 §3.5）：两侧各有放回重抽，同一原始样本的副本互不作为近邻。→ 95% 区间。"""
+    """Bootstrap method excluding homologous copies (GENERATION_PLAN_v1 §3.5): Independent with replacement from both sides, copies of the same original sample are not considered neighbors → 95% confidence interval."""
     rng = np.random.default_rng(seed); g = np.flatnonzero(lab == 0); r = np.flatnonzero((lab == 1) & valid); vals = []
     for _ in range(B):
         I = np.concatenate([rng.choice(g, len(g)), rng.choice(r, len(r))])
@@ -604,7 +604,7 @@ def one_nna_boot(D, lab, valid, B, seed):
 
 
 def mmd_cov(Dgr, gvalid):
-    """Dgr：(n_gen, n_ref) 的 CD。S1 MMD-match = 参照 → 最近生成的平均；S2 COV = 被某个生成样本选为最近参照的参照占比。"""
+    """Dgr: CD of (n_gen, n_ref). S1 MMD-match = reference → average of most recent generated; S2 COV = proportion of references chosen as the most recent reference by some generated sample."""
     Dv = Dgr[gvalid]
     if not len(Dv):
         return np.nan, 0.0
@@ -617,7 +617,7 @@ def wquant(x, w, q):
 
 
 def wvals(recs, key):
-    """各树的某个量 + 按树等权的权重（每棵树总权重 1）。"""
+    """The quantity of each tree + weighted average weight (equal weight per tree, total weight per tree is 1)."""
     xs, ws = [], []
     for r in recs:
         if r is None or not bool(r["ok"]):
@@ -640,7 +640,7 @@ def morph_M(gen_recs, ref_recs, iqr):
 
 
 def train_iqr(store):
-    """P2 的 IQR：各解剖全部 Train 的按树等权分位（只由 Train 决定）。"""
+    """P2 IQR: IQR of all anatomy trained with tree equal weighting (determined only by Train)."""
     f = G.OUT / "train_iqr.json"
     if f.exists():
         return json.loads(f.read_text())
@@ -659,8 +659,8 @@ def ok_cloud(r, key):
 
 
 class Dists:
-    """一个解剖内全部条目（(类, id)）两两之间的 CD，mm 与形状两种口径，只算一次；无效条目（测量失败或生成侧未过 V1–V3–V2）
-    的行列为 inf。各比较都取它的子块。"""
+    """The CD (mm) and shape protocols for all entries ((class, id)) within an anatomy, calculated only once between every pair; exclude invalid entries (measurement failure or side generation not passing V1–V3–V2)
+    The row count is inf. Each comparison takes its child block."""
 
     def __init__(self, store, items, pre_ok, workers):
         self.items = list(dict.fromkeys(items)); self.ix = {k: i for i, k in enumerate(self.items)}
@@ -682,8 +682,8 @@ class Dists:
 
 
 def compare_sets(store, sets, ref_name, gen_names, an, iqr, dists, B=1000, pre_ok=None):
-    """sets：{名: [(类, id)…]}；ref_name 为参照集；gen_names 各与参照比较 → {名: 指标}。距离取自 dists（Dists）。
-    pre_ok(类, id)：生成样本是否通过 V1–V3–V2（未通过的一律按意向生成记无效）。"""
+    """sets: {name: [(class, id)...]}; ref_name is the reference set; gen_names are compared against the reference → {name: metric}. Distance is taken from dists (Dists).
+    pre_ok(class, id): generate sample whether passes V1–V3–V2 (all failures are recorded as per protocol as invalid)."""
     res = {n: {} for n in gen_names}; R = sets[ref_name]
     for mode in ("mm", "shape"):
         for n in gen_names:
@@ -698,7 +698,7 @@ def compare_sets(store, sets, ref_name, gen_names, an, iqr, dists, B=1000, pre_o
                 gg = dists.sub("mm", Gs, Gs)[np.triu_indices(len(Gs), 1)]; rr = dists.sub("mm", R, R)[np.triu_indices(len(R), 1)]
                 gg, rr = gg[np.isfinite(gg)], rr[np.isfinite(rr)]
                 res[n].update(S1_mmd=mmd, S2_cov=100 * cov, S10_div_ratio=float(gg.mean() / rr.mean()) if len(gg) and len(rr) else np.nan)
-                if B:                                                       # 病例自助区间（两侧各有放回重抽）
+                if B:                                                       # Case self-service interval (bidirectional with replacement resampling)
                     rngb = np.random.default_rng(2); mm_, cv_ = [], []
                     for _ in range(B):
                         gi = rngb.choice(len(Gs), len(Gs)); ri = rngb.choice(len(R), len(R))
@@ -709,7 +709,7 @@ def compare_sets(store, sets, ref_name, gen_names, an, iqr, dists, B=1000, pre_o
     ref_recs = [get(k) for k in R]
     for n in gen_names:
         g_recs = [get(k) for k in sets[n]]
-        res[n]["P2"] = morph_M(g_recs, ref_recs, iqr[an]) if iqr is not None else {"M": np.nan, "pending": "Train 未测完，IQR 未定"}
+        res[n]["P2"] = morph_M(g_recs, ref_recs, iqr[an]) if iqr is not None else {"M": np.nan, "pending": "Training not completed, IQR not determined"}
         if B and iqr is not None:
             rngb = np.random.default_rng(3); Ms = []
             for _ in range(min(B, 200)):
@@ -730,7 +730,7 @@ def compare_sets(store, sets, ref_name, gen_names, an, iqr, dists, B=1000, pre_o
 
 
 def s9_copy(store, set_keys, train_keys, workers, pre_ok=None):
-    """各样本到 Train（该解剖全部 Train）的最近邻 CD（mm 口径）；样本本身在 Train 里时排除自身；无效样本记 NaN（不算复制）。"""
+    """Nearest neighbor CD (mm protocol) from each sample to Train (all anatomy trained); exclude self if sample is in Train; invalid samples recorded as NaN (not counted as copy)."""
     recs = [store.get(*k) if (pre_ok is None or pre_ok(*k)) else None for k in set_keys]; trecs = [store.get("real", u) for u in train_keys]
     cl = [ok_cloud(r, "pc") for r in recs] + [ok_cloud(r, "pc") for r in trecs]
     valid = np.array([c is not None for c in cl]); clouds = [c if c is not None else np.zeros((1, 3)) for c in cl]
@@ -749,8 +749,8 @@ LADDER_N = 20
 
 
 def strat_b0(an, which, used, rng):
-    """按数据集分层的 B0：参照集（which = val / sel_ref）里数据集 D 有 c(D) 例，就取 c(D) 例该数据集的 Train：
-    先取 anchor 子集里该数据集的病例（anchor 本身是按受检者组随机抽的），不够再从该数据集其余 Train（排除 used）按 rng 补。"""
+    """B0 stratified by dataset: in the reference set (which = val / sel_ref) where dataset D has c(D) cases, take c(D) cases from dataset D for Train:
+    First, take the cases from the anchor subset within this dataset (anchor itself is randomly sampled by subject group); if insufficient, supplement from the remaining Train (excluding used) using rng."""
     anc = G.load_subsets()["anchor"][an]; tr = G.train_by_ds(); out = []
     for ds, c in G.strata(an, which):
         a_ = [u for u in anc if G.ds_of(u) == ds]
@@ -760,11 +760,11 @@ def strat_b0(an, which, used, rng):
 
 
 def cmd_blocks(a):
-    """写 blocks.json 与 ladder.json（运行前定死，全部按固定种子）：
-      b0_tau / b0_val[an]  按数据集分层的 B0（strat_b0；b0_tau 排除选 τ 参照集 sel_ref）；
-      r1[an]               R1 块：每个数据集 m(D) = min(有定稿编码的 Train 病例数, Val 中 D 的例数)，按固定种子无放回取病例与同数据集的
-                           Val 参照，并配上该层第 j 个 G0 样本（本解剖内序号 g = 层起点 + j）；
-      ladder[an]           误差阶梯（事后诊断，非预登记）：从 r1[an] 按固定种子取 min(20, 行数) 行。"""
+    """write blocks.json and ladder.json (fixed before running, all using fixed seed):
+      b0_tau / b0_val[an] stratified by dataset (strat_b0; b0_tau excluding reference set sel_ref);
+      r1[an]               R1 block: for each dataset m(D) = min(number of finalized-encoded training cases, number of D cases in Val), sample cases without replacement using fixed seed and same dataset
+                           Reference Val, and pair with the j-th G0 sample at this layer (anatomy index g = layer start + j);
+      ladder[an]           error ladder (post-hoc diagnosis, not pre-registered): take min(20, number of rows) rows from r1[an] with fixed seed."""
     rows = G.r1_rows(); s = G.load_subsets(); out = dict(rule=cmd_blocks.__doc__.strip(), b0_tau={}, b0_val={}, r1={}, ladder={})
     va = G.by_anat("Val")
     for ai, an in enumerate(G.AN_ORDER):
@@ -779,8 +779,8 @@ def cmd_blocks(a):
         out["r1"][an] = blk
         k = min(LADDER_N, len(blk)); pick = sorted(np.random.default_rng([G.SUBSET_SEED, ai, 24]).choice(len(blk), k, replace=False).tolist())
         out["ladder"][an] = [blk[i] for i in pick]
-        print(an, "B0 val", len(out["b0_val"][an]), "R1 块", len(blk), {ds: sum(r["ds"] == ds for r in blk) for ds, _ in G.strata(an, "val")},
-              "阶梯", k, flush=True)
+        print(an, "B0 val", len(out["b0_val"][an]), "R1 block", len(blk), {ds: sum(r["ds"] == ds for r in blk) for ds, _ in G.strata(an, "val")},
+              "ladder", k, flush=True)
     (G.OUT / "blocks.json").write_text(json.dumps(out, indent=1, ensure_ascii=False))
     (G.OUT / "ladder.json").write_text(json.dumps(dict(by_anat={an: [dict(uid=r["uid"], ds=r["ds"]) for r in out["ladder"][an]]
                                                                for an in G.AN_ORDER}), indent=1))
@@ -791,7 +791,7 @@ def load_blocks():
 
 
 def stage_sets(stage, an, sel):
-    """各阶段的集合（全部按数据集分层，两侧各数据集例数相同）。"""
+    """Collection of stages (fully stratified by dataset, equal number of cases on both sides)."""
     s = G.load_subsets(); bl = load_blocks()
     if stage == "tau":
         sets = {"ref": [("real", u) for u in s["sel_ref"][an]], "B0": [("real", u) for u in bl["b0_tau"][an]]}
@@ -808,7 +808,7 @@ def stage_sets(stage, an, sel):
         b = bl["r1"][an]
         return {"ref": [("real", r["ref"]) for r in b], "B0p": [("real", r["uid"]) for r in b], "R1": [("r1", r["uid"]) for r in b],
                 "G0_pv1": [("gen/pv1", f"val_{an}_t{tau:g}_{r['g']:04d}") for r in b]}
-    if stage == "ladder":                                                    # 事后诊断（非预登记）
+    if stage == "ladder":                                                    # Post-hoc diagnosis (non-preregistered)
         b = bl["ladder"][an]
         return {"ref": [("real", r["ref"]) for r in b], "B0": [("real", r["uid"]) for r in b], "R1": [("r1", r["uid"]) for r in b],
                 "G0_TG": [("gen/pv1", f"condTG_{an}_t{tau:g}_{i:04d}") for i in range(len(b))],
@@ -818,8 +818,8 @@ def stage_sets(stage, an, sel):
 
 
 def gen_records(gen_dir):
-    """逐样本记录（同一 sid 取最后一行：出错后重跑的行在后）。早于 V3 预检的版本没有 tube_ext_mm，由诊断里的锚点补算
-    （K = 3：管腔半径 r = R / 3；与 gen_g0.reconstruct 同式）。"""
+    """Record sample by sample (for the same sid, take the last row: rows from re-runs appear later). Versions before V3 lacked tube_ext_mm, calculated from anchor points in diagnosis
+    (K = 3: lumen radius r = R / 3; same as gen_g0.reconstruct)."""
     out = {}
     for f in sorted(glob.glob(str(Path(gen_dir) / "samples_s*.jsonl"))):
         for l in open(f):
@@ -835,12 +835,12 @@ def gen_records(gen_dir):
 
 
 def validity_cascade(store, kind, keys, gen_rec, lim, tau_cc):
-    """S6 逐级有效率（累积）：V1 有限且拓扑闭合 → V2 非空 → V3 包围盒 ≤ 1.5 × Train 最大值且未裁 → V4 水密且边流形
-    → V5 最大分量占比 ≥ τ_cc（R1 的 p5）→ V6 CMP 成功且分支数 ≥ 3。真实与 R1 样本的 V1 / V3 按定义恒过。"""
+    """S6 Hierarchical efficiency (cumulative): V1 finite and topologically closed → V2 non-empty → V3 bounding box ≤ 1.5 × Train maximum and not clipped → V4 watertight and edge manifold
+    → V5 maximum component proportion ≥ τ_cc (R1's p5) → V6 CMP successful and branch count ≥ 3. True and R1 sample's V1/V3 defined to always pass."""
     lv = np.zeros((len(keys), 6), bool)
     for i, key in enumerate(keys):
         r = store.get(kind, key)
-        if kind.startswith("gen"):                                     # 顺序 V1 → V3 → V2（见 validity_pre）
+        if kind.startswith("gen"):                                     # Order V1 → V3 → V2 (see validity_pre)
             pre = validity_pre(gen_rec[key], lim, kind.split("/")[1]); v = [pre["V1"], pre["V3"], pre["V2"]]
         else:
             v = [True, True, r is not None and bool(r["nonempty"])]
@@ -863,7 +863,7 @@ def ds_of_item(kind, key, grec):
 
 
 def balance_by_ds(gen, ref, grec):
-    """两侧按数据集对齐：每个数据集各取前 min(两侧例数) 个（保持原顺序）。"""
+    """Align both sides by dataset: take the first min(number_of_cases_on_both_sides) cases from each dataset (maintain original order)."""
     out_g, out_r = [], []
     for ds in dict.fromkeys(ds_of_item(*k, grec) for k in ref):
         g_ = [k for k in gen if ds_of_item(*k, grec) == ds]; r_ = [k for k in ref if ds_of_item(*k, grec) == ds]
@@ -891,16 +891,16 @@ def gen_diag(keys, grec, stage):
 
 
 def cmd_metrics(a):
-    """--stage tau：各 τ 的 G0 与 B0 对 Train 参照集（sel_ref）；
-    val：G0（主口径 pv1 / 置零 zero）、B0 对 Val；R1 块（B0′、R1、G0 前 n_R1 个，对同数据集同例数的 Val 子集）；S9；
-         各向异性 > 3 的病例（作供体或参照）去掉后的敏感性；Val 中例数 ≥ 20 的数据集逐个的 P1a / P1b（描述）；
-    ladder（事后诊断，非预登记）：误差阶梯 B0 → R1 → G0|TG → G0|T → G0，并给逐例配对 CD（同一坐标系，不去质心）。
-    全部比较两侧按数据集分层、各数据集例数相同（协调者 2026-10-01 15:16）。"""
+    """--stage tau: G0 and B0 for each τ against Train reference set (sel_ref);
+    val: G0 (pv1 or zero codes) and B0 vs. Val. The R1 block compares B0′, R1 and the first n_R1 G0 samples with a Val subset matched by dataset and count. S9;
+         Sensitivity after removing cases with anisotropy > 3 (as donor or reference); P1a/P1b (description) for each dataset where Val case count ≥ 20;
+    ladder (post-diagnosis, non-pre-registration): error ladder B0 → R1 → G0|TG → G0|T → G0, and assign per case CD (same coordinate system, no centroid).
+    Comprehensive comparison of bilateral sides stratified by dataset, equal number of cases per dataset (Coordinator 2026-10-01 15:16)."""
     store = Store(); lim = train_max_ext(); out = {}
     tr_all = [u for an_ in G.AN_ORDER for u in G.by_anat("Train")[an_]]
     have_iqr = (G.OUT / "train_iqr.json").exists() or all(meas_path("real", u).exists() for u in tr_all)
     if not have_iqr and a.stage != "tau":
-        raise SystemExit("Train 尚未全部测完：P2 的 IQR 与 S9 的训练集一侧都需要它")
+        raise SystemExit("Training not fully completed: P2’s IQR and S9’s training set side both require it")
     iqr = train_iqr(store) if have_iqr else None
     sel = json.loads((G.OUT / "tau_select.json").read_text()) if a.stage in ("val", "ladder") else None
     tr = G.by_anat("Train"); grec = {}
@@ -919,13 +919,13 @@ def cmd_metrics(a):
         s1 = stage_sets("val_r1", an, sel) if a.stage == "val" else None
         items = [k for v in sets.values() for k in v] + ([k for v in s1.values() for k in v] if s1 else [])
         dists = Dists(store, items, pre_ok, a.workers)
-        tau_cc = 0.0                                                         # V5 的阈：该解剖 R1 块最大分量占比的 p5
+        tau_cc = 0.0                                                         # V5 threshold: the p5 of the maximum component proportion in anatomy R1 block
         if a.stage in ("val", "ladder"):
             fr = [float(store.get("r1", r["uid"])["largest_frac"]) for r in bl["r1"][an]
                   if store.get("r1", r["uid"]) is not None and "largest_frac" in store.get("r1", r["uid"])]
             tau_cc = float(np.percentile(fr, 5)) if fr else 0.0
         res = compare_sets(store, sets, "ref", gnames, an, iqr, dists, B=a.boot, pre_ok=pre_ok)
-        for n in gnames:                                                     # S6 与生成诊断
+        for n in gnames:                                                     # S6 and diagnostic generation
             kind = sets[n][0][0]; keys = [k for _, k in sets[n]]
             res[n]["S6"] = validity_cascade(store, kind, keys, grec, lim, tau_cc)
             if kind.startswith("gen"):
@@ -935,7 +935,7 @@ def cmd_metrics(a):
             for n in ("B0p", "R1"):
                 rb[n]["S6"] = validity_cascade(store, s1[n][0][0], [k for _, k in s1[n]], grec, lim, tau_cc)
             res["_r1block"] = dict(n=len(s1["ref"]), ref_is_full_val=len(s1["ref"]) == len(sets["ref"]), **rb)
-            # 各向异性 > 3：作供体（生成样本的体素间距取自供体）或参照时去掉，按数据集重新对齐两侧
+            # Anisotropy > 3: remove donor (voxel spacing of generated sample taken from donor) or reference, realign both sides by dataset
             hi = lambda k: (lambda sp: sp is not None and G.aniso(sp) > 3.0)(spacing_of(*k, grec))
             if any(hi(k) for v in sets.values() for k in v):
                 sens = {}
@@ -944,7 +944,7 @@ def cmd_metrics(a):
                     rr_ = compare_sets(store, {"ref": r_, n: g_}, "ref", [n], an, iqr, dists, B=200, pre_ok=pre_ok)[n]
                     sens[n] = dict(n=len(r_), P1a=rr_["P1a"]["acc"], P1b=rr_["P1b"]["acc"], M=rr_["P2"]["M"], S1_mmd=rr_["S1_mmd"])
                 res["_aniso_gt3_excluded"] = sens
-            # 逐数据集（Val 中 ≥ 20 例的，描述）
+            # Per dataset (Val with ≥20 cases, description)
             per = {}
             for ds, c in G.strata(an, "val"):
                 if c < 20:
@@ -955,7 +955,7 @@ def cmd_metrics(a):
                     rr_ = compare_sets(store, {"ref": r_, n: g_}, "ref", [n], an, None, dists, B=0, pre_ok=pre_ok)[n]
                     per[ds][n] = dict(P1a=rr_["P1a"]["acc"], P1b=rr_["P1b"]["acc"], S1_mmd=rr_["S1_mmd"], S2_cov=rr_["S2_cov"])
             res["_per_dataset"] = per
-            # S9：到 Train 最近邻；τ_copy = R1 块往返 CD 的 p95
+            # S9: nearest neighbor to Train; τ_copy = p95 of round-trip CD of block R1
             sets9 = dict(sets, R1=s1["R1"]); names = ["G0_pv1", "G0_zero", "ref", "B0", "R1"]
             dtr = {n: s9_copy(store, sets9[n], tr[an], a.workers, pre_ok) for n in names}
             rt = []
@@ -969,7 +969,7 @@ def cmd_metrics(a):
                 tgt = res["_r1block"]["R1"] if n == "R1" else res.setdefault(n, {})
                 tgt["S9"] = dict(copy_rate=float(100 * np.mean(np.where(np.isfinite(d), d <= tcopy, False))), n_measured=int(len(dd)),
                                  dtr_q=[float(q) for q in np.percentile(dd, [5, 25, 50, 75, 95])] if len(dd) else None)
-        if a.stage == "ladder":                                              # 逐例配对：同一坐标系（不去质心）的 CD，mm
+        if a.stage == "ladder":                                              # Per-case pairing: same coordinate system (without centroiding) CD, mm
             pair = {}
             for n, kind in (("R1", "r1"), ("G0_TG", "gen/pv1"), ("G0_T", "gen/pv1")):
                 v = []
@@ -989,7 +989,7 @@ def cmd_metrics(a):
 
 
 def grid_shift(sid, grec):
-    """生成样本的点云坐标在它自身网格里（网格原点 = 供体坐标系体素 grid_lo）；配对比较时平移回供体（= 条件病例）坐标系，mm。"""
+    """Generated point cloud coordinates are in their own grid (grid origin = donor coordinate system voxel grid_lo); during pairwise comparison, translated back to donor (=conditional case) coordinate system, mm."""
     r = grec[sid]; return np.asarray(r["grid_lo"], np.float64) * np.asarray(r["spacing"], np.float64)
 
 
@@ -1013,10 +1013,10 @@ def short(res):
 
 
 def cmd_select_tau(a):
-    """规则（运行前写定）：主键 = 各解剖 |P1a − 50| 的等权平均（小者优）；并列（差 < 1e-9）依次比 |P1b − 50|、M；仍并列取 τ = 1。
-    只读 Train 参照集上的结果（metrics_tau.json），不看 Val。M 只在前两键并列时需要（届时须 Train 全部测完）。"""
+    """Rule (defined before execution): primary key = each anatomy |P1a − 50| equal-weight average (smaller preferred); tie (difference < 1e-9) sequentially compared |P1b − 50|, M; still parallel take τ = 1.
+    Read only the results (metrics_tau.json) from the Train reference set, not from Val. M is only needed when the first two keys are tied (at that point, all Train evaluations must be complete)."""
     m = json.loads((G.OUT / "metrics_tau.json").read_text()); tab = {}; ans = [an for an in G.AN_ORDER if an in m]
-    assert len(ans) == len(G.AN_ORDER), f"metrics_tau 缺解剖：{set(G.AN_ORDER) - set(ans)}"
+    assert len(ans) == len(G.AN_ORDER), f"metrics_tau missing anatomy: {set(G.AN_ORDER) - set(ans)}"
     for t in G.TAUS:
         n = f"G0_t{t:g}"
         tab[t] = dict(p1a=float(np.mean([abs(m[an][n]["P1a"]["acc"] - 50) for an in ans])),
@@ -1031,10 +1031,10 @@ def cmd_select_tau(a):
         best_b = min(r9(tab[t]["p1b"]) for t in c1); c1 = [t for t in c1 if r9(tab[t]["p1b"]) == best_b]; decided_by = "P1b"
     if len(c1) > 1:
         if any(not np.isfinite(tab[t]["M"]) for t in c1):
-            raise SystemExit(f"P1a、P1b 在 τ ∈ {c1} 间并列，需要 M：等 Train 全部测完后重跑 metrics --stage tau")
+            raise SystemExit(f"P1a, P1b at τ ∈ {c1} Parallel branches, need M: re-run metrics --stage tau after all Train is completed")
         best_m = min(r9(tab[t]["M"]) for t in c1); c1 = [t for t in c1 if r9(tab[t]["M"]) == best_m]; decided_by = "M"
     if len(c1) > 1:
-        c1 = [max(c1)]; decided_by = "默认 τ = 1（全部并列）" if 1.0 in c1 else decided_by
+        c1 = [max(c1)]; decided_by = "Default τ = 1 (all in parallel)" if 1.0 in c1 else decided_by
     best = c1[0]
     out = dict(tau=best, decided_by=decided_by, rule=cmd_select_tau.__doc__.strip(), table={str(t): v for t, v in tab.items()},
                B0_sel={an: dict(P1a=m[an]["B0"]["P1a"]["acc"], P1b=m[an]["B0"]["P1b"]["acc"], M=m[an]["B0"]["P2"]["M"]) for an in ans})
@@ -1043,13 +1043,13 @@ def cmd_select_tau(a):
 
 
 # =================================================================================================
-# 表示层诊断（不经掩膜）：拓扑与按深度的分支几何，生成 vs 真实 Train（锚点子集）
+# Diagnostic layer (without mask): topology and depth-based branch geometry, generated vs. real Train (anchor subset)
 # =================================================================================================
 DEPTH_BINS = ((0, 0), (1, 1), (2, 3), (4, 7), (8, 10 ** 9))
 
 
 def branch_geom(curve, rprof, deg, rdeg, basis):
-    """逐分支：中心线长度（32 点折线，mm）与平均半径（mm），与 ctx_entropy.GeoFeat 同算法。"""
+    """Per branch: centerline length (32-point polyline, mm) and average radius (mm), same algorithm as ctx_entropy.GeoFeat."""
     sys.path.insert(0, str(ROOT / "experiments/spectral/scripts"))
     from curve_basis import design
     t = np.linspace(0.0, 1.0, 32); Ac, Ar = design(t, deg, basis), design(t, rdeg, basis); nb = len(curve)
@@ -1068,8 +1068,8 @@ def depth_of(par):
 
 
 def cmd_repstats(a):
-    """拓扑（分支数、深度、叶比例、根的子分支数）与按深度分箱的分支长度 / 平均半径：G0（采样的表示，几何为编解码器解码值）
-    对 Train 锚点子集的真实表示（os2s2，未压缩）。W1 按 Train 侧的 IQR 归一。只读 Train 与生成产物。"""
+    """Topology (branch count, depth, leaf proportion, root child branch count) and depth-binned branch lengths / average radius: G0 (sampled representation, geometry from codec decoded values)
+    Real representation of the Train anchor subset (os2s2, uncompressed). W1 normalized by Train-side IQR. Read-only: Train and generated output."""
     from scipy.stats import wasserstein_distance
     sys.path.insert(0, str(ROOT / "experiments/mixed"))
     from common import load_rep
@@ -1118,7 +1118,7 @@ def cmd_repstats(a):
 
 
 # =================================================================================================
-# 汇总与图
+# Summary and Diagram
 # =================================================================================================
 def fmt(v, d=1):
     return "—" if v is None or (isinstance(v, float) and not np.isfinite(v)) else f"{v:.{d}f}"
@@ -1137,33 +1137,33 @@ def cmd_summary(a):
     lad = json.loads((G.OUT / "metrics_ladder.json").read_text()) if (G.OUT / "metrics_ladder.json").exists() else None
     rs = json.loads((G.OUT / "repstats.json").read_text()) if (G.OUT / "repstats.json").exists() else None
     rows = ("B0", "G0_pv1", "G0_zero"); rrows = ("B0p", "R1", "G0_pv1")
-    zh = dict(B0="B0 真实（Train，分层）", R1="R1 本方法重建", B0p="B0′ 真实", G0_pv1="**G0 主口径**",
-              G0_zero="G0 分叉码 / FiLM 置零", G0_TG="G0｜真实拓扑 + 几何", G0_T="G0｜真实拓扑")
-    H = "| 行 | P1a | P1b | M | S1 | S2 | S6 | S9 | S10 距离比 | S10 拓扑 | 测得分支数中位 |"
+    zh = dict(B0="B0 Real (Train, Stratified)", R1="R1 HiBranch reconstruction", B0p="B0′ real", G0_pv1="**G0 Main protocol**",
+              G0_zero="G0 branch code / FiLM zero", G0_TG="G0|true topology + geometry", G0_T="G0|True topology")
+    H = "| row | P1a | P1b | M | S1 | S2 | S6 | S9 | S10 distance ratio | S10 topology | median branch count |"
 
     def row_md(x, label):
         s6 = "/".join(fmt(v, 0) for v in x["S6"].values()) if "S6" in x else "—"
         return (f"| {label} | {fmt(x['P1a']['acc'])}{_ci(x['P1a'])} | {fmt(x['P1b']['acc'])}{_ci(x['P1b'])} | {fmt(x['P2']['M'], 3)} | "
                 f"{fmt(x['S1_mmd'], 2)} | {fmt(x['S2_cov'])} | {s6} | {fmt(x['S9']['copy_rate']) if 'S9' in x else '—'} | "
                 f"{fmt(x['S10_div_ratio'], 2)} | {fmt(x['S10_unique_topo'])} | {fmt(x['n_branch_median'], 0)} |")
-    L = ["# G0 无条件生成第 0 关（EXPERIMENT_LOG §82.42.1）：Val 参照集上的结果", "",
-         f"- 选定 τ = {sel['tau']:g}（只用 Train 参照集选，由 {sel.get('decided_by', '—')} 决定；规则见 tau_select.json）。证据等级 4（Val、单 seed、开发评估），措辞为初步观察。",
-         "- 生成：`experiments/repr/gen_g0.py`；测量与指标：`experiments/repr/gen_eval.py`。网格 = 样本自身 K=3 支撑包围盒外扩 8 体素（只从供体取体素间距与根位姿）；"
-         "全部比较按数据集分层（两侧各数据集例数相同）。",
-         "- P1a / P1b：1-NNA（%，理想 50；方括号为排除同源副本的病例自助 95% 区间）；M：形态分（7 个量的 W1/IQR 均值，越小越像）；"
-         "S1：MMD-match（mm）；S2：COV（%）；S6：逐级累积有效率（%，顺序 V1→V3→V2→V4→V5→V6，末项 = 全部通过）；"
-         "S9：到 Train 最近邻 CD ≤ τ_copy 的比例（%）；S10：集内成对距离之比、互不同构拓扑占比（%）。",
-         "- 脑动脉与肠系膜标「只生成树」：第 0 关不生成环，而这两类参照掩膜的 β1 中位为 93、58。", "",
-         "## τ 选择（Train 参照集 sel_ref）", "",
-         "| τ | 平均 abs(P1a − 50) | 平均 abs(P1b − 50) | 平均 M（选定后补算，未用于选择） |", "|---|---|---|---|"]
+    L = ["# G0 unconditional generation of Stage 0 (EXPERIMENT_LOG §82.42.1): Results on Val reference set", "",
+         f"- select τ = {sel['tau']:g}(Selection of training reference set only by Train {sel.get('decided_by', '—')} Determine; rules see tau_select.json). Evidence level 4 (Val, single seed, development assessment), phrased as preliminary observation.",
+         "Generation: experiments/repr/gen_g0.py; Measurement & metrics: experiments/repr/gen_eval.py. Grid = sample itself, K=3, support bounding box expanded by 8 voxels (voxel spacing and root pose only from donor); "
+         "All comparisons stratified by dataset (equal number of cases on each side).",
+         "- P1a / P1b: 1-NNA (%; ideal 50; brackets denote bootstrap 95% interval excluding homologous copies); M: morphology score (7-point W1/IQR mean, lower is more similar); "
+         "S1: MMD-match (mm); S2: COV (%); S6: stepwise cumulative effectiveness (%, order V1→V3→V2→V4→V5→V6, final term = all passed); "
+         "S9: Percentage of samples within Train with nearest-neighbor CD ≤ τ_copy; S10: Ratio of pairwise distances within set, percentage of mutually non-isomorphic topologies (%).",
+         "- Cerebral arteries and mesenteric arteries labeled ’generate only tree’: Level 0 does not generate loops, and the β1 medians of these reference masks are 93, 58.", "",
+         "## τ selection (Train reference set sel_ref)", "",
+         "| τ | average abs(P1a − 50) | average abs(P1b − 50) | Average M (recalculated after selection, not used in selection) |", "|---|---|---|---|"]
     mw = json.loads((G.OUT / "metrics_tau_withM.json").read_text()) if (G.OUT / "metrics_tau_withM.json").exists() else None
     for t, v in sel["table"].items():
         mm = float(np.mean([mw[an][f"G0_t{float(t):g}"]["P2"]["M"] for an in mw])) if mw and len(mw) == len(G.AN_ORDER) else np.nan
         L.append(f"| {float(t):g} | {fmt(v['p1a'], 2)} | {fmt(v['p1b'], 2)} | {fmt(mm, 3)} |")
     if mw:
-        L += ["", "B0（Train 分层子集对 sel_ref）：" + "，".join(f"{an} P1a {fmt(mw[an]['B0']['P1a']['acc'])}、M {fmt(mw[an]['B0']['P2']['M'], 3)}" for an in G.AN_ORDER if an in mw) + "。"]
+        L += ["", "B0 (Train stratified subset sel_ref): " + ", ".join(f"{an} P1a {fmt(mw[an]['B0']['P1a']['acc'])}, M {fmt(mw[an]['B0']['P2']['M'], 3)}" for an in G.AN_ORDER if an in mw) + "."]
     ans = [an for an in G.AN_ORDER if an in m]
-    L += ["", "## 各解剖等权平均（Val）", "", "| 行 | P1a | P1b | M | S1 | S2 | S6 全部通过 |", "|---|---|---|---|---|---|---|"]
+    L += ["", "Anatomy equal-weight average (Val)", "", "| row | P1a | P1b | M | S1 | S2 | S6 entirely passes through |", "|---|---|---|---|---|---|---|"]
     for n in rows:
         av = lambda f: float(np.nanmean([f(m[an][n]) for an in ans]))
         L.append(f"| {zh[n]} | {fmt(av(lambda x: x['P1a']['acc']))} | {fmt(av(lambda x: x['P1b']['acc']))} | {fmt(av(lambda x: x['P2']['M']), 3)} | "
@@ -1171,57 +1171,57 @@ def cmd_summary(a):
     for n in rrows:
         av = lambda f: float(np.nanmean([f(m[an]["_r1block"][n]) for an in ans]))
         s6 = fmt(av(lambda x: list(x["S6"].values())[-1])) if all("S6" in m[a_]["_r1block"][n] for a_ in ans) else "—"
-        L.append(f"| {zh[n]}（R1 块{'，前 n_R1 个' if n == 'G0_pv1' else ''}） | {fmt(av(lambda x: x['P1a']['acc']))} | {fmt(av(lambda x: x['P1b']['acc']))} | "
+        L.append(f"| {zh[n]}(R1 block{', front n_R1 nodes' if n == 'G0_pv1' else ''}) | {fmt(av(lambda x: x['P1a']['acc']))} | {fmt(av(lambda x: x['P1b']['acc']))} | "
                  f"{fmt(av(lambda x: x['P2']['M']), 3)} | {fmt(av(lambda x: x['S1_mmd']), 2)} | {fmt(av(lambda x: x['S2_cov']))} | {s6} |")
-    L += ["", "## β1（环数）单列：与 R1 比（不与参照掩膜比；第 0 关不生成环）", "",
-          "| 解剖 | G0 主口径 β1 中位 [p10, p90] | R1 块 β1 | B0′（R1 块真实）β1 | Val 参照 β1 |", "|---|---|---|---|---|"]
+    L += ["", "β1 (rings): ratio with R1 (not with reference mask; no rings generated at stage 0)", "",
+          "| anatomy | G0 main protocol β1 median [p10, p90] | R1 block β1 | B0′ (R1 block real) β1 | Val references β1 |", "|---|---|---|---|---|"]
     for an in ans:
         r = m[an]; rb = r["_r1block"]
-        L.append(f"| {an}{'（只生成树）' if r['_meta'].get('tree_only') else ''} | {_q(r['G0_pv1'].get('b1_q'))} | {_q(rb['R1'].get('b1_q'))} | "
+        L.append(f"| {an}{'(Generate only tree)' if r['_meta'].get('tree_only') else ''} | {_q(r['G0_pv1'].get('b1_q'))} | {_q(rb['R1'].get('b1_q'))} | "
                  f"{_q(rb['B0p'].get('b1_q'))} | {_q(r['G0_pv1'].get('b1_q_ref'))} |")
     for an in ans:
         r = m[an]; meta = r["_meta"]; rb = r["_r1block"]
-        L += ["", f"## {G.AN_ZH[an]}（{an}）：n = {meta['n_ref']}" + ("（< 50：照 GENERATION_PLAN_v1 §4.4 只作描述，不下生成结论）" if meta["small"] else "")
-              + ("；只生成树" if meta.get("tree_only") else ""), "", H, "|---|---|---|---|---|---|---|---|---|---|---|"]
+        L += ["", f"## {G.AN_ZH[an]} ({an}): n = {meta['n_ref']}" + ("(< 50: Describe according to GENERATION_PLAN_v1 §4.4, without drawing generation conclusions)" if meta["small"] else "")
+              + ("; generated trees only" if meta.get("tree_only") else ""), "", H, "|---|---|---|---|---|---|---|---|---|---|---|"]
         for n in rows:
             L.append(row_md(r[n], zh[n]))
         for n in rrows:
-            L.append(row_md(rb[n], f"{zh[n]}（R1 块，n = {rb['n']}）"))
-        L += ["", f"参照（Val）测得分支数中位 {fmt(r['B0']['n_branch_median_ref'], 0)}；τ_copy = {fmt(r['_s9']['tau_copy'], 2)} mm（R1 块往返 CD 的 p95，"
-              f"往返中位 {fmt(r['_s9']['roundtrip_median'], 2)} mm，n = {r['_s9']['n_roundtrip']}）；Val → Train 复制率（对照）{fmt(r['ref']['S9']['copy_rate'])}%；"
-              f"到 Train 最近邻 CD 的 p5 / p50 / p95：G0 {'/'.join(fmt(v, 1) for v in (r['G0_pv1']['S9']['dtr_q'] or [np.nan] * 5)[::2])}，"
-              f"Val {'/'.join(fmt(v, 1) for v in (r['ref']['S9']['dtr_q'] or [np.nan] * 5)[::2])} mm。", ""]
+            L.append(row_md(rb[n], f"{zh[n]}(R1 block, n = {rb['n']})"))
+        L += ["", f"Median branch count measured by (Val) {fmt(r['B0']['n_branch_median_ref'], 0)}; τ_copy = {fmt(r['_s9']['tau_copy'], 2)} mm (R1 block round-trip CD p95), "
+              f"median round trip {fmt(r['_s9']['roundtrip_median'], 2)} mm, n = {r['_s9']['n_roundtrip']}); Val → Train Replication Rate (control){fmt(r['ref']['S9']['copy_rate'])}%; "
+              f"p5 / p50 / p95 to nearest CD of Train: G0 {'/'.join(fmt(v, 1) for v in (r['G0_pv1']['S9']['dtr_q'] or [np.nan] * 5)[::2])}, "
+              f"Val {'/'.join(fmt(v, 1) for v in (r['ref']['S9']['dtr_q'] or [np.nan] * 5)[::2])} mm.", ""]
         if "_aniso_gt3_excluded" in r:
             x = r["_aniso_gt3_excluded"]
-            L += [f"各向异性 > 3 的病例（作供体或参照）去掉后（n = {x['G0_pv1']['n']}）：G0 P1a {fmt(x['G0_pv1']['P1a'])}、P1b {fmt(x['G0_pv1']['P1b'])}、"
-                  f"M {fmt(x['G0_pv1']['M'], 3)}；B0 P1a {fmt(x['B0']['P1a'])}、M {fmt(x['B0']['M'], 3)}。", ""]
+            L += [f"Cases with anisotropy > 3 (as donor or reference) removed (n = {x['G0_pv1']['n']}): G0 P1a {fmt(x['G0_pv1']['P1a'])}, P1b {fmt(x['G0_pv1']['P1b'])}, "
+                  f"M {fmt(x['G0_pv1']['M'], 3)}; B0 P1a {fmt(x['B0']['P1a'])}, M {fmt(x['B0']['M'], 3)}.", ""]
         if r.get("_per_dataset"):
-            L += ["| 数据集（Val ≥ 20 例） | n | G0 P1a | G0 P1b | G0 S1 | B0 P1a | B0 S1 |", "|---|---|---|---|---|---|---|"]
+            L += ["| Dataset (Val ≥ 20 cases) | n | G0 P1a | G0 P1b | G0 S1 | B0 P1a | B0 S1 |", "|---|---|---|---|---|---|---|"]
             for ds, x in r["_per_dataset"].items():
                 L.append(f"| {ds} | {x['n']} | {fmt(x['G0_pv1']['P1a'])} | {fmt(x['G0_pv1']['P1b'])} | {fmt(x['G0_pv1']['S1_mmd'], 2)} | "
                          f"{fmt(x['B0']['P1a'])} | {fmt(x['B0']['S1_mmd'], 2)} |")
             L.append("")
-        L += ["| 形态量 W1 / IQR | " + " | ".join(K7_ZH[k] for k in K7) + " |", "|---|" + "---|" * len(K7)]
+        L += ["| Morphology quantity W1 / IQR| " + " | ".join(K7_ZH[k] for k in K7) + " |", "|---|" + "---|" * len(K7)]
         for n in rows:
             L.append(f"| {zh[n]} | " + " | ".join(fmt(r[n]["P2"][k], 2) for k in K7) + " |")
         for n in ("B0p", "R1"):
-            L.append(f"| {zh[n]}（R1 块） | " + " | ".join(fmt(rb[n]["P2"][k], 2) for k in K7) + " |")
+            L.append(f"| {zh[n]}(R1 block)| " + " | ".join(fmt(rb[n]["P2"][k], 2) for k in K7) + " |")
         gd = r["G0_pv1"].get("gen_diag", {})
-        L += ["", f"G0 生成诊断：拒绝率 {fmt(100 * gd.get('reject_rate', np.nan), 2)}%（每棵接受的树平均重抽 {fmt(gd.get('mean_rejects_per_tree'), 3)} 次），"
-              f"采样分支数中位 {fmt(gd.get('nb_median'), 0)}（p10–p90 {fmt((gd.get('nb_q') or [np.nan] * 4)[0], 0)}–{fmt((gd.get('nb_q') or [np.nan] * 4)[3], 0)}），"
-              f"单分支树 {fmt(gd.get('single_branch_frac'))}%，采样拓扑互不相同 {fmt(gd.get('unique_sampled_topo'))}%，"
-              f"几何失控未光栅化 {fmt(gd.get('skip_recon'))}%，锚点出供体裁剪框的比例中位 {fmt(100 * gd.get('frac_anchor_outside_donor_median', np.nan))}%，"
-              f"自回归均值落到符号支撑外的样本 {fmt(gd.get('ar_mean_outside_support'))}%。"]
+        L += ["", f"G0 Diagnosis Generation: Rejection Rate {fmt(100 * gd.get('reject_rate', np.nan), 2)}% (average bootstrap weight per accepted tree) {fmt(gd.get('mean_rejects_per_tree'), 3)} ), "
+              f"median number of sampled branches {fmt(gd.get('nb_median'), 0)} (p10–p90 {fmt((gd.get('nb_q') or [np.nan] * 4)[0], 0)}–{fmt((gd.get('nb_q') or [np.nan] * 4)[3], 0)}), "
+              f"single-branch tree {fmt(gd.get('single_branch_frac'))}%, sampling topology differs {fmt(gd.get('unique_sampled_topo'))}%, "
+              f"Geometry instability not rasterized {fmt(gd.get('skip_recon'))}%, median ratio of anchor to donor clipping box {fmt(100 * gd.get('frac_anchor_outside_donor_median', np.nan))}%, "
+              f"Autoregressive mean falls outside symbol support in sample {fmt(gd.get('ar_mean_outside_support'))}%."]
     if lad:
-        L += ["", "## 误差阶梯（事后诊断，非预登记）：R1 块中按固定种子取的 n = min(20, 行数) 例；参照为同数据集的 Val", "",
-              "| 解剖 | 行 | P1a | P1b | M | S1 | 逐例配对 CD 中位（mm，同一坐标系） |", "|---|---|---|---|---|---|---|"]
+        L += ["", "Error ladder (post-hoc diagnosis, not pre-registered): R1 block, n = min(20, rows) cases taken with fixed seed; reference is from the same dataset’s Val", "",
+              "| anatomy | row | P1a | P1b | M | S1 | Per-case pairing CD median (mm, same coordinate system) |", "|---|---|---|---|---|---|---|"]
         for an in [x for x in G.AN_ORDER if x in lad]:
             for n in ("B0", "R1", "G0_TG", "G0_T", "G0_pv1"):
                 x = lad[an][n]; pc = lad[an]["_paired"].get(n, {}).get("cd_median")
                 L.append(f"| {an} | {zh[n]} | {fmt(x['P1a']['acc'])} | {fmt(x['P1b']['acc'])} | {fmt(x['P2']['M'], 3)} | {fmt(x['S1_mmd'], 2)} | {fmt(pc, 2)} |")
     if rs:
-        L += ["", "## 表示层诊断（不经掩膜）：G0 采样的表示 vs Train 锚点子集的真实表示", "",
-              "| 解剖 | 分支数中位 真实 / G0 | 最大深度中位 真实 / G0 | 根的子分支数中位 真实 / G0 | 分支长 W1/IQR（深度 0 / 1 / 2–3） | 半径 W1/IQR（深度 0 / 1 / 2–3） |",
+        L += ["", "Layer-wise diagnosis (without mask): G0-sampled representation vs. true representation of train anchor subset", "",
+              "| anatomy | median branch number real / G0 | Median depth real / G0 | median number of root branch offspring real / G0 | branch length W1/IQR (depth 0 / 1 / 2–3) | Radius W1/IQR (depth 0 / 1 / 2–3) |",
               "|---|---|---|---|---|---|"]
         for an in [x for x in G.AN_ORDER if x in rs]:
             t = rs[an]["topo"]; g = rs[an]["geom"]; ks = list(g)[:3]
@@ -1235,7 +1235,7 @@ def cmd_summary(a):
 
 
 def cmd_figs(a):
-    """每解剖：上排生成样例、下排真实（Val）样例，掩膜沿 y 轴（前后向）的最大强度投影，按体素间距保持物理比例。"""
+    """For each anatomy: generate example on top row, real (Val) example on bottom row; mask intensity projection along y-axis (anterior-posterior), maintain physical proportion according to voxel spacing."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -1246,7 +1246,7 @@ def cmd_figs(a):
     sel = json.loads((G.OUT / "tau_select.json").read_text()) if a.stage == "val" else None
     va = G.by_anat("Val"); fd = G.OUT / "figs" / a.stage; fd.mkdir(parents=True, exist_ok=True)
     for an in a.anat.split(","):
-        # 生成：按数据集层轮流、各层按样本序号依次取（不挑选；未光栅化或为空的照样占位标注）；真实：同数据集的 Val 按固定种子取
+        # Generate: take samples sequentially by dataset layer, within each layer by sample index (no selection; retain placeholders for unrasterized or empty entries); true: take Val set of the dataset with fixed seed
         strata = G.strata(an, "val"); off = np.cumsum([0] + [c for _, c in strata]); used = defaultdict(int); slots = []
         rng = np.random.default_rng([G.SUBSET_SEED, G.AN_ORDER.index(an), 11]); vds = defaultdict(list)
         for u in va[an]:
@@ -1270,21 +1270,21 @@ def cmd_figs(a):
         fig, ax = plt.subplots(2, max(len(gen), len(real), 1), figsize=(2.6 * max(len(gen), len(real), 1), 5.6), squeeze=False)
         for j, p in enumerate(gen):
             if not p.exists():
-                ax[0, j].set_title(p.stem.split("_")[-1] + "（几何失控，未光栅化）", fontsize=7); continue
+                ax[0, j].set_title(p.stem.split("_")[-1] + "(Geometry uncontrolled, not rasterized)", fontsize=7); continue
             P, z = G.read_mask(p); sp = z["spacing"]; show(ax[0, j], P, sp, p.stem.split("_")[-1])
         for j, u in enumerate(real):
             P, sp = G.bank_mask(u); show(ax[1, j], P, sp, u.split("__")[0])
         for row in ax:
             for x in row:
                 x.axis("off")
-        ax[0, 0].set_title("生成 " + ax[0, 0].get_title(), fontsize=8); ax[1, 0].set_title("真实 " + ax[1, 0].get_title(), fontsize=8)
-        fig.suptitle(f"{an}：上排 G0 生成（{a.stage}），下排 Val 真实；沿前后轴最大强度投影", fontsize=9)
+        ax[0, 0].set_title("generation " + ax[0, 0].get_title(), fontsize=8); ax[1, 0].set_title("real " + ax[1, 0].get_title(), fontsize=8)
+        fig.suptitle(f"{an}: Upper row G0 generation ({a.stage}), Lower row Val true; maximum intensity projection along anteroposterior axis", fontsize=9)
         fig.tight_layout(); fig.savefig(fd / f"{an}.png", dpi=110); plt.close(fig)
         print(fd / f"{an}.png")
 
 
 def figs_ladder(a, plt):
-    """误差阶梯样例（事后诊断）：每解剖前 k 个阶梯病例，行 = 真实 / R1 / G0｜真实拓扑 + 几何 / G0｜真实拓扑（同一病例）。"""
+    """Error ladder case (post-diagnosis): before each anatomy of the first k ladder cases, row = true / R1 / G0 | true topology + geometry / G0 | true topology (same case)."""
     sel = json.loads((G.OUT / "tau_select.json").read_text()); bl = load_blocks(); fd = G.OUT / "figs" / "ladder"; fd.mkdir(parents=True, exist_ok=True)
     for an in a.anat.split(","):
         rows = bl["ladder"][an][:a.k]; k = len(rows)
@@ -1297,19 +1297,19 @@ def figs_ladder(a, plt):
             for i_, c in ((2, "TG"), (3, "T")):
                 f = G.OUT / "gen_cond" / c / "pv1" / "masks" / f"cond{c}_{an}_t{sel['tau']:g}_{j:04d}.npz"
                 if f.exists():
-                    P, z = G.read_mask(f); show(ax[i_, j], P, z["spacing"], f"G0｜{'真实拓扑+几何' if c == 'TG' else '真实拓扑'}")
+                    P, z = G.read_mask(f); show(ax[i_, j], P, z["spacing"], f"G0|{'True topology + geometry' if c == 'TG' else 'real topology'}")
                 else:
-                    ax[i_, j].set_title(f"G0｜{c}（几何失控，未光栅化）", fontsize=7)
+                    ax[i_, j].set_title(f"G0|{c}(Geometry uncontrolled, not rasterized)", fontsize=7)
         for row in ax:
             for x in row:
                 x.axis("off")
-        fig.suptitle(f"{an}：误差阶梯（同一 Train 病例）：真实 / R1 / 只抽形状码 / 抽几何 + 形状码；沿前后轴最大强度投影", fontsize=9)
+        fig.suptitle(f"{an}: Error ladder (same Train case): true / R1 / sample shape code / sample geometry + shape code; maximum intensity projection along anteroposterior axis", fontsize=9)
         fig.tight_layout(); fig.savefig(fd / f"{an}.png", dpi=100); plt.close(fig); print(fd / f"{an}.png")
 
 
 def show(ax, P, sp, title):
     if not P.any():
-        ax.set_title(title + "（空）", fontsize=7); return
+        ax.set_title(title + "(empty)", fontsize=7); return
     mip = P.max(1).astype(float)                                           # (z, x)
     ax.imshow(mip[::-1], cmap="gray_r", aspect=float(sp[0] / sp[2]), interpolation="nearest"); ax.set_title(title, fontsize=7)
 
@@ -1319,9 +1319,9 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("subsets")
-    s = sub.add_parser("measure"); s.add_argument("what", nargs="+", help="train | val | subsets | blocks | r1 | gen:<目录>:<pv1|zero>")
+    s = sub.add_parser("measure"); s.add_argument("what", nargs="+", help="train | val | subsets | blocks | r1 | gen:<directory>:<pv1>|zero>")
     s.add_argument("--workers", type=int, default=12); s.add_argument("--reverse", action="store_true")
-    s.add_argument("--meas-dir", default=None, help="可选：测量的根目录（缺省 outputs/repr/g0/meas）；G1 的生成样本写到 outputs/repr/g1 下，不进 G0 的目录")
+    s.add_argument("--meas-dir", default=None, help="Optional: measurement root directory (default: outputs/repr/g0/meas); generated samples for G1 are written to outputs/repr/g1, not into the G0 directory")
     s = sub.add_parser("verify-cache"); s.add_argument("--n", type=int, default=2)
     sub.add_parser("r1subset"); sub.add_parser("blocks")
     s = sub.add_parser("betti"); s.add_argument("--workers", type=int, default=4)
@@ -1329,7 +1329,7 @@ def main():
     s.add_argument("--device", default="cuda:4"); s.add_argument("--workers", type=int, default=4)
     s = sub.add_parser("metrics"); s.add_argument("--stage", choices=["tau", "val", "ladder"], required=True)
     s.add_argument("--anat", default=",".join(G.AN_ORDER)); s.add_argument("--workers", type=int, default=12); s.add_argument("--boot", type=int, default=1000)
-    s.add_argument("--tag", default="", help="输出文件名后缀（如 _withM：选 τ 之后补算 M，不覆盖选 τ 时用的 metrics_tau.json）")
+    s.add_argument("--tag", default="", help="output filename suffix (e.g., _withM: compute M after selecting τ, do not override metrics_tau.json used when selecting τ)")
     sub.add_parser("select-tau"); sub.add_parser("summary")
     s = sub.add_parser("repstats"); s.add_argument("--gen-dir", default=str(G.OUT / "gen_val")); s.add_argument("--prefix", default="")
     s = sub.add_parser("figs"); s.add_argument("--stage", choices=["smoke", "val", "ladder"], default="val"); s.add_argument("--anat", default=",".join(G.AN_ORDER))

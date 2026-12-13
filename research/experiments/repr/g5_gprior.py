@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""G5 框架 D 的全局向量先验（设计稿 v1 §1.5；EXPERIMENT_LOG §82.42.72）：小扩散（≤ 0.2 M 参数），供 g5_diff.Generator 在采样时给出全局向量。
-  A1：p(g_geo | g_topo, a, d)——g_geo = 根系内外框三边 log(ext + 1)、主轴（6 维，g5_diff.g_geo_batch）；g_topo 由拓扑算（4 维，g5_diff.g_topo_of）。
-      训练目标 = Train（G1 训练集）真实病例的 g_geo；与框架 D 的检查点无关，可先训。
-  A2：p(g | a, d)——训练目标 = 框架 D A2 检查点的编码器后验样本 g ~ q(g | x)（每步重抽），--d-ckpt 给定。
-网络：输入 [g_t, 时间正弦特征 64, 解剖嵌入 16, 数据集嵌入 16（0 = 不给，训练时 10 % 丢弃）, 条件（A1：标准化 g_topo）] → 3 层 MLP（256，GELU）→ v̂（末层零初始化）。
-扩散：余弦表 T = 1,000（g13_diff.Sched），v 目标；AdamW 1e-3 余弦、批 256、每 500 步在 sel_ref 上算分层 32 个 t 的 v-MSE（固定噪声），
-  连续 --patience 次未降即停；best.pt（EMA 0.999）与 last.pt（可续训：权重、EMA、优化器、步数、best / bad、随机数状态）。
-采样：DDIM（缺省 50 步、η = 1），x̂0 截到 ±clip（Train 标准化值最大绝对值的 1.25 倍，至少 3）；A1 的主轴采样后归一化为单位长。
-用法：
+"""Global vector prior for framework D of G5 (design draft v1 §1.5; EXPERIMENT_LOG §82.42.72): small diffusion (≤ 0.2M parameters), provided to g5_diff.Generator during sampling.
+  A1: p(g_geo | g_topo, a, d) —— g_geo = log(ext + 1) of root inner/outer frame three sides, main axis (6D, g5_diff.g_geo_batch); g_topo derived from topological computation (4D, g5_diff.g_topo_of).
+      Training objective = Train (G1 training set) real cases' g_geo; independent of D's checkpoint, can be trained first.
+  A2: p(g | a, d) — training objective = encoder posterior sample g ~ q(g | x) (draw with replacement per step), --d-ckpt given.
+Network: Input [g_t, time sinusoidal features 64, anatomy embedding 16, dataset embedding 16 (0 = none, drop 10% during training), condition (A1: normalized g_topo)] → 3-layer MLP (256, GELU) → ŷ (last layer zero-initialized).
+Diffusion: cosine schedule T = 1000 (g13_diff.Sched), v target; AdamW 1e-3 cosine, batch 256, compute layer-wise 32 t v-MSE (fixed noise) every 500 steps on sel_ref,
+  Continue --patience times without decay then stop; best.pt (EMA 0.999) and last.pt (resume training: weights, EMA, optimizer, steps, best/bad, random state).
+Sampling: DDIM (default 50 steps, η = 1), ŵ₀ clipped to ±clip (1.25 times the maximum absolute value of training normalized values, at least 3); after sampling, the principal axis of A1 is normalized to unit length.
+Usage:
   python experiments/repr/g5_gprior.py train --gpu cpu --arm A1 --out outputs/gen5/gprior/A1
-  python experiments/repr/g5_gprior.py train --gpu 0 --arm A2 --d-ckpt <D 的 A2 检查点> --out outputs/gen5/gprior/A2_<运行名>
+  python experiments/repr/g5_gprior.py train --gpu 0 --arm A2 --d-ckpt <D's A2 checkpoint> --out outputs/gen5/gprior/A2_<run_name>
   python experiments/repr/g5_gprior.py sample-check --gpu cpu --ckpt outputs/gen5/gprior/A1/best.pt
-模块接口：load_prior(ckpt, dev) → Prior；.arm；.sample(trees, seeds, steps=50, eta=1.0) → 每棵一个原值数组（A1：g_geo (6,)；A2：g (d_g,)）。
-解释器 nnunet_v4。只读 Train。
+Module interface: load_prior(ckpt, dev) → Prior; .arm; .sample(trees, seeds, steps=50, eta=1.0) → one prior array per tree (A1: g_geo (6,); A2: g (d_g,)).
+Interpreter nnunet_v4. Read-only Train.
 """
 import argparse, copy, json, math, os, random, sys, time
 from pathlib import Path
@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str((Path(__file__).resolve().parents[2] / 'experiments/repr')))
-import g5_diff as GD                                                                 # noqa: E402（按 --gpu 绑定设备）
+import g5_diff as GD                                                                 # noqa: E402 (bind device by --gpu)
 import torch                                                                         # noqa: E402
 import torch.nn as nn                                                                # noqa: E402
 C1, GM, DF, DG, G4 = GD.C1, GD.GM, GD.DF, GD.DG, GD.G4
@@ -82,7 +82,7 @@ def load_prior(ckpt, dev):
 
 
 def targets(a, dev):
-    """→ (tr, ref, ds_names, Y_tr 或后验 (μ, log σ²), Y_ref, n_extra)。"""
+    """→ (tr, ref, ds_names, Y_tr or posterior (μ, log σ²), Y_ref, n_extra)."""
     a.bank_split = "Train"; a.smoke = False; a.allow_partial = False; a.tail = "asinh"; a.delta_json = ""; a.delta_scale = 0.01; a.bank = GD.BANK_DEF
     a.stats = a.bank / "stats.json"; a.limit_ref_per_anat = a.limit_ref_per_anat if hasattr(a, "limit_ref_per_anat") else 0
     tr, ref, ds_names, codec, _, _, _ = GD.load_sets(a, dev)
@@ -128,7 +128,7 @@ def cmd_train(a):
     nsj = {kk: (v.tolist() if isinstance(v, np.ndarray) else v) for kk, v in ns.items()}
     fh = open(a.out / "train_log.jsonl", "a", encoding="utf-8"); log = lambda **kw: (fh.write(json.dumps(kw, ensure_ascii=False) + "\n"), fh.flush())
     log(kind="start" if st is None else "resume", step=step, arm=a.arm, n_params=npar, n_train=len(tr), n_ref=len(ref), pid=os.getpid(), time=time.strftime("%F %T"))
-    print(f"先验 {a.arm}：{npar:,} 参数；训练 {len(tr)}、留出 {len(ref)}；k = {k}", flush=True)
+    print(f"prior {a.arm}: {npar:,} Parameters; training {len(tr)}, holdout {len(ref)}; k = {k}", flush=True)
 
     def pack(model_sd, extra=None):
         d = dict(arm=a.arm, ncfg=ncfg, norm=nsj, clip=clip.tolist(), ds_names=ds_names, model=model_sd, step=step, n_params=npar, d_ckpt=str(a.d_ckpt) if a.d_ckpt else None)
@@ -143,7 +143,7 @@ def cmd_train(a):
             e = torch.as_tensor(rng.standard_normal(Y.shape), device=dev); a_, s_ = sc.sa[t][:, None], sc.sn[t][:, None]
             vh = ema(a_ * Y + s_ * e, t, an_rf, ds_rf, ex_rf).double(); tot += float(((vh - (a_ * e - s_ * Y)) ** 2).mean())
         return tot / 32
-    t0 = time.monotonic(); stop = "到达最大步数"
+    t0 = time.monotonic(); stop = "Reached maximum steps"
     while step < a.max_steps:
         rng = np.random.default_rng([a.seed, step]); idx = rng.integers(0, len(tr), a.batch)
         Y = torch.as_tensor(draw(Ytr, idx, rng), device=dev, dtype=torch.float32); t = torch.as_tensor(rng.integers(1, DF.TD + 1, a.batch), device=dev)
@@ -158,14 +158,14 @@ def cmd_train(a):
                 pe.lerp_(p, 1 - min(0.999, (1 + step) / (10 + step)))
         if step % a.eval_every == 0 or step >= a.max_steps:
             ev = evaluate(); hist.append(dict(step=step, ref_vmse=ev)); log(kind="eval", step=step, train_loss=float(loss), ref_vmse=ev, elapsed=time.monotonic() - t0)
-            print(f"步 {step} 训练 {float(loss):.4f} 留出 v-MSE {ev:.4f}", flush=True)
+            print(f"steps {step} training {float(loss):.4f} holdout v-MSE {ev:.4f}", flush=True)
             if best is None or ev < best["ref_vmse"]:
                 best = dict(step=step, ref_vmse=ev); bad = 0; torch.save(pack(ema.state_dict()), a.out / "best.pt")
             else:
                 bad += 1
             torch.save(pack(ema.state_dict(), dict(raw=net.state_dict(), opt=opt.state_dict(), best=best, bad=bad, hist=hist, rng=DG.rng_state())), a.out / "last.pt")
             if bad >= a.patience:
-                stop = f"早停：连续 {a.patience} 次未降"; break
+                stop = f"Early stopping: consecutive {a.patience} steps without improvement"; break
     (a.out / "best.json").write_text(json.dumps(dict(best=best, hist=hist, stop=stop), indent=1, ensure_ascii=False), encoding="utf-8")
     log(kind="stop", step=step, reason=stop, best=best); print(stop, best, flush=True)
 
@@ -190,7 +190,7 @@ def main():
     p.add_argument("--seed", type=int, default=0); p.add_argument("--limit-per-anat", type=int, default=0)
     a = ap.parse_args()
     if a.cmd == "train":
-        assert a.arm == "A1" or a.d_ckpt, "A2 需要 --d-ckpt"
+        assert a.arm == "A1" or a.d_ckpt, "A2 requires --d-ckpt"
         cmd_train(a)
     else:
         cmd_sample_check(a)

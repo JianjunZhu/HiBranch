@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""混合训练的端到端评估（EXPERIMENT_LOG §81），逐病例三条臂，逐数据集汇总。
+"""End-to-end evaluation of mixed training (EXPERIMENT_LOG §81), three arms per case, aggregated by dataset.
 
-  anchor  原始锚点 C, R -> 读出 -> {Phi < 0}：读出本身的上限
-  rep     未压缩表征 -> decode_graph（零比特缝合）-> 锚点 -> 读出：表征本身的上限
-  codec   表征 -> 混合编解码器（量化）-> 解码 -> decode_graph -> 锚点 -> 读出：本方法；另报每树字节
-  cap / cap_codec   同上两条的锚点直接画锥台胶囊（零学习基线；cap 与 §78 探针的 D{阶} 同口径，可逐例对账）
-打分：clDice（主）、TD（逐分量连通要求）、Dice；参照 = 库中的预处理后掩膜及其 Lee 骨架（与 §78 探针同口径）。
-读出只在锚点支撑球（半径 R = K·r）覆盖的体素上求值，覆盖不到的体素记为外部。
+  anchor original anchor C, R -> readout -> {Phi < 0}: upper bound of readout itself
+  rep → uncompressed representation → decode_graph (zero-bit suturing) → anchor → readout: upper bound of the representation itself
+  codec representation -> hybrid codec (quantization) -> decode -> decode_graph -> anchor -> readout: this method; also report per-tree bytes
+  cap / cap_codec: directly draw a frustum capsule using anchors from the above two; zero-learning baseline; cap and §78 probe share the same protocol (D{stage}); per-case reconciliation
+Scoring: clDice (primary), TD (per-component connectivity requirement), Dice; reference = preprocessed mask and Lee skeleton from the bank (same protocol as §78 probe).
+Evaluate only on voxels covered by the anchor-supported sphere (radius R = K·r); mark voxels not covered as external.
 """
 import argparse, json, os, sys, time
 from pathlib import Path
@@ -42,11 +42,11 @@ def rasterise_readout(C, R, shape, sp, gen, dec, dev, chunk=250_000):
     return out
 
 
-QUERY_WORKERS = 2                         # cKDTree 线程数；多个分片并行时不让每个分片都占满全部核
+QUERY_WORKERS = 2                         # thread count for cKDTree; do not let each shard fully occupy all cores when using multiple shards
 
 
 def ref_skeleton(uid, mk):
-    """参照骨架（Lee）按例缓存在库目录：同一掩膜对所有候选都一样，选择阶段不必每个候选重算一遍。"""
+    """Reference skeleton (Lee): cache case in bank directory; same mask for all candidates, no need to recompute at selection stage."""
     p = BANK / f"{uid}.refskel.npz"
     if p.is_file():
         return np.unpackbits(np.load(p)["bits"])[: mk.size].reshape(mk.shape).astype(bool)
@@ -61,7 +61,7 @@ def load_readout(path, dev):
     from generalize_b1 import Gen
     from learned_local import Decoder
     ck = torch.load(path, map_location=dev, weights_only=False)
-    assert ck.get("feature") == "anchor_features_canon", "读出必须用固定符号的锚点特征训练"
+    assert ck.get("feature") == "anchor_features_canon", "The feature of anchors with fixed symbols must be trained"
     gen = Gen(0, ck["feat_dim"], ck["latent_dim"]).to(dev); dec = Decoder(ck["latent_dim"], 64, 3).to(dev)
     gen.load_state_dict(ck["gen"]); dec.load_state_dict(ck["dec"]); gen.eval(); dec.eval()
     return gen, dec
@@ -74,12 +74,12 @@ def load_codec(path, dev):
     A = m["args"]
     model = MixedCodec({k: v["feat"] for k, v in stats.items()}, A["d_model"], A["layers"], G=A["groups"], grp=A["group_dim"]).to(dev)
     model.load_state_dict(ck["model"]); model.eval()
-    model.rep_version = A.get("rep", "v1")                    # v1 检查点没有该字段，即 v1
+    model.rep_version = A.get("rep", "v1")                    # v1 checkpoint lacks this field, i.e. v1
     return model, stats
 
 
 def decode_rep(rep_like, curve, rprof):
-    """表征 -> 锚点 (C, R=K·r) 与胶囊边；缝合读 junc 分组，零比特。"""
+    """Characterize -> anchor (C, R=K·r) and capsule edge; suture read junc group, zero bit."""
     from graph_rep import decode_graph, decoded_graph_edges
     r = dict(curve=curve, rprof=rprof, deg=rep_like["deg"], rdeg=rep_like["rdeg"], basis=rep_like["basis"],
              root_pos=rep_like["root_pos"], root_frame=rep_like["root_frame"], parent_idx=rep_like["parent_idx"],
@@ -94,7 +94,7 @@ def one(uid, gen, dec, codec, stats, dev, arms, rep="v1"):
     from metrics_full import reference_full, score_full
     t0 = time.monotonic()
     d = np.load(BANK / f"{uid}.npz"); sp = d["spacing"].astype(np.float64); mk = load_mask(d); shape = mk.shape
-    ref = reference_full(uid, mk, ref_skeleton(uid, mk), BANK)          # §81.17：Dice/clDice/TD/BD/precision/recall
+    ref = reference_full(uid, mk, ref_skeleton(uid, mk), BANK)          # §81.17: Dice/clDice/TD/BD/precision/recall
     out = dict(uid=uid, ds=str(d["ds"]), anatomy=str(d["anatomy"]), split=str(d["split"]))
     if "anchor" in arms:
         out["anchor"] = score_full(rasterise_readout(d["C"], d["R"], shape, sp, gen, dec, dev), ref)
@@ -128,22 +128,22 @@ def main():
     ap.add_argument("--arms", default="anchor,rep,codec,cap,cap_codec"); ap.add_argument("--datasets", default="")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--rep", default=None, choices=["v1", "os2", "os2s", "os2s2"],
-                    help="表征版本；给了 --codec 时缺省取检查点 meta 里的版本，两者不一致直接报错")
+                    help="Version characterization; when --codec is provided, default version is taken from checkpoint meta; error if inconsistent")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--shards", type=int, default=1); ap.add_argument("--shard", type=int, default=0)
     ap.add_argument("--device", default="cuda:4")
     ap.add_argument("--threads", type=int, default=4,
-                    help="PyTorch CPU 线程数；缺省全核会在多人共用的机器上空转拖慢每一步（实测读出 334 ms/步）")
+                    help="PyTorch CPU threads; default full-core causes idle spinning and slows down each step on shared machines (measured 334 ms/step)")
     a = ap.parse_args()
     torch.set_num_threads(a.threads)
     if a.split == "Test":
-        assert (a.out.parent / "FREEZE.json").is_file(), "读 Test 之前必须先写 FREEZE.json（冻结的检查点与协议）"
+        assert (a.out.parent / "FREEZE.json").is_file(), "Before reading Test, FREEZE.json must be written (frozen checkpoint and protocol)"
     dev = torch.device(a.device); torch.backends.cuda.matmul.allow_tf32 = True
     gen, dec = load_readout(a.readout, dev) if a.readout else (None, None)
     codec, stats = load_codec(a.codec, dev) if a.codec else (None, None)
     rep = a.rep or (codec.rep_version if codec is not None else "v1")
     if codec is not None:
-        assert rep == codec.rep_version, f"--rep {rep} 与编解码器训练用的表征 {codec.rep_version} 不一致"
+        assert rep == codec.rep_version, f"--rep {rep} Representations used for codec training {codec.rep_version} mismatch"
     ids = uids(a.split, set(a.datasets.split(",")) if a.datasets else None)
     if a.limit:
         ids = [x for ds in sorted({d for d, _ in ids}) for x in [y for y in ids if y[0] == ds][:a.limit]]

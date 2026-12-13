@@ -69,7 +69,7 @@ def _feat(d, path):
         return F
     g = np.load(str(path).replace(".npz", ".graph.npz"))
     if "xsec_c" not in g:
-        raise KeyError(f"{path} 缺 xsec sidecar，先跑 add_xsec_sidecar.py")
+        raise KeyError(f"{path} Missing xsec sidecar; run add_xsec_sidecar.py first")
     n = len(F)
     extra = np.concatenate([g["xsec_U"][:n], g["xsec_c"][:n]], 1).astype(np.float32)
     ok = g["xsec_ok"][:n].astype(np.float32)[:, None]

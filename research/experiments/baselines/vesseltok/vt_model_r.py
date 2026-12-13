@@ -1,8 +1,8 @@
-"""B1 VesselTok「输入加半径通道」敏感性的模型（EXPERIMENT_LOG §82.42.2；默认不用）。
+"""B1 VesselTok «Input plus radius channel» sensitivity model (EXPERIMENT_LOG §82.42.2; default disabled).
 
-在其 KLAutoEncoder 之外只加一处：编码端的点嵌入 = 其 PointEmbed(xyz) + 半径傅立叶嵌入（log 归一化半径，零初始化，
-初始化时与原模型逐位相同）；作用于 FPS 关键点与全部中心线点；解码端、损失、KL 都不变。点云第 4 列 = r / 尺度
-（与其 load_scaled_vtp 缩放 avg_radius 同口径）。须在调用方已把 VesselTok 的 sys.argv dotlist 设好之后再 import。
+add one place beyond its KLAutoEncoder: encoder point embedding = PointEmbed(xyz) + radial Fourier embedding (log-normalized radius, zero-initialized),
+Initialized to match the original model bit by bit; applied to FPS keypoints and all centerline points; decoding end, loss, KL remain unchanged. Point cloud column 4 = r / scale
+(Together with load_scaled_vtp scaling avg_radius (same protocol). Must import after caller has set VesselTok's sys.argv dotlist.
 """
 import numpy as np
 import torch
@@ -22,7 +22,7 @@ class KLAutoEncoderR(VTM.KLAutoEncoder):
         self.register_buffer("rfreq", (2.0 ** torch.arange(self.N_FREQ)).float() * np.pi / 8.0)
 
     def r_feat(self, r):
-        lr = torch.log(r.clamp_min(1e-4))[..., None]                       # 归一化半径约 1e-3 … 1e-1 → log 约 −7 … −2
+        lr = torch.log(r.clamp_min(1e-4))[..., None]                       # Normalized radius approximately 1e-3 ... 1e-1 → log approximately −7 ... −2
         ang = lr * self.rfreq
         return self.radius_embed(torch.cat([lr, ang.sin(), ang.cos()], -1))
 
@@ -33,7 +33,7 @@ class KLAutoEncoderR(VTM.KLAutoEncoder):
         assert D == 4 and mask is not None
         pc, r = graph[:, :, :3], graph[:, :, 3]
         sampled_pc, ix = vt_fast.fps_batch_with_mask_batched_idx(pc, mask, self.num_latents, deterministic_fps)
-        sampled_r = torch.gather(r, 1, ix)                     # 同一批量 FPS（vt_fast 第 1 条），按下标带出关键点半径
+        sampled_r = torch.gather(r, 1, ix)                     # For the same batch of FPS (vt_fast item 1), bring out keypoint radius via subscript
         q = self.point_embed(sampled_pc) + self.r_feat(sampled_r)
         ctx = self.point_embed(pc) + self.r_feat(r)
         cross_attn, cross_ff = self.cross_attend_blocks

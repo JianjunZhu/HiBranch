@@ -1,83 +1,83 @@
 #!/usr/bin/env python3
-"""B1 VesselTok 训练入口（EXPERIMENT_LOG §82.42.2，路径 B）。不改 `third_party/vessel_tok` 的任何文件，
-训练循环、模型、损失、优化器、学习率表、检查点选择全部调用其原函数（`train_val.train_model`）；
-本脚本只做下面几处适配（都在运行时、都在本文件里）：
+"""B1 VesselTok training entrypoint (EXPERIMENT_LOG §82.42.2, path B). Do not modify any files in `third_party/vessel_tok`,
+Call all: training loop, model, loss, optimizer, learning rate schedule, checkpoint selection via their original function (`train_val.train_model`);
+This script only performs the following adaptations (all at runtime, all within this file):
 
-  1. 数据集：`MixBankDataset` 继承其 `AbstractVesselDataset`，只换「读哪些 vtp」与「类别号」两件事。
-     其类别号从文件名前缀解析，只认 8 个上游数据集名（environment_setup.get_label_from_cateogory_name），
-     混合库 21 个数据集名会抛 ValueError；这里改为按 uid 查 7 类解剖编号。Stage-1 的编码、解码、损失都不读类别号。
-     占据监督走其 `use_precomputed_gt_distance: True` 分支（vt_prep.py 生成的真实管腔缓存）；增广关
-     （发布版在「预计算 + 增广」下取不存在的切向列而崩，见 third_party/vessel_tok_MODIFICATIONS.md）。
-  2. 配置：其每个模块 import 时都调 `load_config()` 读 sys.argv 里的 OmegaConf dotlist；本脚本先解析自己的参数，
-     再把 sys.argv 换成 dotlist，然后才 import 其模块，保证所有模块看到同一份配置。上游写死的 /mnt、upstream-user-home 路径全部覆盖。
-  3. 重评估：其 `sample_intermediate_pc` 每 save_every 个 epoch 先在最后一个 val batch 上做 512³ 解码与打分
-     （选 best_model.pth 的唯一依据），**再把最后一个 train batch 也做 512³ 解码存成 vtp**（只作可视化，
-     不打分、不影响权重与选择）。后者 `grid_pts.expand(bs, …).to(device)` 会在显存里实化 bs × 1.34 亿 × 3 个浮点
-     （Train 4505 例时最后一批 25 例 ≈ 40 GB），在共用卡上会 OOM。这里换成只做 val 那一半的同名函数，val 部分逐行照抄。
-  4. 缺省打 vt_fast.py 的两处只改速度与显存、不改数学的替换（批量 FPS、SDPA 注意力；--no-fast 关），理由与等价核对见该文件。
-  5. 可续训检查点：其 train_model 只在 epoch % save_every == 0 时存检查点（500 epoch ≈ 共享卡上 1 天以上），共享卡显存波动
-     一旦 OOM 会丢大量进度。这里在构造时记下其 AdamW 与 CosineAnnealingLR 对象，借其每个 epoch 末尾那次 wandb.log 调用
-     （wandb 已关，原本是空操作），每 --resume-every 个 epoch 原子地写 resume_latest.pth：格式与其 save_im_model_and_optimizer
-     相同（model / optimizer / scheduler state_dict、epoch、best_cl_dice），写的位置也与其自身存检查点相同（scheduler.step 之前），
-     故其 resume_ckpt 机制可直接续训；best_cl_dice 取本脚本在其重评估里记下的最大值（与其局部变量同值）。不改训练数学。
-  6. 单卡运行。--gpu 可覆盖 CUDA_VISIBLE_DEVICES。
-  7. 可选「输入加半径通道」敏感性（--radius-channel）：点云第 4 列放归一化管腔半径（r / 尺度，与 load_scaled_vtp
-     缩放 avg_radius 同口径），模型见 vt_model_r.py（其 PointEmbed 之外加零初始化的半径傅立叶嵌入，解码端不变）。默认关。
+  Dataset: `MixBankDataset` inherits from `AbstractVesselDataset`, differing only in the specified VTP files to load and the class labels.
+     Its category ID is parsed from the filename prefix; only recognizes 8 upstream dataset names (environment_setup.get_label_from_category_name),
+     Mixed bank 21 dataset names throw ValueError; here changed to query by uid for 7 anatomy IDs. Stage-1 encoding, decoding, and loss do not read category IDs.
+     occupy supervision of its `use_precomputed_gt_distance: True` branch (vt_prep.py generated true lumen cache); augmented closure
+     (The release version crashes when taking non-existent tangential columns under 'Precomputed + Augmentation', see third_party/vessel_tok_MODIFICATIONS.md).
+  2. Configuration: Each module imports and calls `load_config()` to read the OmegaConf dotlist from sys.argv; this script first parses its own parameters,
+     Replace sys.argv with dotlist, then import the module to ensure all modules see the same configuration. Override all upstream hard-coded paths such as /mnt and upstream-user-home.
+  3. Re-evaluation: its `sample_intermediate_pc` is decoded and scored with 512³ on the last val batch every `save_every` epochs
+     (The only criterion for selecting best_model.pth, then decode the last train batch into 512³ and save as vtp (for visualization only),
+     No scoring, does not affect weight or selection). The latter `grid_pts.expand(bs, ...).to(device)` materializes bs × 134 million × 3 floats in GPU memory
+     (When training case 4505, the last batch of 25 cases ≈ 40 GB) causes OOM on shared cards. Here, replace with only the validation half of the identical function, copying validation portion line by line.
+  4. Default patch two instances in vt_fast.py that only modify speed and VRAM, not math (batch FPS, SDPA attention; --no-fast flag), rationale and equivalence verification see this file.
+  5. Checkpoint with resume capability: train_model saves checkpoints only when epoch % save_every == 0 (500 epochs ≈ over one day on shared GPU), with shared GPU memory fluctuations
+     Once OOM occurs, it will lose a lot of progress. Here, record the AdamW and CosineAnnealingLR objects during construction, and use each epoch's final wandb.log call
+     (wandb is off (empty operation); saves resume_latest.pth atomically every --resume-every epochs: format matches save_im_model_and_optimizer
+     Identical (model / optimizer / scheduler state_dict, epoch, best_cl_dice), stored at the same location as itself (before scheduler.step),
+     Thus its resume_ckpt mechanism allows direct continued training; best_cl_dice takes the maximum value recorded by this script during its re-evaluation (same as its local variable). Unchanged training mathematics.
+  6. Single-card runtime. --gpu overrides CUDA_VISIBLE_DEVICES.
+  Optional sensitivity to "input plus radius channel" (--radius-channel): normalize lumen radius (r / scale) in the 4th column of point cloud, with load_scaled_vtp
+     Scale avg_radius (same protocol), model see vt_model_r.py (add zero-initialized radial Fourier embedding besides PointEmbed, decoding end unchanged). Default off.
 
-  8. 容量档（§82.42.59，2026-10-15）：--model-type 选其仓库自带的 kl_d256_m512_l{1,2,4,8,16}（缺省 l4 = 原行为）。
+  8. Capacity tier (§82.42.59, 2026-10-15): --model-type selects a built-in kl_d256_m512_l{1,2,4,8,16} (default l4 = original behavior).
 
-用法：python vt_train.py --arm main_b02 --band b02 --epochs 3000 [--mini N_TRAIN] [--resume resume_latest.pth] [--gpu 0] [--model-type kl_d256_m512_l4]
+Usage: python vt_train.py --arm main_b02 --band b02 --epochs 3000 [--mini N_TRAIN] [--resume resume_latest.pth] [--gpu 0] [--model-type kl_d256_m512_l4]
 """
 from __future__ import annotations
 
 import argparse, json, os, sys, time
 from pathlib import Path
 
-# 路径缺省值不变；另一台机器上用环境变量 ARBOR_ROOT / VT_DATA 指到同步过去的副本（§82.42.38 整改二，a6000）
+# Path default value remains unchanged; on another machine, use environment variables ARBOR_ROOT / VT_DATA pointing to the synchronized copy (§82.42.38 Rectification two, a6000)
 ROOT = Path(os.environ.get("ARBOR_ROOT", Path(__file__).resolve().parents[3])).resolve()
 VT = ROOT / "third_party" / "vessel_tok"
 DATA = Path(os.environ.get("VT_DATA", ROOT / "data/vesseltok_mix")).resolve()
 ANAT_ORDER = ["airway", "pulmonary", "cerebral", "coronary", "liver", "aorta", "mesenteric"]
-MODEL_TYPES = [f"kl_d256_m512_l{c}" for c in (1, 2, 4, 8, 16)]     # §82.42.59：只换 latent_dim，均为其仓库已注册的模型名
+MODEL_TYPES = [f"kl_d256_m512_l{c}" for c in (1, 2, 4, 8, 16)]     # §82.42.59: Only replace latent_dim, all being model names already registered in the bank
 
 
 def parse():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--arm", required=True, help="运行名（决定 runs/<arm>/ 下的检查点与可视化目录）")
-    p.add_argument("--band", choices=["b02", "b05"], default=None, help="近表面抖动档（缓存目录 cache_<band>）；--target real 时必填")
+    p.add_argument("--arm", required=True, help="Run name (determines checkpoint and visualization directories under runs/<arm>/)")
+    p.add_argument("--band", choices=["b02", "b05"], default=None, help="Shallow surface vibration tier (cache_<band> cache directory); --target real required")
     p.add_argument("--target", choices=["real", "paper"], default="real",
-                   help="real（缺省，原行为）：路径 B，真实管腔预计算缓存；paper（§82.42.38 整改二）：论文 / 官方缺省——"
-                        "use_precomputed_gt_distance=false，监督与采样全部由其 AbstractVesselDataset.__getitem__ 在线调 "
-                        "sampling_utils.surface_occupancy_sampling 给出（中心线点 25%% + 中心线点加 N(0, surface_band²) 25%% + "
-                        "均匀 50%%；标签 = 到中心线图距离 ≤ occupancy_radius 0.016），不读任何缓存；挑检查点的真值由其 "
-                        "ReconstructionMetricMediator._build_ground_truth_field 自建（512³、d ≤ 0.016 的伪半径管）")
+                   help="real (default, original behavior): path B, precomputed lumen cache; paper (§82.42.38 rectification two): paper / official default —"
+                        "use_precomputed_gt_distance=false, supervision and sampling are entirely handled online by AbstractVesselDataset.__getitem__ "
+                        "sampling_utils.surface_occupancy_sampling uses centerline points (25%%), points with N(0, surface_band²) noise (25%%) and "
+                        "uniform points (50%%). The occupancy threshold is occupancy_radius = 0.016 from the centerline graph. No cache is used for this step. Checkpoint selection uses "
+                        "ReconstructionMetricMediator._build_ground_truth_field self-built (512³, d ≤ 0.016 pseudo-radius tube)")
     p.add_argument("--epochs", type=int, default=3000)
-    p.add_argument("--save-every", type=int, default=500, help="其配置缺省 500：每 500 epoch 存检查点并做 512³ 重评估")
-    p.add_argument("--num-workers", type=int, default=4, help="其配置缺省 4")
-    p.add_argument("--batch-size", type=int, default=32, help="其配置缺省 32")
+    p.add_argument("--save-every", type=int, default=500, help="Its default configuration: save checkpoint every 500 epoch and perform 512³ validation")
+    p.add_argument("--num-workers", type=int, default=4, help="Its configuration default 4")
+    p.add_argument("--batch-size", type=int, default=32, help="Its configuration default 32")
     p.add_argument("--train-list", type=Path, default=DATA / "lists/train.txt")
     p.add_argument("--val-list", type=Path, default=None,
-                   help="缺省：real → lists/val32.txt；paper → lists/train32_paper.txt（从 Train 取的 32 例）")
-    p.add_argument("--mini", type=int, default=0, help="小批量：等距取 N−1 例 + 锚点最多的 1 例")
-    p.add_argument("--resume", default=None, help="续训：检查点文件名（在 runs/<arm>/ckpt/... 下），交给其 resume_ckpt")
+                   help="Default: real → lists/val32.txt; paper → lists/train32_paper.txt (32 cases from Train)")
+    p.add_argument("--mini", type=int, default=0, help="Small batch: equally spaced N−1 cases + 1 case with most anchors")
+    p.add_argument("--resume", default=None, help="Checkpoint filename (under runs/<arm>/ckpt/...), passed to its resume_ckpt")
     p.add_argument("--radius-channel", action="store_true")
     p.add_argument("--model-type", default="kl_d256_m512_l4", choices=MODEL_TYPES,
-                   help="其模型注册名（vessel_tok.py 自带）。缺省 kl_d256_m512_l4 = 原行为（每例潜码 512 × 4）；"
-                        "§82.42.59 容量档只换潜码通道数 latent_dim（其仓库「Ablation on Channel dimensions」那一组：l1 / l2 / l8 / l16），"
-                        "宽度 256、令牌数 512 与其余一切不变")
-    p.add_argument("--no-fast", action="store_true", help="不打 vt_fast 的两处等价替换（批量 FPS、SDPA 注意力）")
+                   help="Its model registry name (built-in in vessel_tok.py). Default kl_d256_m512_l4 = original behavior (512 × 4 latent codes per case); "
+                        "Only latent_dim varies in the channel ablation (l1 / l2 / l8 / l16), "
+                        "width 256, token count 512, all else unchanged")
+    p.add_argument("--no-fast", action="store_true", help="No vt_fast two equivalent replacements (batch FPS, SDPA attention)")
     p.add_argument("--gpu", default=None, help="CUDA device to expose (default: respect CUDA_VISIBLE_DEVICES)")
     p.add_argument("--resume-every", type=int, default=20,
-                   help="每 N 个 epoch 另存一份可续训检查点 resume_latest.pth（其自身只每 save_every 个 epoch 存一次）")
+                   help="Save a resume checkpoint resume_latest.pth every N epochs (it is saved only every save_every epochs)")
     return p.parse_args()
 
 
 A = parse()
 PAPER = A.target == "paper"
 if PAPER:
-    assert A.band is None and not A.radius_channel, "--target paper 只有官方缺省一档（surface_band 0.05），不带 --band / --radius-channel"
+    assert A.band is None and not A.radius_channel, "--target paper has only official default one tier (surface_band 0.05), without --band / --radius-channel"
 else:
-    assert A.band is not None, "--target real 须给 --band"
+    assert A.band is not None, "--target real must be given --band"
 if A.val_list is None:
     A.val_list = DATA / ("lists/train32_paper.txt" if PAPER else "lists/val32.txt")
 RUN = DATA / "runs" / A.arm
@@ -139,7 +139,7 @@ def read_list(p):
 
 
 class MixBankDataset(AbstractVesselDataset):
-    """与其 CombinedCenterlineDataset 同构；只换文件清单与类别号（见模块说明第 1 条）。"""
+    """Isomorphic to CombinedCenterlineDataset; only differs in file list and category ID (see Module Description Item 1)."""
 
     def __init__(self, cfg, split, uids, radius_channel=False):
         super().__init__()
@@ -160,14 +160,14 @@ class MixBankDataset(AbstractVesselDataset):
             for f in self.data:
                 m = pv.read(os.path.join(cfg.setup.ALL_CENTERLINES_PATH, f))
                 b = np.asarray(m.bounds, np.float64)
-                scale = float(max(b[1] - b[0], b[3] - b[2], b[5] - b[4]) / 2.0)   # 同 load_scaled_vtp
+                scale = float(max(b[1] - b[0], b[3] - b[2], b[5] - b[4]) / 2.0)   # same load_scaled_vtp
                 self._rnorm[f] = torch.as_tensor(np.asarray(m.point_data["radius"], np.float64) / scale,
                                                  dtype=torch.float32)
 
     def get_category_label_from_filename(self, filename):
         return self._cat[os.path.basename(filename)]
 
-    # 以下三个只改「读几次」：其 bootstrap 对每个 vtp 各 load_scaled_vtp 一次建三张表，这里读一次、三表共用同一对象
+    # Its bootstrap loads load_scaled_vtp once for each vtp, here reads once, three tables share the same object
     def create_aux_dict(self):
         from implicit_fn_attempt.im_dataset.sampling_utils import load_scaled_vtp
         self._meshes = {f: load_scaled_vtp(os.path.join(self.cfg.setup.ALL_CENTERLINES_PATH, f)) for f in self.data}
@@ -187,7 +187,7 @@ class MixBankDataset(AbstractVesselDataset):
         return out
 
     def build_precomputed_df_cache(self):
-        """逐文件做法与其 AbstractVesselDataset.build_precomputed_df_cache 相同（拷贝成 torch 张量、标签 = sdf ≤ 0），4 线程并行读。"""
+        """Same per-file approach as AbstractVesselDataset.build_precomputed_df_cache (copy to torch tensors, labels = sdf ≤ 0), 4-thread parallel reading."""
         from concurrent.futures import ThreadPoolExecutor
 
         def one(fp):
@@ -224,7 +224,7 @@ def build_model(radius_channel):
 @torch.inference_mode()
 def sample_val_only(cfg, device, epoch, model, num_points_per_axis, data_dict_train, data_dict_val,
                     train_filenames, val_filenames, val_metric_mediator):
-    """其 sample_intermediate_pc 的 val 一半（逐行照抄，只去掉两次 empty_cache，见模块说明第 6 条）；train 一半只作可视化，删去（第 3 条）。"""
+    """its sample_intermediate_pc's val is halved (copy line by line, only remove two empty_cache, see module description item 6); train half is only for visualization, remove (item 3)."""
     grid_pts = TV.grid_sampling(num_points_per_axis=num_points_per_axis)
     bs_val = data_dict_val["point_cloud"].shape[0]
     grid_pts = grid_pts.expand(bs_val, -1, -1)
@@ -239,8 +239,8 @@ def sample_val_only(cfg, device, epoch, model, num_points_per_axis, data_dict_tr
         _CAP["best"] = max(_CAP["best"], float(val_metric_dict["cl_dice"]))
         print(f"[Val Metrics] Epoch {epoch}: " + ", ".join([f"{k}: {v:.4f}" for k, v in val_metric_dict.items()]),
               flush=True)
-    print(f"[显存] epoch {epoch}：峰值已分配 {torch.cuda.max_memory_allocated() / 2**30:.2f} GiB，"
-          f"峰值保留 {torch.cuda.max_memory_reserved() / 2**30:.2f} GiB；{time.strftime('%m-%d %H:%M:%S')}", flush=True)
+    print(f"[VRAM] epoch {epoch}: peak allocated {torch.cuda.max_memory_allocated() / 2**30:.2f} GiB, "
+          f"peak reserved {torch.cuda.max_memory_reserved() / 2**30:.2f} GiB; {time.strftime('%m-%d %H:%M:%S')}", flush=True)
     return val_metric_dict
 
 
@@ -258,7 +258,7 @@ class _CapCosine(TV.CosineAnnealingLR):
 
 
 def _epoch_end_hook(*a, **k):
-    """其每个 epoch 末尾调一次 wandb.log（scheduler.step 之前）；这里计 epoch，并按 --resume-every 存可续训检查点。"""
+    """Log once per epoch via wandb.log at the end of each epoch (before scheduler.step); count epochs and save checkpoint every --resume-every."""
     _CAP["epoch"] += 1
     e = _CAP["epoch"]
     if A.resume_every and e % A.resume_every == 0 and _CAP["opt"] is not None:
@@ -286,7 +286,7 @@ def main():
     free0 = torch.cuda.mem_get_info(0)[0] // (1024 * 1024)
     tr, va = read_list(A.train_list), read_list(A.val_list)
     if A.mini:
-        # 小批量：清单按数据集分组，等距取 N−1 例跨各数据集，外加锚点最多的一例（测最坏情况的显存）
+        # Small batch: group the list by dataset, evenly sample N−1 cases across datasets, plus one additional anchor case (to measure worst-case memory usage)
         na = json.loads((DATA / "lists/n_anchor.json").read_text())
         big = max(tr, key=lambda u: na[u])
         if not 1 <= A.mini <= len(tr):
@@ -294,20 +294,20 @@ def main():
         step = max(1, len(tr) // max(1, A.mini - 1))
         others = [u for u in tr if u != big]
         tr = sorted([big] + others[::step][:A.mini - 1])
-        print(f"小批量 train {len(tr)} 例（含锚点最多的 {big}，{na[big]} 个）", flush=True)
+        print(f"small batch train {len(tr)} Example (with the most anchors) {big}, {na[big]} items)", flush=True)
     if PAPER:
-        # 论文 / 官方缺省：配置文件里的值原样使用，这里只核对没被改动；真值由其 mediator 自建，不需要缓存
+        # Paper/official default: values from profile are used as-is; here we only verify no modifications; ground truth is built by its mediator and does not require caching
         assert float(cfg.im_configs.dataset.surface_band) == 0.05 and float(cfg.im_configs.training.occupancy_radius) == 0.016
         assert int(cfg.im_configs.dataset.sampling_points) == 2048 and not cfg.im_configs.training.use_precomputed_gt_distance
         assert not cfg.im_configs.training.use_data_augmentation and not cfg.im_configs.training.use_eager
-        assert set(va) <= set(read_list(DATA / "lists/train.txt")), "paper 臂挑检查点的例必须全在 Train 里"
+        assert set(va) <= set(read_list(DATA / "lists/train.txt")), "All cases used to select the paper checkpoint must belong to Train"
     else:
         gt = DATA / "gt_real/occupancy/resolution_512"
         miss = [u for u in va if not (gt / f"{STEMS[u]}.nii.gz").is_file() or not (gt / f"{STEMS[u]}_pc.npy").is_file()]
-        assert not miss, f"val 真值缺 {len(miss)} 例：{miss[:3]}"
+        assert not miss, f"val ground truth missing {len(miss)} cases: {miss[:3]}"
         cache = Path(cfg.setup.MC_MESH_PATH) / "occupancy/resolution_512/sampled_points"
         miss = [u for u in tr + va if not (cache / f"{STEMS[u]}.npz").is_file()]
-        assert not miss, f"占据缓存缺 {len(miss)} 例：{miss[:3]}"
+        assert not miss, f"Cache miss {len(miss)} cases: {miss[:3]}"
     RUN.mkdir(parents=True, exist_ok=True)
     meta = dict(arm=A.arm, target=A.target, model_type=A.model_type, val_list=str(A.val_list), band=A.band, epochs=A.epochs, save_every=A.save_every, n_train=len(tr), n_val=len(va),
                 radius_channel=A.radius_channel, resume=A.resume, mini=A.mini, fast=not A.no_fast, dotlist=DOT,
@@ -315,7 +315,7 @@ def main():
                 started=time.strftime("%Y-%m-%d %H:%M:%S"))
     (RUN / f"launch_{time.strftime('%Y%m%d_%H%M%S')}.json").write_text(json.dumps(meta, indent=1, ensure_ascii=False))
 
-    # 以下照其 train_val.main()：固定种子 → wandb（关）→ 打印配置 → 建模 → 训练
+    # As per train_val.main(): fix seed → wandb (off) → print configuration → modeling → training
     set_reproducible_seed(42)
     import wandb
     from omegaconf import OmegaConf
@@ -323,18 +323,18 @@ def main():
                dir=str(RUN), resume="allow" if A.resume else None)
     print(OmegaConf.to_yaml(cfg), flush=True)
     patched = [] if A.no_fast else vt_fast.install(VTM)
-    print(f"运行时等价替换：{patched or '无'}", flush=True)
+    print(f"runtime equivalent substitution: {patched or 'none'}", flush=True)
     model = build_model(A.radius_channel)
     assert A.radius_channel or model.num_latents == 512 and model.proj.in_features == int(A.model_type.rsplit("_l", 1)[1]), A.model_type
-    print(f"参数量 {sum(p.numel() for p in model.parameters()):,}", flush=True)
+    print(f"parameter count {sum(p.numel() for p in model.parameters()):,}", flush=True)
     device = torch.device("cuda")
     t1 = time.time()
     train_ds = MixBankDataset(cfg, "train", tr, A.radius_channel)
     val_ds = MixBankDataset(cfg, "val", va, A.radius_channel)
-    print(f"数据集就绪：train {len(train_ds)}，val {len(val_ds)}，载入 {time.time()-t1:.0f}s", flush=True)
+    print(f"Dataset ready: train {len(train_ds)}, val {len(val_ds)}, loading {time.time()-t1:.0f}s", flush=True)
     TV.sample_intermediate_pc = sample_val_only
     _CAP["model"] = model
-    if A.resume:                                                     # 续训：epoch 计数与 best 从检查点接上
+    if A.resume:                                                     # Continuation: epoch counting and best from checkpoint connection
         from implicit_fn_attempt.im_training.train_utils import get_checkpoint_dir
         c = torch.load(os.path.join(get_checkpoint_dir(cfg), A.resume), map_location="cpu", weights_only=False)
         _CAP["epoch"] = int(c["epoch"]); _CAP["best"] = float(c.get("best_cl_dice", 0.0)); del c
@@ -342,9 +342,9 @@ def main():
     TV.CosineAnnealingLR = _CapCosine
     TV.wandb.log = _epoch_end_hook
     TV.train_model(model, A.epochs, device, make_loader(train_ds, True), make_loader(val_ds, False, nw=min(2, A.num_workers)), cfg=cfg)
-    print(f"[显存] 全程峰值已分配 {torch.cuda.max_memory_allocated() / 2**30:.2f} GiB，"
-          f"峰值保留 {torch.cuda.max_memory_reserved() / 2**30:.2f} GiB", flush=True)
-    print(f"训练结束，总耗时 {(time.time()-t0)/3600:.2f} h", flush=True)
+    print(f"[VRAM] Peak allocation fully assigned {torch.cuda.max_memory_allocated() / 2**30:.2f} GiB, "
+          f"peak reserved {torch.cuda.max_memory_reserved() / 2**30:.2f} GiB", flush=True)
+    print(f"Training finished, total duration {(time.time()-t0)/3600:.2f} h", flush=True)
 
 
 if __name__ == "__main__":

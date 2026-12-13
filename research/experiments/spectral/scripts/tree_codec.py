@@ -314,7 +314,7 @@ def encode_root(tb, G, deg=2, rdeg=1, xsec=False, basis=MONO, ladder=None):
         coef, _ = _fit(Ql, deg, basis)
         rc, _ = _fit(np.log(np.maximum(R[vs], 1e-6))[:, None], rdeg, basis)
         if ladder is not None:
-            # 第 k 级 = 在该阶拟合后精确升阶到 deg，语义见 graph_rep.encode_graph 的 `ladder`
+            # Level k = promote to deg after this stage fitting, semantics see graph_rep.encode_graph's `ladder`
             lad.append(np.stack([_cb_elev(_fit(Ql, min(d, deg), basis)[0], deg, basis).ravel()
                                  for d in ladder]))
         curves.append(coef.ravel()); rprofs.append(rc.ravel())

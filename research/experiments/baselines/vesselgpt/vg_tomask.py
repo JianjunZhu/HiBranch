@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""§82.42.87 VesselGPT 生成样本 → 本项目评估用掩膜（npz：bits / shape / spacing，同 g0_common.save_mask，gen_eval measure 可读）。
+"""§82.42.87 VesselGPT generates sample → this project's evaluation mask (npz: bits / shape / spacing, same as g0_common.save_mask, readable by gen_eval measure).
 
-这一步是本项目的格式适配，不是 VesselGPT 的一部分。渲染（写明）：
-  - 树：解码数组（阈值后）→ 官方 tree_functions.deserialize_pre_order_k(k = 39)；先序数组里多出的尾巴（反序列化未消费的部分）丢弃并计数。
-  - 中心线 + 半径（本项目显式中心线 + 半径的渲染口径，同 B5 / cap 臂）：节点 = 球心，父子节点之间画锥台胶囊
-    （probe_datasets.rasterise_capsules）。节点半径 = 该节点截面 B 样条 50 个采样点到节点中心的平均距离（等效圆截面）；
-    截面退化（官方 sdf.sample_spline 判据：节点向量均值 ≈ 1）时沿用父节点半径（同官方 vessel3 沿用上一截面）。
-    → 丢掉了非圆截面信息；官方网格化（sdf/d3.vessel3 的 SDF + marching cubes）逐点 Python 循环，在体素网格上不可行，未用。
-  - 物理尺度：样本是归一化单位（根在原点、|坐标| ≤ 1）。mm / 单位 从该解剖训练样本（prep/samples.jsonl 的 mm_per_unit，r = 0）
-    经验分布中按样本种子抽取；体素各向同性，间距 = 该解剖训练集逐例最小体素间距中位数（主动脉 1.5 mm、冠脉 0.350 mm）；
-    网格 = 胶囊包围盒外扩 2 格。不做连通分量保留（评估管线自己处理）。
+This step is format adaptation for this project, not part of VesselGPT. Rendering (specified):
+  - tree: deserialize pre-order array (after threshold) → official tree_functions.deserialize_pre_order_k(k=39); discard and count the extra tail (unconsumed part during deserialization).
+  - central line + radius (this project explicitly renders the central line + radius protocol, same as B5 / cap arm): node = sphere center, draw frustum capsule between parent and child nodes
+    (node_radius = mean(distance from B-spline 50 sample points on node cross-section to node center) (equivalent circular cross-section);
+    Section degeneration (official sdf.sample_spline criterion: node vector mean ≈ 1) uses parent radius (as in official vessel3, inherits from previous section).
+    → Lost non-circular cross-section information; official meshing (sdf/d3.vessel3's SDF + marching cubes) point-wise Python loop is infeasible on voxel grid, not used.
+  - Physical scale: sample is in normalized units (root at origin), |coordinates| ≤ 1). mm / unit from this anatomy training sample (prep/samples.jsonl's mm_per_unit, r = 0)
+    sample seed drawn from empirical distribution; voxel isotropic spacing = median of per-case minimum voxel spacing in the anatomy training set (aorta 1.5 mm, coronary 0.350 mm);
+    Mesh = Capsule AABB expanded by 2 units. No component preservation (evaluation pipeline handles this).
 """
 import argparse, json, random, sys, zlib
 from pathlib import Path
@@ -49,7 +49,7 @@ def tree_to_graph(tree):
             E.append((par, i))
         st.append((node.right, i)); st.append((node.left, i))
     R = np.array(R, float)
-    if np.isnan(R).any():                                  # 根即退化且无父：取全树中位
+    if np.isnan(R).any():                                  # Root is degenerated and has no parent: take median of entire tree
         R[np.isnan(R)] = np.nanmedian(R) if np.isfinite(R).any() else 0.0
     return np.array(C).reshape(-1, 3), R, np.array(E, np.int64).reshape(-1, 2)
 
@@ -58,14 +58,14 @@ def convert(npy, an, mm_pool, seed, out_path):
     data = np.load(npy)
     tree, rest = deserialize_pre_order_k(list(data.flatten()), k=39)
     if tree is None:
-        return dict(ok=False, err="空树")
+        return dict(ok=False, err="empty tree")
     C, R, E = tree_to_graph(tree)
     mm = float(random.Random(seed).choice(mm_pool))
     sp = SPACING[an]; Cm = C * mm; Rm = np.abs(R) * mm
     lo = Cm.min(0) - Rm.max() - 2 * sp; hi = Cm.max(0) + Rm.max() + 2 * sp
     shape = tuple(int(x) for x in np.ceil((hi - lo) / sp) + 1)
     if np.prod(shape) > 1024 ** 3:
-        return dict(ok=False, err=f"网格过大 {shape}")
+        return dict(ok=False, err=f"grid too large {shape}")
     P = PD.rasterise_capsules(Cm - lo, Rm, E, shape, np.array([sp] * 3))
     out_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = out_path.with_suffix(".tmp.npz")
@@ -78,7 +78,7 @@ def convert(npy, an, mm_pool, seed, out_path):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--anat", required=True)
-    ap.add_argument("--samples", required=True, help="vg_sample 的输出目录（含 npy/）")
+    ap.add_argument("--samples", required=True, help="output directory of vg_sample (including npy/)")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
     R = [json.loads(l) for l in open(ROOT / "outputs/gen6/ext/vesselgpt/prep/samples.jsonl")]

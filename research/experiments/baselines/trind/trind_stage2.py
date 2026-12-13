@@ -1,43 +1,43 @@
 #!/usr/bin/env python3
-"""§82.42.85 TrIND 官方 Stage 2（INR 权重空间扩散）在本项目数据上的驱动：每解剖一个无条件模型。
+"""§82.42.85 TrIND Official Stage 2 (INR weight space diffusion) driven by this project's data: anatomizing an unconditional model.
 
-官方代码 third_party/trind @ 25651a3（MIT）的 src/ 一字不改，全部从官方模块导入：
-  DiffusionTrainer（src/trainer.py）、Transformer（src/transformer.py）、ResnetFC（src/models.py）、
-  flatten_mlp_params / get_mlp_params_as_matrix / generate_mlp_from_weights（src/utils.py）、GaussianDiffusion（经 DiffusionTrainer）。
-本文件 = 官方 stage2.py 的 run() 加必要适配。超参数（DEFAULTS）逐项抄官方 stage2.py 的 argparse 缺省，
-只有两项按论文（paper.pdf 第 3 节 Implementation Details）改：timesteps 500 → 1000、scheduler_step 100 → 200。
+official code third_party/trind @ 25651a3 (MIT) src/ unchanged, all imports from official module:
+  DiffusionTrainer (src/trainer.py), Transformer (src/transformer.py), ResnetFC (src/models.py),
+  flatten_mlp_params / get_mlp_params_as_matrix / generate_mlp_from_weights (src/utils.py), GaussianDiffusion (via DiffusionTrainer).
+This file = official stage2.py's run() with necessary adaptations. Hyperparameters (DEFAULTS) copied item by item from official stage2.py's argparse defaults,
+Only two changes according to paper.pdf Section 3 Implementation Details: timesteps 500 → 1000, scheduler_step 100 → 200.
 
-与官方 stage2.py 的差别（只有这些；编号同 EXPERIMENT_LOG §82.42.85「Stage 2 必要适配」）：
-  1. 数据：读本项目 Stage 1 权重（trind_fit.py 的 weights/<uid>.pth 里的 state_dict）代替作者本机硬编码路径的 VascWeightDataset；
-     __getitem__ 返回与官方相同的五元组 (w, w, w, matrix, name)，name = "<解剖>_data<序号>"。
-  2. 官方 stage2.py 跑不起来的 bug 的最小修补：补导入 Transformer；cfg → args；method → "trind"；
-     training_step 对整批名字（list）调 .split 会抛错、得到的 shape_id 也没被用 → 子类里删这一行，其余逐行同官方。
-  3. 不做验证（官方每 100 epoch 在作者 val split 上算 MMD / COV / 1-NNA；本项目不得用 Val 选择）→ 不传验证集，
-     不存按 val 指标挑的 best-val-* 检查点；取第 6000 epoch 的最终模型。
-  4. 不做可视化：官方 training_epoch_end 每 100 epoch 采 4 个样本、pyrender 渲染、传 wandb → 只保留 epoch_loss 记录。
-  5. wandb → 关闭（WANDB_MODE=disabled），改用 Lightning CSVLogger。
-  6. 存盘：每 50 epoch 存 last（官方每 epoch），另每 1000 epoch 留快照；检查点另含随机数状态，续训时恢复。
-  7. pl.seed_everything(seed)（官方 --seed 1997 未接入）。
-  8. 单卡 DDPStrategy（与官方相同的 Lightning 策略对象，单卡时也注入 shuffle 的 DistributedSampler）；MASTER_PORT 显式指定。
-  9. 效率与 bug（不改数学）：DataLoader persistent_workers=True；torch 1.12.0 续训时 AdamW 的 state["step"] 被搬上 GPU 触发断言 → on_train_start 放回 CPU；
-     save_hyperparameters 不把训练集对象与模型写进检查点；Pace 回调只打印进度。
+Differences from official stage2.py (only these; numbering matches EXPERIMENT_LOG §82.42.85 «Stage 2 Necessary Adaptations»):
+  Data: Replace the hardcoded path in the author's code with the Stage 1 weights (state_dict from weights/<uid>.pth in trind_fit.py) in VascWeightDataset;
+     __getitem__ returns the same five-tuple (w, w, w, matrix, name), name = "<anatomy>_data<index>".
+  Minimal patch for bug in official stage2.py: add Transformer import; cfg → args; method → "trind";
+     Deleting this line in subclass; apply the same to other lines as in official implementation.
+  3. No validation (officially computes MMD / COV / 1-NNA every 100 epochs on author's val split; this project must not use Val for selection) → do not pass validation set,
+     No best-val-* checkpoint selected by val metric; use final model from epoch 6000.
+  4. No visualization: official training_epoch_end samples 4 samples every 100 epochs, renders with pyrender, sends to wandb → retains only epoch_loss recording.
+  5. wandb → disabled (WANDB_MODE=disabled), switch to Lightning CSVLogger.
+  6. Save: save last every 50 epoch (officially every epoch), and take snapshot every 1000 epoch; checkpoints include random number states for resume training.
+  7. pl.seed_everything(seed) (official --seed 1997 not integrated).
+  8. Single-card DDPStrategy (same as official Lightning strategy object, with DistributedSampler injecting shuffle for single-card case); MASTER_PORT explicitly specified.
+  Efficiency and bugs (without modifying math): DataLoader persistent_workers=True; in PyTorch 1.12.0, during fine-tuning, AdamW's state["step"] is moved to GPU, triggering an assertion → move back to CPU in on_train_start;
+     save_hyperparameters does not include the training dataset object or the model in the checkpoint; the Pace callback only prints progress.
 
-子命令
-  train   --anat <解剖> --stage1 <Stage 1 臂目录> --run <输出目录> [--epochs 6000] [--limit N] [--resume]
-  sample  --run <输出目录> --ckpt <检查点> --n <个数> --out <目录> [--seed S] [--batch B]
-          → out/weights_s<seed>.pth（展平权重，同官方 sample_x_0s.pth）、out/masks/<anat>_s<seed>_<i>.npz（bits / shape / spacing，
-            同 g0_common.save_mask，gen_eval measure 可读）、out/samples.jsonl（逐样本元数据）。
-须在 conda 环境 trind（python 3.8、torch 1.12.0+cu113、pytorch-lightning 1.7.5）中运行。只读 Train（G1 训练集），不读 Val / Test。
+Subcommands
+  train --anat <anatomy> --stage1 <Stage 1 arm directory> --run <output directory> [--epochs 6000] [--limit N] [--resume]
+  sample --run <output_directory> --ckpt <checkpoint> --n <count> --out <directory> [--seed S] [--batch B]
+          → out/weights_s<seed>.pth (flattened weights, same as official sample_x_0s.pth), out/masks/<anat>_s<seed>_<i>.npz (bits / shape / spacing),
+            Same as g0_common.save_mask (gen_eval measure readable), out/samples.jsonl (per-sample metadata).
+Run in conda environment trind (python 3.8, torch 1.12.0+cu113, pytorch-lightning 1.7.5). Read only Train (G1 training set), do not read Val / Test.
 """
 import argparse, hashlib, json, os, random, sys, time
 from argparse import Namespace
 from pathlib import Path
 
-os.environ.setdefault("PYOPENGL_PLATFORM", "egl")                # 官方 stage2.py 同设
-os.environ["WANDB_MODE"] = "disabled"                             # 适配 5
+os.environ.setdefault("PYOPENGL_PLATFORM", "egl")                # Official stage2.py also set
+os.environ["WANDB_MODE"] = "disabled"                             # Adapt 5
 ROOT = Path(__file__).resolve().parents[3]
 TRIND = ROOT / "third_party/trind"
-os.environ.setdefault("TORCH_HOME", str(ROOT / "outputs/baselines/trind_logs/torch_home"))   # 共享缓存的 Inception 权重是截断文件（MANIFEST）
+os.environ.setdefault("TORCH_HOME", str(ROOT / "outputs/baselines/trind_logs/torch_home"))   # Shared cache Inception weights are truncation file (MANIFEST)
 sys.path.insert(0, str(TRIND))
 
 import numpy as np                                                # noqa: E402
@@ -48,22 +48,22 @@ from torch.utils.data import Dataset                              # noqa: E402
 
 from src.models import ResnetFC                                   # noqa: E402
 from src.trainer import DiffusionTrainer                          # noqa: E402
-from src.transformer import Transformer                           # noqa: E402（官方 stage2.py 漏了这行导入，适配 2）
+from src.transformer import Transformer                           # noqa: E402 (official stage2.py missed this import, adapt 2)
 from src.utils import flatten_mlp_params, get_mlp_params_as_matrix, generate_mlp_from_weights   # noqa: E402
 
 from train_lists import SPLIT_JSON, train_lists
-# 官方 stage2.py argparse 缺省（逐项抄录；行尾注明论文改值）
+# official stage2.py argparse defaults (verbatim copy; line end annotated with paper values)
 DEFAULTS = dict(
     batch_size=8, dset_name="vasc", epochs=6000, accum_iter=1, ckpt_path=None, weight_decay=5e-5, lr=1e-3, nsample=10000,
     seed=1997, test_only=False, num_workers=4, pin_mem=False, beta_schedule="linear", test_sample_mult=1.1, augment="",
     augment_amount=0.0,
-    timesteps=1000,            # 官方缺省 500；论文「1k diffusion time-steps」
-    scheduler_step=200,        # 官方缺省 100；论文「0.9 × α decay per 200 epoch」
+    timesteps=1000,            # Official default 500; paper "1k diffusion time-steps"
+    scheduler_step=200,        # Official default 100; paper "0.9 × α decay per 200 epoch"
     sampling="ddim", num_points=5000, mlp_dims=128, mlp_type="mlp", d_hidden=128, n_blocks=5, n_embed=128, n_layers=4, n_heads=4,
     condition="no", split_policy="layer_by_layer", use_global_residual=False, model_mean_type="START_X",
-    model_var_type="FIXED_LARGE", loss_type="MSE", method="trind",   # method：官方未定义（适配 2）
+    model_var_type="FIXED_LARGE", loss_type="MSE", method="trind",   # method: officially undefined (adapt 2)
 )
-# 导出：每解剖训练集逐例最小体素间距的中位数（mm），§82.42.85 预登记
+# Export: median minimum voxel spacing per case in anatomy training set (mm), §82.42.85 pre-registration
 EXPORT_SPACING = dict(airway=0.625, cerebral=0.469, pulmonary=0.762, coronary=0.350, liver=0.700, aorta=1.500, mesenteric=0.700)
 CHUNK = 1 << 18
 
@@ -73,9 +73,9 @@ def make_args(**over):
     return Namespace(**d)
 
 
-# ------------------------------------------------------------------------------------------------ 适配 1：数据
+# Adaptation 1: Data
 class ArborWeightDataset(Dataset):
-    """官方 VascWeightDataset 的 __getitem__ 逐行同（augment 为空时 get_weights 原样返回）；只换数据来源。"""
+    """Official VascWeightDataset's __getitem__ proceeds line by line as in (when augmentation is empty, get_weights returns unchanged); only the data source is replaced."""
 
     def __init__(self, anat, stage1_dir, uids):
         self.sample_sd = ResnetFC(d_in=3, d_latent=0, d_out=1).state_dict()
@@ -98,18 +98,18 @@ class ArborWeightDataset(Dataset):
         return wts.float(), prev_wts.float(), prev_wts.float(), matrix.float(), self.names[idx]
 
 
-# ------------------------------------------------------------------------------------------------ 适配 2 / 4 / 6
+# Adapt 2 / 4 / 6
 class TrainerArbor(DiffusionTrainer):
     def save_hyperparameters(self, *args, **kwargs):
-        """官方 __init__ 里的 self.save_hyperparameters() 会把整个训练集对象（全部 Stage 1 权重，肺约 1 GB）和模型一起写进每个检查点；
-        这里只忽略这几个对象（cfg 等照存），不影响训练（适配 6 的存盘部分）。"""
+        """The self.save_hyperparameters() in the official __init__ saves the entire training dataset object (all Stage 1 weights, lung approximately 1 GB) along with the model into each checkpoint;
+        Here only ignore these objects (cfg etc. preserved), no impact on training (adapt 6's save part)."""
         import inspect
         kwargs.setdefault("ignore", ["model", "train_dt", "val_dt", "test_dt"])
         kwargs.setdefault("frame", inspect.currentframe().f_back)
         return super().save_hyperparameters(*args, **kwargs)
 
     def training_step(self, train_batch, batch_idx):
-        """官方 DiffusionTrainer.training_step 逐行照抄，只删去 `shape_id = int(name.split("_data")[-1])`（整批名字是 list，会抛错；结果未被使用）。"""
+        """official DiffusionTrainer.training_step line-by-line copy, only remove `shape_id = int(name.split("_data")[-1])` (batch names are list, would throw error; result is not used)."""
         input_data = train_batch[0]
         self.mlp_kwargs = dict(mlp_type=self.cfg.mlp_type, model_type=self.cfg.mlp_type, output_type="occ",
                                mlp_dims=self.cfg.mlp_dims, out_size=1, out_act="sigmoid")
@@ -123,15 +123,15 @@ class TrainerArbor(DiffusionTrainer):
     def training_epoch_end(self, outputs) -> None:
         epoch_loss = sum(output["loss"] for output in outputs) / len(outputs)
         self.log("epoch_loss", epoch_loss)
-        # 官方此后每 100 epoch：ddim 采 4 个样本 → marching cubes → pyrender 渲染 → wandb（只为可视化），删去（适配 4）
+        # Official every 100 epoch: ddim sample 4 samples → marching cubes → pyrender render → wandb (for visualization), remove (adapt to 4)
 
     def on_save_checkpoint(self, checkpoint):
         checkpoint["rng_state"] = dict(python=random.getstate(), numpy=np.random.get_state(), torch=torch.get_rng_state(),
                                        cuda=torch.cuda.get_rng_state_all())
 
     def on_train_start(self):
-        """torch 1.12.0 已知问题：续训时 Lightning 把 Adam 状态整体搬上 GPU，连 state["step"] 也搬了，
-        而 capturable=False 的 AdamW 断言 step 必须在 CPU → 续训第一步就抛错。这里把 step 放回 CPU（数值不变，只是存放位置）。"""
+        """Known issue in torch 1.12.0: Lightning transfers entire Adam state to GPU during continued training, including state["step"],
+        and for AdamW with capturable=False, the step must raise an error on CPU at the first training step; here, the step is moved back to CPU (value unchanged, only storage location changed)."""
         for opt in self.trainer.optimizers:
             for stt in opt.state.values():
                 if torch.is_tensor(stt.get("step")) and stt["step"].is_cuda:
@@ -143,12 +143,12 @@ class TrainerArbor(DiffusionTrainer):
             random.setstate(r["python"]); np.random.set_state(r["numpy"]); torch.set_rng_state(r["torch"])
             try:
                 torch.cuda.set_rng_state_all(r["cuda"])
-            except Exception as ex:                                # 换卡数时
-                print("cuda rng 未恢复：", ex, flush=True)
+            except Exception as ex:                                # when swapping cards
+                print("cuda rng not recovered: ", ex, flush=True)
 
 
 class LastEvery(pl.Callback):
-    """每 every 个 epoch 原子地写一次 last.ckpt（先写 .tmp 再改名；含 Lightning 的全部训练状态 + on_save_checkpoint 加的随机数）。"""
+    """Write last.ckpt atomically once per epoch (first write as .tmp then rename; includes all training state from Lightning + random numbers added by on_save_checkpoint)."""
 
     def __init__(self, path, every):
         self.path, self.every = Path(path), every
@@ -160,7 +160,7 @@ class LastEvery(pl.Callback):
 
 
 class Pace(pl.Callback):
-    """只打印进度（步数、epoch、墙钟、s/步、最近损失），供监察；不影响训练。"""
+    """Only print progress (step, epoch, wall time, s/step, latest loss) for monitoring; do not affect training."""
 
     def __init__(self, every=1000):
         self.every, self.t0, self.s0 = every, None, None
@@ -176,7 +176,7 @@ class Pace(pl.Callback):
 
 
 def build_model(args):
-    """官方 stage2.py：mlp = ResnetFC(d_in=3, d_latent=0, d_out=1)；按 state_dict 每个张量一个 token。"""
+    """official stage2.py: mlp = ResnetFC(d_in=3, d_latent=0, d_out=1); one token per tensor in state_dict."""
     mlp = ResnetFC(d_in=3, d_latent=0, d_out=1)
     state_dict = mlp.state_dict()
     layers, layer_names = [], []
@@ -196,9 +196,9 @@ def cmd_train(a):
     from pytorch_lightning.loggers import CSVLogger
     run = Path(a.run); run.mkdir(parents=True, exist_ok=True)
     args = make_args(epochs=a.epochs, output_dir=run, seed=a.seed)
-    pl.seed_everything(args.seed)                                 # 适配 7
+    pl.seed_everything(args.seed)                                 # Adapt 7
     uids = train_lists(a.split)[a.anat]
-    if a.exclude_file:                                             # Stage 1 重试后仍失败的病例（逐例记入 EXPERIMENT_LOG）
+    if a.exclude_file:                                             # Stage 1 cases failing after retry (record per case in EXPERIMENT_LOG)
         bad = set(Path(a.exclude_file).read_text().splitlines()); uids = [u for u in uids if u not in bad]
     if a.limit:
         uids = uids[: a.limit]
@@ -206,11 +206,11 @@ def cmd_train(a):
         raise ValueError(f"No training examples for {a.anat}")
     t0 = time.time()
     ds = ArborWeightDataset(a.anat, a.stage1, uids)
-    print(f"{a.anat}：{len(ds)} 例 Stage 1 权重读入 {time.time() - t0:.1f} s", flush=True)
+    print(f"{a.anat}: {len(ds)} Example Stage 1 weight loading {time.time() - t0:.1f} s", flush=True)
     model, D = build_model(args)
     loader = torch.utils.data.DataLoader(ds, batch_size=args.batch_size, num_workers=args.num_workers, pin_memory=args.pin_mem,
-                                         drop_last=False, prefetch_factor=2,          # 官方 stage2.py 同参数（无 shuffle，Lightning DDP 注入）
-                                         persistent_workers=True)   # 只为效率（官方每个 epoch 重开 4 个 worker；小解剖一个 epoch 只有几步，开销约 2 s/epoch）
+                                         drop_last=False, prefetch_factor=2,          # Official stage2.py with same parameters (no shuffle, Lightning DDP injected)
+                                         persistent_workers=True)   # For efficiency (officially, 4 workers are restarted per epoch; small anatomy requires only a few steps per epoch, with overhead approximately 2 s/epoch)
     input_data = next(iter(loader))[0]
     print("Input data shape, min, max:", input_data.shape, input_data.min(), input_data.max(), flush=True)
     diffuser = TrainerArbor(model, ds, None, None, mlp_kwargs_of(args), input_data.shape, args.method, args)
@@ -220,7 +220,7 @@ def cmd_train(a):
                 pid=os.getpid(), started=time.strftime("%F %T"), resume=bool(a.resume))
     (run / ("meta_resume.json" if a.resume else "meta.json")).write_text(json.dumps(meta, ensure_ascii=False, indent=1))
     (run / "uids.txt").write_text("\n".join(uids) + "\n")
-    last_saver = LastEvery(run / "ckpt" / "last.ckpt", a.save_every)   # Lightning 1.7 的 save_last 无视 every_n_epochs、每个 epoch 都写 0.5 GB
+    last_saver = LastEvery(run / "ckpt" / "last.ckpt", a.save_every)   # Lightning 1.7's save_last ignores every_n_epochs and saves 0.5 GB every epoch
     snap_saver = ModelCheckpoint(dirpath=run / "snap", filename="ep{epoch:05d}", save_on_train_epoch_end=True,
                                  every_n_epochs=a.snap_every, save_top_k=-1, auto_insert_metric_name=False)
     os.environ.setdefault("MASTER_PORT", str(a.port))
@@ -241,7 +241,7 @@ def cmd_train(a):
     trainer.save_checkpoint(str(run / "final.ckpt"))
     done = dict(finished=time.strftime("%F %T"), wall_sec=round(dt, 1), global_step=int(trainer.global_step), epoch=int(trainer.current_epoch))
     (run / ("done_resume.json" if a.resume else "done.json")).write_text(json.dumps(done, ensure_ascii=False))
-    print("完成", done, flush=True)
+    print("done", done, flush=True)
 
 
 # ------------------------------------------------------------------------------------------------ sample
@@ -258,7 +258,7 @@ def load_diffuser(run, ckpt):
 
 @torch.no_grad()
 def decode_grid(weights, args, N):
-    """官方 generate_mlp_from_weights → [-1, 1]³ 上 N³ 规则网格（同官方 run_marching_cubes 的 linspace）→ sigmoid > 0.5。"""
+    """official generate_mlp_from_weights → [-1, 1]³ upper N³ grid (same as official run_marching_cubes linspace) → sigmoid > 0.5."""
     mlp = generate_mlp_from_weights(weights.float().cpu(), mlp_kwargs_of(args)).cuda().eval()
     x = torch.linspace(-1, 1, N, device="cuda")
     out = torch.empty(N ** 3, dtype=torch.bool, device="cuda")
@@ -282,7 +282,7 @@ def cmd_sample(a):
     t0 = time.time()
     for b0 in range(0, a.n, a.batch):
         b = min(a.batch, a.n - b0)
-        xs.append(diffuser.diff.ddim_sample_loop(diffuser.model, (b, diffuser.image_size[1])).float().cpu())   # 官方 calc_metrics 同调用
+        xs.append(diffuser.diff.ddim_sample_loop(diffuser.model, (b, diffuser.image_size[1])).float().cpu())   # official calc_metrics sync call
     X = torch.cat(xs) / args.normalization_factor
     t_samp = time.time() - t0
     torch.save(dict(sample=X, ckpt=str(a.ckpt), global_step=gstep, epoch=ep, seed=a.seed), out / f"weights_s{a.seed}.pth")
@@ -318,7 +318,7 @@ def main():
     p.add_argument("--split", type=Path, default=SPLIT_JSON)
     p.add_argument("--anat", required=True, choices=list(EXPORT_SPACING)); p.add_argument("--stage1", required=True)
     p.add_argument("--run", required=True); p.add_argument("--epochs", type=int, default=DEFAULTS["epochs"])
-    p.add_argument("--limit", type=int, default=0, help="只用前 N 例（小批量）"); p.add_argument("--resume", action="store_true")
+    p.add_argument("--limit", type=int, default=0, help="Use only the first N cases (small batch)"); p.add_argument("--resume", action="store_true")
     p.add_argument("--seed", type=int, default=DEFAULTS["seed"]); p.add_argument("--port", type=int, default=29600)
     p.add_argument("--save-every", type=int, default=50); p.add_argument("--snap-every", type=int, default=1000)
     p.add_argument("--log-every", type=int, default=50); p.add_argument("--exclude-file", default=None)

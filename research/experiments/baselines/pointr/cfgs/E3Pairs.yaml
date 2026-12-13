@@ -1,4 +1,4 @@
-NAME: PCN          # 实为 ptr_main.E3Pairs（以 PCN 之名注册，见 ptr_main.py）
+NAME: PCN          # The adapter registers ptr_main.E3Pairs under the PCN name.
 N_POINTS: 16384
 SPLIT_FILE: data/e3_ifnet/split.json
-CARS: FALSE        # = PCN.yaml（只在官方 runner 里判断是否 Cars 子集）
+CARS: FALSE        # Matches PCN.yaml. The upstream runner uses this only to identify the Cars subset.

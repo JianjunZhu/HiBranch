@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""选点云→掩膜转换的 f（EXPERIMENT_LOG E3-PoinTr 预登记节）：IF-Net 留出的 225 棵 Train 树（ifn split.json 的 val，不含 sel_ref），
-完整掩膜 L 表面按面积均匀 16,384 点（= PoinTr 训练真值同一采样，种子 crc32(uid)）→ ptr_convert.points_to_mask（闭运算式）→ 与 L 比 Dice、clDice。
-f ∈ {2, 3, 4, 5, 6, 8}；选 Dice 的树平均最高者（平局取小 f）。只用真值点云，不看任何方法输出、不看 sel_ref / Val。
-输出 outputs/e3/pointr/convert_select.{jsonl,json}。解释器 nnunet_v4（CPU）。"""
+"""Select point cloud → mask conversion in (EXPERIMENT_LOG E3-PoinTr pre-registration step): IF-Net holdout of 225 Train trees (ifn split.json val, excluding sel_ref),
+Complete mask L surface sampled uniformly with 16,384 points (= PoinTr training ground truth sampling, seeds crc32(uid)) → ptr_convert.points_to_mask (closing operation) → Dice, clDice comparison with L.
+f ∈ {2, 3, 4, 5, 6, 8}; select the tree with the highest average Dice (tie-breaker: smaller f). Use only ground truth point clouds, do not consider any method output or sel_ref / Val.
+outputs/e3/pointr/convert_select.{jsonl,json}. interpreter nnunet_v4 (CPU)."""
 import json, os, sys, zlib
 from pathlib import Path
 for _v in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):

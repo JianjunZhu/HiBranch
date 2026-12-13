@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""§82.42.55 收尾 1：DGCI 半体素改正后的重解码（只重解码、不重拟合；不做连通域处理）。
+"""§82.42.55 Tail 1: DGCI half-pixel correction re-encoding (only re-encoding, no re-fitting; no connected component processing).
 
-对每个潜码维数 D（128 / 1152 / 2304 / 2880 / 3072）与 7 个解剖：
-  已存留出例潜码 experiments/dgci/recon/dgci_anat_<解剖><D>_valfit/<uid>/<uid>_latent.json（与现有合并臂
-  dgci_anat<D>/bytes.jsonl 的 fit_steps 逐例核对过一致）+ 该解剖该维数的冻结模型 experiments/dgci/logs/anat_<解剖><D>/checkpoints/model_final.pth
-  → dgci_to_masks.one（原样调用；--no-kc；--voxel-offset 0.0 即体素 i 的中心在 i × 间距，与训练约定一致）
-  → outputs/baselines/dgci_anat<D>_hv0/masks/<uid>.npz（压缩 npz，eval_masks.py 直接读）+ bytes.jsonl + MANIFEST.json。
-唯一的行为差别 = 体素中心偏移 0.5 → 0（§82.42.47）。旧产物（dgci_anat128、dgci_anat<D>_nokc 等）一律不动。
+For each latent dimension D (128 / 1152 / 2304 / 2880 / 3072) and 7 anatomy:
+  Holdout case latent code experiments/dgci/recon/dgci_anat_<anatomy><D>_valfit/<uid>/<uid>_latent.json (merged with existing arm)
+  fit_steps verified per case consistent) + frozen model for this anatomy and dimension: experiments/dgci/logs/anat_<anatomy><D>/checkpoints/model_final.pth
+  → dgci_to_masks.one (original call; --no-kc; --voxel-offset 0.0 i.e. voxel i center at i × spacing, consistent with training agreement)
+  → outputs/baselines/dgci_anat<D>_hv0/masks/<uid>.npz (compressed npz, directly read by eval_masks.py) + bytes.jsonl + MANIFEST.json.
+The only behavioral difference = voxel center offset 0.5 → 0 (§82.42.47). All previous products (dgci_anat128, dgci_anat<D>_nokc, etc.) remain unchanged.
 
-多进程：同一作业表，按 <臂>/claims/<uid> 原子认领（O_CREAT | O_EXCL）；模型按 (D, 解剖) 懒加载。
-先设 CUDA_VISIBLE_DEVICES（nnunet_v4 环境）。只读 Val；Test 硬拦截。
-用法：CUDA_VISIBLE_DEVICES=5 nnunet_v4/python dgci_hv0.py --dims 128 1152 2304 2880 3072 [--limit-per-anat K] [--mem-gb 6]
-     dgci_hv0.py --manifest-only --dims …   （全部齐后写 MANIFEST.json）
+Multi-process: same job table, atomic claim by <arm>/claims/<uid> (O_CREAT) | O_EXCL); model loaded lazily by (D, anatomy).
+Set CUDA_VISIBLE_DEVICES (nnunet_v4 environment). Read-only Val; hard block Test.
+Usage: CUDA_VISIBLE_DEVICES=5 nnunet_v4/python dgci_hv0.py --dims 128 1152 2304 2880 3072 [--limit-per-anat K] [--mem-gb 6]
+     dgci_hv0.py --manifest-only --dims ... (generate MANIFEST.json after all components are aligned)
 """
 import argparse, fcntl, hashlib, json, os, sys, time
 from pathlib import Path
@@ -32,7 +32,7 @@ OFFSET = 0.0
 
 
 def save_mask_compressed(d, u, P):
-    """替换 T.save_mask：同一 bits / shape 约定，改存压缩 npz（T.one 随后从这个文件读回逐体素核对）。"""
+    """Replace T.save_mask: same bits/shape agreement, save compressed npz (T.one is subsequently read from this file for voxel-by-voxel verification)."""
     tmp = d / f".{u}.{os.getpid()}.tmp.npz"
     with open(tmp, "wb") as fh:
         np.savez_compressed(fh, bits=np.packbits(np.asarray(P, bool).ravel()), shape=np.array(P.shape))
@@ -149,8 +149,8 @@ def manifest(a):
         for r in rows.values():
             fs[str(r["fit_steps"])] = fs.get(str(r["fit_steps"]), 0) + 1
         man = dict(dim=D, n=len(rows), kc=False, voxel_offset=OFFSET, bytes_per_tree=4 * D,
-                   note="§82.42.55 收尾 1：半体素改正后的重解码（体素 i 的中心在 i × 间距，§82.42.47）；只重解码、不重拟合；"
-                        "不做任何连通域处理；评估用 eval_masks.py --no-inner-kc。",
+                   note="§82.42.55 Closure 1: Re-decoding after half-voxel correction (voxel i center at i × spacing, §82.42.47); re-decode only, no re-fitting; "
+                        "No connected component processing; evaluation using eval_masks.py --no-inner-kc.",
                    fit_steps=dict(sorted(fs.items())),
                    ckpt={c: dict(path=str(ckpt(c, D).relative_to(ROOT)), sha256=sha(ckpt(c, D))) for c in classes},
                    latents={c: str(latents(c, D).relative_to(ROOT)) for c in classes},
@@ -163,10 +163,10 @@ def manifest(a):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dims", type=int, nargs="+", required=True)
-    ap.add_argument("--limit-per-anat", type=int, default=0, help="只给贯通检查用")
-    ap.add_argument("--mem-gb", type=float, default=0.0, help="进程显存上限（torch 分配器口径）；0 = 不设")
+    ap.add_argument("--limit-per-anat", type=int, default=0, help="Only for continuity check")
+    ap.add_argument("--mem-gb", type=float, default=0.0, help="Process VRAM limit (torch allocator protocol); 0 = none")
     ap.add_argument("--manifest-only", action="store_true")
-    ap.add_argument("--ignore-claims", action="store_true", help="补跑失败例用（单进程）：已认领但未 ok 的病例也做")
+    ap.add_argument("--ignore-claims", action="store_true", help="Case of failed supplementary running (single process): cases already claimed but not OK are also processed")
     a = ap.parse_args()
     (manifest if a.manifest_only else run)(a)
 

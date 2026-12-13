@@ -1,6 +1,6 @@
 # @package _global_
-# §82.42.37 臂 2：官方 experiment/medvae_4x_1c_3d_finetuning.yaml 逐项照抄，只改数据（dataloader → bank_masks）、
-# 任务名、输出目录（官方配置里 output 为 null，训练结束保存时会报错）。批大小、轮数等在命令行覆盖并记录。
+# Based on experiment/medvae_4x_1c_3d_finetuning.yaml with the bank_masks loader,
+# a local task name and a writable output path. Record batch size and epoch overrides at launch.
 
 defaults:
   - override /dataloader: bank_masks.yaml
@@ -13,9 +13,9 @@ stage2: false
 device: cuda
 output: ${paths.output_dir}
 split_csv: ???
-num_workers: 10          # 官方 dataloader/default.yaml 的值
+num_workers: 10          # Defaults from the upstream dataloader/default.yaml.
 
-# 以下与官方配置相同
+# The following settings match the upstream configuration.
 mixed_precision: "no"
 gradient_accumulation_steps: 1
 max_epoch: 6400

@@ -1,24 +1,24 @@
 #!/usr/bin/env python3
-"""结构渲染的统一解剖方向（PROJECT §7 第 5 条，用户 2026-10-29：头上脚下、身体正面朝屏幕外）。
+"""Unified anatomy orientation for structural rendering (PROJECT §7 §5, user 2026-10-29: head up, feet down, body front facing away from screen).
 
-坐标链（EXPERIMENT_LOG 方向一节有详细说明）
-  库 / 样本坐标 = 「读入数组」的体素下标 × spacing（mm），轴序 zyx：
-    experiments/data_prep/probe_datasets.load 用 SimpleITK.GetArrayFromImage（或 nibabel 数组 .transpose(2, 1, 0)），
-    所以数组第 0 / 1 / 2 轴 = 影像索引 k / j / i；build_bank 只裁剪（crop_lo）不重采样、不重定向。
-  影像方向：ITK 方向矩阵 D（LPS，列 = 索引轴 i, j, k 的单位方向）。世界 LPS = origin + D · diag(sp_xyz) · (i, j, k)。
-    因此库坐标（zyx mm）的方向矩阵 M = D[:, ::-1]（列 = 数组第 0 / 1 / 2 轴在 LPS 里的方向），LPS 向量 = M @ v_zyx。
-  生成样本没有自己的影像：根位姿 / 体素间距 / 网格取「供体」（samples_*.jsonl 的 donor 字段；条件为真实病例时是 uid 字段），
-    方向沿用该例：pose_uid(rec) = rec["uid"] or rec["donor"]。
-  方向来源：sitk 读得到的用 ImageFileReader.ReadImageInformation 的方向；sitk 拒读（TotalSegmentator 部分文件方向不正交）或
-    ts8 读法用 nibabel affine（RAS → LPS：前两行取负）；HiPaS 只有 npz 数组、无任何方向信息 → 方向未知（UNVERIFIED_DS）。
-  不正交的方向矩阵取极分解的正交部分（只为渲染，不改数据）。
+Coordinate chain (EXPERIMENT_LOG direction details available in the section on direction)
+  bank / sample coordinates = voxel index of "read array" × spacing (mm), axis order zyx:
+    experiments/data_prep/probe_datasets.load use SimpleITK.GetArrayFromImage (or nibabel array .transpose(2, 1, 0)),
+    So array axes 0/1/2 = image index k/j/i; build_bank crops only (crop_lo) without resampling or reorientation.
+  Image orientation: ITK direction matrix D (LPS, column = unit direction for index axes i, j, k). World LPS = origin + D · diag(sp_xyz) · (i, j, k).
+    Thus bank coordinates (zyx mm) direction matrix M = D[:, ::-1] (columns = array axes 0/1/2 directions in LPS), LPS vector = M @ v_zyx.
+  Generate sample without own image: root pose / voxel spacing / grid take from 'donor' field in samples_*.jsonl; when real case, use uid field,
+    direction inherits from this case: pose_uid(rec) = rec["uid"] or rec["donor"].
+  Source direction: from ImageFileReader.ReadImageInformation in sitk; sitk rejects (non-orthogonal directions in TotalSegmentator parts)
+    ts8 reading uses nibabel affine (RAS → LPS: negate first two rows); HiPaS has only npz array, no directional information → direction unknown (UNVERIFIED_DS).
+  Take the orthogonal part of the polar decomposition of the non-orthogonal direction matrix (for rendering only, do not modify data).
 
-渲染约定（固定相机，不按解剖调视角）
-  画图坐标 X = L（患者左）、Y = P（患者后）、Z = S（头侧）；view_init(elev=0, azim=-90, roll=0)：相机在患者前方（−Y）沿前→后看，
-  屏幕右 = +X = 患者左（即患者右在屏幕左），屏幕上 = 头侧；正交投影。
+Rendering convention (fixed camera, not adjust view according to anatomy)
+  Plot coordinates X = L (patient left), Y = P (patient posterior), Z = S (cephalic); view_init(elev=0, azim=-90, roll=0): camera at patient's anterior (-Y) looking from front to posterior,
+  Right screen = +X = patient left (i.e., patient right is on screen left); superior screen = head side; orthogonal projection.
 
-缓存：outputs/orient/case_dir_v1.json（uid → LPS 方向 9 个数 + 来源）。只读 Train / Val 的头信息，不读 Test。
-用法：python scripts/fig_orient.py build      # 预先写满 Train / Val 全部病例的缓存并打印各数据集方向汇总
+Cache: outputs/orient/case_dir_v1.json (uid → LPS direction 9 numbers + source). Read only head information of Train/Val, do not read Test.
+Usage: python scripts/fig_orient.py build  # Pre-fill cache for all cases in Train/Val and print dataset orientation summary
 """
 import json, os, sys
 from pathlib import Path
@@ -27,16 +27,16 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / "outputs/orient/case_dir_v1.json"
-UNVERIFIED_DS = {"HiPaS-A", "HiPaS-V"}          # 无方向头信息；见 PENDING_NOTE
-PENDING_NOTE = ("HiPaS 原始数据只有 npz 数组（无 affine / 方向）：按「npz = DICOM 像素阵 [行, 列, 层]、标准轴位（行→后、列→左、层→头）」的假设渲染；"
-                "上下由肺尖形态佐证，左右与前后的正负号 NOT VERIFIED")
-# 无方向头信息的数据集的假设方向（LPS，列 = 索引轴 i, j, k；索引轴定义同 probe_datasets.load 的数组轴序 zyx 反过来）。
-# HiPaS：probe_datasets.load 把 npz (512, 512, Z) 做 transpose(2, 1, 0)，即 i = npz 第 0 轴、j = npz 第 1 轴。若 npz 是 DICOM pixel_array 的
-# [行, 列] 再叠层，则 i = 行 → 患者后（P）、j = 列 → 患者左（L）、k = 层 → 头侧（S，假设层号自足向头）。核对图（D = I 时）显示两肺左右排在
-# 前后方向上，证实 i / j 互换；肺尖朝上佐证 k → S；i、j 的正负号无从核对。
+UNVERIFIED_DS = {"HiPaS-A", "HiPaS-V"}          # Undirected head information; see PENDING_NOTE
+PENDING_NOTE = ("HiPaS raw data contains only npz arrays (no affine/direction): render assuming npz = DICOM pixel array [row, col, slice], standard orientation (row → posterior, col → left, slice → head); "
+                "Morphology at lung apex verified superior-inferior; anterior-posterior and left-right sign not verified")
+# Assumed direction for directionless head information dataset (LPS, column = index axis i, j, k; index axes defined opposite to probe_datasets.load array order zyx).
+# HiPaS: probe_datasets.load transposes npz (512, 512, Z) via transpose(2, 1, 0), i.e., i = npz axis 0, j = npz axis 1. If npz is a DICOM pixel_array's
+# [Row, Column] stacked by layer, then i = row → posterior (P), j = column → left (L), k = layer → superior (S, assuming layer index increases from foot to head). Cross-check diagram (D = I) shows left and right lung positions in:
+# Along the anteroposterior direction, i/j swap is confirmed; apical orientation upward supports k → S; signs of i and j cannot be verified.
 ASSUMED_D = {"HiPaS-A": [[0, 1, 0], [1, 0, 0], [0, 0, 1]], "HiPaS-V": [[0, 1, 0], [1, 0, 0], [0, 0, 1]]}
-FRONT = dict(elev=0.0, azim=-90.0, roll=0.0)   # 统一前视位
-CAPTION = "视角：统一前视位（按影像方向转到 LPS；头上脚下、身体正面朝屏幕外，患者右侧在屏幕左侧；生成样本沿用供体 / 来源病例的方向）"
+FRONT = dict(elev=0.0, azim=-90.0, roll=0.0)   # Uniform anterior view
+CAPTION = "View: Unified anterior view (rotate image direction to LPS; head up, feet down, body facing outward from screen, patient’s right side on the left of screen; generated sample follows donor/source case direction)"
 
 _cache = None
 _manifest = None
@@ -97,7 +97,7 @@ def _orth(D):
 
 
 def lps_dir(uid):
-    """uid 的 LPS 方向矩阵 D（列 = 索引轴 i, j, k）与来源。方向未知时返回 (None, 来源)。"""
+    """LPS direction matrix D (columns = index axes i, j, k) from source. Returns (None, source) when direction is unknown."""
     c = _load_cache()
     if uid not in c:
         D, src = _read_dir(uid)
@@ -107,7 +107,7 @@ def lps_dir(uid):
 
 
 def zyx_to_lps(uid):
-    """库坐标（数组轴 0 / 1 / 2 = k / j / i，mm）→ LPS 的 3×3 旋转 M（LPS = M @ v）。方向未知时用 ASSUMED_D（见 PENDING_NOTE），再无则 D = I。"""
+    """Bank coordinates (array axes 0 / 1 / 2 = k / j / i, mm) → LPS 3×3 rotation matrix M (LPS = M @ v). Use ASSUMED_D when direction is unknown (see PENDING_NOTE); otherwise D = I."""
     D, _ = lps_dir(uid)
     if D is None:
         D = np.asarray(ASSUMED_D.get(uid.split("__")[0], np.eye(3)), float)
@@ -115,24 +115,24 @@ def zyx_to_lps(uid):
 
 
 def to_lps(V, uid):
-    """(N, 3) zyx mm → (N, 3) LPS mm（只旋转，不平移）。"""
+    """(N, 3) zyx mm → (N, 3) LPS mm (only rotation, no translation)."""
     return np.asarray(V, float) @ zyx_to_lps(uid).T
 
 
 def mesh_lps(m, uid):
-    """(verts zyx, faces) → (verts LPS, faces)；None 透传。"""
+    """(verts zyx, faces) → (verts LPS, faces); None transparent."""
     return None if m is None else (to_lps(m[0], uid), m[1])
 
 
 def pose_uid(rec):
-    """生成样本记录 → 决定方向的病例：条件为真实病例时是 uid，否则是供体 donor。"""
+    """Generate sample record → determine direction: if true case, use uid, otherwise use donor."""
     u = rec.get("uid") or rec.get("donor")
     assert u, rec.get("sid")
     return u
 
 
 def pose_map(gen_dir):
-    """生成目录（含 samples_s*.jsonl）→ {sid: 决定方向的病例 uid}。"""
+    """Generate directory (including samples_s*.jsonl) → {sid: case uid determining direction}."""
     import glob
     out = {}
     for f in sorted(glob.glob(f"{gen_dir}/samples_s*.jsonl")):
@@ -149,14 +149,14 @@ def is_verified(uid):
 
 
 def front(ax, ortho=True):
-    """统一前视位：相机在患者前方，屏幕上 = 头侧，屏幕右 = 患者左。画图坐标须为 LPS。"""
+    """Standard anterior view: camera is in front of patient, screen = superior, screen right = patient left. Drawing coordinates must be LPS."""
     ax.view_init(**FRONT)
     if ortho:
         ax.set_proj_type("ortho")
 
 
 def frame(ax, V, half, zoom=1.0):
-    """以 V 的包围盒中心为中心、半宽 half（mm）设三轴范围，等比例，前视。"""
+    """Centered at the bounding box center of V, set three-axis range with half width (mm), isotropic, front view."""
     c = (V.max(0) + V.min(0)) / 2
     ax.set_xlim(c[0] - half, c[0] + half); ax.set_ylim(c[1] - half, c[1] + half); ax.set_zlim(c[2] - half, c[2] + half)
     ax.set_box_aspect((1, 1, 1), zoom=zoom); front(ax); ax.set_axis_off()
@@ -166,7 +166,7 @@ def build():
     sys.path.insert(0, str(ROOT / "experiments/mixed"))
     from common import uids
     from collections import Counter, defaultdict
-    us = uids("Train") + uids("Val")                    # 不读 Test
+    us = uids("Train") + uids("Val")                    # Do not read Test
     for n, (_, u) in enumerate(us):
         if u not in _load_cache():
             D, src = _read_dir(u); _cache[u] = dict(D=None if D is None else [float(x) for x in D.ravel()], src=src)

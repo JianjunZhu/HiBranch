@@ -1,33 +1,33 @@
 #!/usr/bin/env python3
-"""§82.42.87 VesselGPT 数据准备：本项目主动脉 / 冠脉 G1 训练集 → VesselGPT 官方格式的二叉树序列（每节点 39 维，先序，缺子节点写零向量）。
+"""§82.42.87 VesselGPT Data Preparation: Aortic/Coronary G1 Training Set → VesselGPT Official Binary Tree Sequence (39-dimensional per node, preorder, missing child nodes represented as zero vectors).
 
-只读 Train（outputs/repr/g1/split.json 的 "train"），不读 Val / Test。官方代码 third_party/vesselgpt @ aa379e9 一字不改，
-能直接调用的官方函数一律直接调用；notebook 里的单元按原文搬进本文件（逐行注明出处）。
+Read only Train (outputs/repr/g1/split.json's "train"), do not read Val / Test. Official code third_party/vesselgpt @ aa379e9 unchanged,
+Call official functions directly; paste notebook cells verbatim into this file (with original line citations).
 
-逐例流程（括号内为官方对应物）：
-  1. 读表征库：裁剪框掩膜（mask_bits）、锚点图 C（mm，体素 i 中心在 i·spacing）、E_all、spacing。
-  2. 去环【数据适配】：官方剔除含环树；本项目锚点图多含分叉缝合产生的小环 → 以边的欧氏长度取最小生成森林
-     （scipy minimum_spanning_tree；每个环去掉最长的一条边），记去掉的边数。
-  3. 拆分量【数据适配】：官方只处理单连通树；最小生成森林的每个连通分量（≥ 2 个锚点）作为一个独立样本。
-     每个分量对应掩膜里锚点落点最多的那个 26 连通分量（其网格用于截面）。
-  4. 网格（官方输入是血管网格 .vtp）：该掩膜分量 marching cubes（skimage lorensen，level 0.5，物理间距，同本项目 B8 OccNet 网格导出）。
-     归一化（normalizeMesh.ipynb）：网格包围盒中心平移到原点、最大半边长缩放到 1；锚点用同一变换。
-  5. 中心线（官方 vmtknetworkextraction + ResamplingRDP.interpolarRDP_conRadio(ε = 0.02)）：森林里两个非 2 度点之间的链 = 一个 cell，
-     每条链用官方 ResamplingRDP.rdp(ε = 0.02) 重采样（保留两端），点按 cell 顺序各自存一份（分叉点在每条 cell 里重复，同官方输出布局）。
-  6. 截面 B 样条：直接调用官方 splines.calculate_splines（切平面 ⟂ 切线、最近连通轮廓、splprep(s = 0.01, per, nest 12, k 3)、
-     分叉重复点取周长最小者、周长 > 3 × 均值的点退化）。
-  7. 图与二叉树：中心线写成 OBJ（官方 vtpToObj 经 vtkOBJExporter + 渲染窗口导出，这里直接按同一格式写 v / l 行，顶点顺序 = 点顺序），
-     直接调用官方 parseObj.calcularMatrizSplines（合并重复点）；含环检查、binarizar、直径中点定根、建 Arbol.Node 树：
-     sections.ipynb 单元 21 原文（见 graph_to_tree）。
-  8. 序列化：先序、缺子节点写 39 个 0（官方 tree_functions.serialize_pre_order_k）。官方 traversefeaturesSerializado 返回 features[:-1]
-     会丢掉根节点（疑似缺陷，见 §82.42.87），未照搬；改为直接先序序列化整棵树。
-  9. 归一化与旋转增广（datasets.ipynb 单元 7 splines_dataset，rotation 两行按作者发布数据的实际做法恢复——发布的 Rotaciones 数据经核对是
-     「根归零 → 旋转 xyz 与截面采样点 → 按 xyz ∪ 截面采样点的绝对值最大值缩放 → splprep(s = 1e-7) 重拟合截面」）：
-     n_rot = 4（r = 0 不旋转；r = 1..3 角度 randint(10, 350)°、轴 np.random.rand(3)），文件名 <主干>.npy、rot{r}-<主干>.npy（同 Rotaciones）。
-     官方退化截面分支用了上一个节点的 tck（变量残留，缺陷；首个节点即退化时抛 NameError）→ 改用该分支自己算出的 coeffs（写明）。
- 10. 上下文：slot 数 = 2N + 1 > 199（token > 3,186，论文规模上限）的样本剔除【用户方案 A】；不做高度裁剪。
-输出：<out>/npy/<解剖>/*.npy；<out>/samples.jsonl（逐分量：锚点数、去掉的边、RDP 点数、二叉化后节点数、slot、是否纳入、失败原因）。
-解释器：vesselgpt 环境（vtk 9.7、pyvista、skimage）。
+Per-case workflow (parentheses contain official counterpart):
+  1. Read representation bank: clipping box mask (mask_bits), anchor map C (mm, voxel center at i·spacing), E_all, spacing.
+  2. Ring removal [data adaptation]: Officially excludes cyclic trees; this project's anchor graph often contains small rings from branch suturing → uses Euclidean edge length to compute minimum spanning forest
+     (scipy.minimum_spanning_tree; remove the longest edge from each cycle), count the number of removed edges.
+  Split component [data adaptation]: Officially only processes single-connected trees; each connected component of the minimum spanning forest (≥ 2 anchors) is treated as an independent sample.
+     Each component corresponds to the 26-connected component in the mask where the anchor point falls and has the most grid cells (used for cross-section).
+  4. Grid (official input is vascular grid .vtp): mask component marching cubes (skimage lorensen, level 0.5, physical spacing, same as B8 OccNet grid export).
+     Normalization (normalizeMesh.ipynb): translate mesh bounding box center to origin, scale maximum half-extent to 1; anchors undergo the same transformation.
+  5. Central line (official vmtknetworkextraction + ResamplingRDP.interpolarRDP_conRadio(ε = 0.02)): a chain between two non-2-degree nodes in the forest = a cell,
+     Each chain is resampled using official ResamplingRDP.rdp (ε = 0.02) (keeping both ends); points are stored separately by cell order (branching points are repeated within each cell, matching official output layout).
+  Section B-spline: directly call official splines.calculate_splines (tangent normal ⟂ tangent, nearest connected contour, splprep(s = 0.01, per, nest=12, k=3)),
+     Take the branching repeat point with minimum perimeter; degenerate points with perimeter > 3 × mean.
+  7. Graph and Binary Tree: Central line written as OBJ (official vtpToObj via vtkOBJExporter + rendering window export; here directly follow v/l lines in the same format, vertex order = point order),
+     directly call official parseObj.calcularMatrizSplines (merge duplicate points); includes loop check, binarizar, diameter midpoint root determination, build Arbol.Node tree:
+     sections.ipynb Unit 21 Original Text (see graph_to_tree).
+  Serialization: preorder, write 39 zeros for missing child nodes (official tree_functions.serialize_pre_order_k). Official traversefeaturesSerializado returns features[:-1]
+     Will lose root node (suspected defect, see §82.42.87), not copied; changed to directly pre-order serialize the entire tree.
+  Normalization and rotation augmentation (datasets.ipynb cell 7 splines_dataset, rotation two lines follow the author's actual published data practice—published Rotaciones data have been verified to)
+     "Origin root to zero → rotate xyz and cross-section sample points → scale by the absolute maximum of xyz ∪ cross-section sample points → splprep(s = 1e-7) re-fit cross-section:
+     n_rot = 4 (r = 0 no rotation; r = 1..3 angle randint(10, 350)°, axis np.random.rand(3)), filename <trunk>.npy, rot{r}-<trunk>.npy (same as Rotaciones).
+     Official degenerated section branch uses the previous node's tck (variable residue, defect; raises NameError at first node when degenerated) → switch to use coeffs calculated by this branch itself (specified).
+ Sample exclusion if context: slot count = 2N + 1 > 199 (token > 3,186, paper size limit) [User Scheme A]; no height cropping.
+output: <out>/npy/<anatomy>/*.npy; <out>/samples.jsonl (per component: anchor count, removed edges, RDP point count, binary node count, slot, included, failure reason).
+Interpreter: vesselgpt environment (vtk 9.7, pyvista, skimage).
 """
 import argparse, json, os, random, shutil, sys, tempfile, time, traceback, zlib
 from multiprocessing import Pool
@@ -65,7 +65,7 @@ def chains_of(tadj, deg):
     return out
 
 
-# ---------------------------------------------------------------- sections.ipynb 单元 21（原文，只去掉文件读写）
+# ---------------------------------------------------------------- sections.ipynb Unit 21 (original, only remove file reading and writing)
 def graph_to_tree(grafo):
     import networkx as nx
     import Arbol as modelo
@@ -80,7 +80,7 @@ def graph_to_tree(grafo):
             binarizar(grafo)
             break
     if not (nb == 0 and nc == 0):
-        raise ValueError(f"官方检查未过：nb={nb} nc={nc}")
+        raise ValueError(f"Official check failed: nb={nb} nc={nc}")
     aRecorrer = []
     numeroNodoInicial = 1
     distancias = nx.floyd_warshall(grafo)
@@ -116,13 +116,13 @@ def graph_to_tree(grafo):
 
 
 def preorder(node, k=39):
-    """先序、缺子节点写 k 个 0（同 tree_functions.serialize_pre_order_k；Arbol.Node 的 radius = [x, y, z, 36 个截面参数]）。"""
+    """Pre-order, missing child nodes written as k zeros (same as tree_functions.serialize_pre_order_k; Arbol.Node's radius = [x, y, z, 36 section parameters])."""
     if node is None:
         return [[0.0] * k]
     return [list(map(float, node.radius))] + preorder(node.left, k) + preorder(node.right, k)
 
 
-# ---------------------------------------------------------------- datasets.ipynb 单元 6 / 7（原文）
+# ---------------------------------------------------------------- datasets.ipynb cell 6 / 7 (original)
 def rotate_3d(points, angle_degrees, axis):
     angle = np.radians(angle_degrees)
     axis = axis / np.linalg.norm(axis)
@@ -142,7 +142,7 @@ def sample_spline(coeffs, n_samples):
     return np.column_stack((x, y, z))
 
 
-def limpiar_ds(radius):                                   # datasets.ipynb 单元 7 的 limpiarRadiosSplines（tck → 36）
+def limpiar_ds(radius):                                   # cleanRadiosSplines(tck → 36) in datasets.ipynb unit 7
     cleaned = []
     for arr in radius[1]:
         arr = np.asarray(arr, dtype=np.float32)
@@ -161,7 +161,7 @@ def all_elements_equal(l):
 
 
 def splines_dataset_one(data, n_rot, n_spline_samples=50, stats=None):
-    """datasets.ipynb 单元 7 splines_dataset 对一棵先序树（rotation 两行恢复，见文件头第 9 条）→ [r = 0..n_rot−1 的数组]。"""
+    """datasets.ipynb cell 7 splines_dataset: a pre-order tree (rotation two-row recovery, see header line 9) → [r = 0..n_rot−1 array]."""
     from scipy.interpolate import splprep
     data = data.reshape((-1, 39))
     root = data[0, :3]
@@ -201,13 +201,13 @@ def splines_dataset_one(data, n_rot, n_spline_samples=50, stats=None):
                 ys = spline_points[i: i + n_spline_samples, 1].flatten()
                 zs = spline_points[i: i + n_spline_samples, 2].flatten()
                 if all_elements_equal(xs):
-                    new_row = list(xs[:8]) + list(ys[:8]) + list(zs[:8]) + [1.] * 12      # 官方此处误用残留的 tck（见文件头）
+                    new_row = list(xs[:8]) + list(ys[:8]) + list(zs[:8]) + [1.] * 12      # Official incorrectly uses the residual tck (see file header)
                     if stats is not None:
                         stats["degenerate_rows"] += 1
                 else:
                     try:
                         tck, _ = splprep([xs, ys, zs], s=0.0000001, per=True, nest=12, k=3)
-                    except Exception:                                                   # 官方 except 里什么都不做、沿用残留 tck
+                    except Exception:                                                   # official except do nothing, retain residual tck
                         if stats is not None:
                             stats["splprep_fail"] += 1
                         if tck is None:
@@ -217,12 +217,12 @@ def splines_dataset_one(data, n_rot, n_spline_samples=50, stats=None):
             else:
                 data_splines.append(np.zeros(36))
         new_data = np.hstack((data_xyz, np.array(data_splines)))
-        new_data[~not_zero_mask] = 0.0                          # 零行保持全零（旋转 / 缩放不改变零向量，这里只是显式保证）
+        new_data[~not_zero_mask] = 0.0                          # Row zero remains zero (rotation / scaling does not alter the zero vector, guaranteed explicitly here)
         outs.append(new_data)
     return outs
 
 
-# ---------------------------------------------------------------- 逐例
+# per case
 def write_centerline_vtp(path, cells):
     import vtk
     pts = vtk.vtkPoints(); ca = vtk.vtkCellArray()
@@ -284,11 +284,11 @@ def one(job):
         try:
             L = alab[idx]; L = L[L > 0]
             if len(L) == 0:
-                raise ValueError("锚点不落在任何掩膜分量内")
+                raise ValueError("anchor does not lie within any mask component")
             mlab = int(np.bincount(L).argmax())
             sub = np.pad(lab == mlab, 1)
             verts, faces, _, _ = marching_cubes(sub.astype(np.uint8), 0.5, spacing=tuple(sp), method="lorensen")
-            verts = verts - sp                                    # 去掉 pad 的一格
+            verts = verts - sp                                    # remove one cell of pad
             lo, hi = verts.min(0), verts.max(0); ctr = (lo + hi) / 2; sc = float(((hi - lo) / 2).max()) or 1.0
             Vn = (verts - ctr) / sc; Cn = (C - ctr) / sc
             cells = []
@@ -297,7 +297,7 @@ def one(job):
                     continue
                 pts = [list(p) for p in Cn[ch]]
                 cells.append(rdp(pts, EPS))
-            # 预计 slot（RDP 点去重 + 二叉化），超上限的不做后续重活
+            # Expected slot (RDP dedup + binaryization); do not proceed with further reactivation if exceeding limit
             P = {tuple(np.round(p, 12)) for cell in cells for p in cell}
             dg = {}
             for cell in cells:
@@ -323,7 +323,7 @@ def one(job):
             nco = len(pickle.load(open(wd / "coeficientes" / f"{stem}.pkl", "rb")))
             npt = sum(len(x) for x in cells)
             if nco != npt:
-                raise ValueError(f"截面数 {nco} ≠ 中心线点数 {npt}（官方 calculate_splines 跳过了切不到 / 拟合失败的点）")
+                raise ValueError(f"cross-sections {nco} ≠ number of central line points {npt}(official calculate_splines skips points that are not reachable / fitting fails)")
             write_obj(wd / f"{stem}.obj", cells)
             grafo = calcularMatrizSplines(open(wd / f"{stem}.obj"), str(wd / "coeficientes" / f"{stem}.pkl"))
             tree = graph_to_tree(grafo)
@@ -345,7 +345,7 @@ def one(job):
                 np.save(path, o.astype(np.float64))
                 arrays.append(str(path.relative_to(ROOT)))
             rec["arrays"] = arrays
-            st["mm_per_unit"] = [sc * x for x in st["abs_max"]]          # 生成样本（归一化单位）→ mm 的换算，供以后定物理尺度
+            st["mm_per_unit"] = [sc * x for x in st["abs_max"]]          # Generate sample (normalized units) → mm conversion for future physical scaling
             rec.update(status="ok", seed=seed, **st, sec=round(time.monotonic() - t0, 2))
             shutil.rmtree(wd)
         except Exception as e:                                                  # noqa: BLE001
@@ -379,7 +379,7 @@ def main():
         if len(paths) != len(set(paths)):
             raise ValueError(f"Duplicate array paths for {an}")
         (OUT / f"train_{an}{a.tag}.txt").write_text("".join(path + "\n" for path in paths))
-        print(an, "例", len({r['uid'] for r in R}), "分量", len(R), Counter(r["status"] for r in R), flush=True)
+        print(an, "cases", len({r['uid'] for r in R}), "components", len(R), Counter(r["status"] for r in R), flush=True)
     print(f"{time.monotonic() - t0:.0f} s", flush=True)
 
 

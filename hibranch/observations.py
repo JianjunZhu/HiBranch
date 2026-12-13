@@ -10,7 +10,7 @@ KNN = 8
 
 
 def frames(T):
-    """T (n, 3)（可为零向量）→ 单位 T, N, B。"""
+    """T(n, 3) (may be zero vector) → unit T, N, B."""
     T = np.asarray(T, np.float64).copy(); nrm = np.linalg.norm(T, axis=1)
     bad = nrm < 1e-6; T[bad] = np.array([1.0, 0.0, 0.0]); T /= np.linalg.norm(T, axis=1, keepdims=True)
     ax = np.eye(3)[np.abs(T).argmin(1)]
@@ -19,7 +19,7 @@ def frames(T):
 
 
 def observe(sdf, sp, C, R, T, K):
-    """sdf：体素网格上的符号距离（mm，+ 在外）；sp：体素间距；C (n, 3) mm；R = K·r；T：切向。→ ring, axial, ctr（float16）。"""
+    """sdf: symbol distance on voxel grid (mm, + outside); sp: voxel spacing; C (n, 3) mm; R = K·r; T: tangential → ring, axial, ctr (float16)."""
     from scipy import ndimage as ndi
     C = np.asarray(C, np.float64); r = np.asarray(R, np.float64) / K; n = len(C)
     T, N, B = frames(T)
@@ -36,7 +36,7 @@ def observe(sdf, sp, C, R, T, K):
 
 
 def knn(C, k=KNN):
-    """每个锚点在空间上最近的 k 个其他锚点（不足补自己）。(n, k) int32。"""
+    """The k nearest anchors in space for each anchor (excluding itself). (n, k) int32."""
     from scipy.spatial import cKDTree
     C = np.asarray(C, np.float64); n = len(C); kk = min(k + 1, n)
     _, j = cKDTree(C).query(C, k=kk); j = np.asarray(j).reshape(n, kk)
@@ -47,7 +47,7 @@ def knn(C, k=KNN):
 
 
 def enc_inputs(raw, C, R, sdf, sp, t, K):
-    """codec_tree 的 raw + 锚点 + SDF → 编码器输入 dict（numpy）。训练缓存与评估端都走这里。"""
+    """codec_tree's raw + anchor + SDF → encoder input dict (numpy). Both training cache and evaluation proceed through this."""
     ring, axial, ctr = observe(sdf, sp, C, R, raw["F"][:, 4:7], K)
     return dict(ring=ring, axial=axial, ctr=ctr, nn=knn(C), F=raw["F"].astype(np.float32), C=np.asarray(C, np.float32), R=np.asarray(R, np.float32),
                 owner=raw["owner"].astype(np.int32), jid=raw["jid"].astype(np.int32), B=raw["B"].astype(np.float32),
@@ -59,7 +59,7 @@ ENC_KEYS = ("ring", "axial", "ctr", "nn", "F", "C", "R", "owner", "jid", "B", "d
 
 
 def to_dev(inp, K, dev):
-    """se_common.enc_inputs 的 numpy dict → 设备上的张量 dict。"""
+    """numpy dict of se_common.enc_inputs → tensor dict on device."""
     x = {}
     for k in ENC_KEYS:
         v = torch.as_tensor(np.asarray(inp[k]))
@@ -69,7 +69,7 @@ def to_dev(inp, K, dev):
 
 
 def bern(t, deg=3):
-    """deg 阶 Bernstein 基 (n, deg+1)；缝合锚点的 t 为 NaN，按 0 处理（它们不用曲线，用各自的自由残差）。"""
+    """Degree-deg Bernstein basis (n, deg+1). Treat NaN values of t as zero for junction anchors, which use independent residuals instead of curves."""
     from math import comb
     t = np.nan_to_num(t, nan=0.0)[:, None]; k = np.arange(deg + 1)[None, :]
     return (np.array([comb(deg, j) for j in range(deg + 1)])[None, :] * t ** k * (1 - t) ** (deg - k)).astype(np.float32)

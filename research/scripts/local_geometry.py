@@ -26,8 +26,8 @@ knobs={'eta':1,'guide_w':12.,'guide':'geo','g_m':3.,'g_kappa':10.,'g_npts':12,'g
 # Copy the frozen sampler into a new local function, inserting projection only
 # after its clipping/known-value restoration and at its final output.
 src=inspect.getsource(GG.make_ddim)
-assert src.count('def make_ddim(GD, w):')==1 and src.count('            # ★ 引导结束')==1
-src=src.replace('def make_ddim(GD, w):','def make_local_ddim(GD, w, project):').replace('            # ★ 引导结束','            x0 = project(x0) * m\n            # ★ 引导结束').replace('        with torch.no_grad():\n            Pf, nf = penalty(dec, b, x)','        x = project(x) * m\n        with torch.no_grad():\n            Pf, nf = penalty(dec, b, x)')
+assert src.count('def make_ddim(GD, w):')==1 and src.count('            # ★ guidance ended')==1
+src=src.replace('def make_ddim(GD, w):','def make_local_ddim(GD, w, project):').replace('            # ★ guidance ended','            x0 = project(x0) * m\n            # ★ guidance end').replace('        with torch.no_grad():\n            Pf, nf = penalty(dec, b, x)','        x = project(x) * m\n        with torch.no_grad():\n            Pf, nf = penalty(dec, b, x)')
 ns={};exec(src,GG.__dict__,ns);local_factory=ns['make_local_ddim'];orig_factory=GG.make_ddim
 (OUT/'projected_sampler_source.py').write_text(src)
 meta={'purpose':'Additional qualitative local-geometry illustration, not original L2 and excluded from quantitative statistics','cases':CASES,'generator':gen.info(),'surface_checkpoint_sha256':surf.sha,'knobs':knobs,'steps':50,'condition':'topology, root pose, all branch endpoints, branch scales, and bounded interior curve neighborhood','interior_control_point_bound':'min(1 mm, 0.08 * reference branch arc length)','surface_codes':'all sampled','seed_policy':'one fixed original seed per input; no candidate selection','device':str(dev),'script_sha256':S5.sha(__file__),'time':time.strftime('%F %T')}

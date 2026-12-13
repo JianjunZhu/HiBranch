@@ -1,13 +1,13 @@
-"""§82.42.63：R12n 规整化几何——R12（每分支 12 个曲线控制点 + s_b）的可逆改写，固定尺度、按解剖标准化。
+"""§82.42.63: R12n anatomical geometry regularization — reversible rewriting of R12 (12 curve control points per branch + s_b), fixed scale, anatomy-standardized.
 
-os2s2 曲线按远端 → 近端存 P0..P3（P3 = 近端连接点）；父分支序号恒小于子分支（逐例断言），按序号闭环编码（子分支以父分支**解码后**的 P0 为参照 Q；
-根分支 Q = 0，即局部坐标原点，os2s2 根分支 P3 落在原点附近）：
-  q = [P0 − P1, P1 − P2, P2 − P3, P3 − Q] / s_b（s_b 先过 float32），z = (q − μ) / σ，z 以 float32 存。
-  μ、σ 按解剖、按「根 / 非根」分两套，Train 全量算一次后冻结（STATS，共享，不计入每例参数个数）。
-变体：
-  "r12n"  无损：每分支 12 个数（与 R12 同个数），解码几何与 R12 只差 float32 舍入；
-  "r12ns" 共享连接点：非根分支不存 P3 − Q 三个数，解码令 P3 := Q；根分支仍 12 个。
-解码：P3 = Q + s·q3，P2 = P3 + s·q2，P1 = P2 + s·q1，P0 = P1 + s·q0（float64）；编码时每一步都用已解码的点做参照（闭环），误差不沿树累积。
+os2s2 curve stores P0..P3 (P3 = distal connection point) from distal to proximal; parent branch index is always less than child branch (per case assertion), encoded in sequence with child branches referenced by decoding parent's P0 as Q;
+Root branch Q = 0, i.e., local coordinate origin, os2s2; root branch P3 located near origin):
+  q = [P0 - P1, P1 - P2, P2 - P3, P3 - Q] / s_b (s_b is first cast to float32), z = (q - μ) / σ, z is stored as float32.
+  μ, σ divided by anatomy and "root/non-root"; calculate fully in Train once and freeze (STATS, shared, not counted in per-case parameter count).
+variant:
+  "r12n" lossless: 12 numbers per branch (same as R12), decoding geometry differs from R12 only by float32 rounding;
+  "r12ns" shared junction: non-root branches do not exist with P3 − Q three values; decoding sets P3 := Q; root branches remain 12.
+Decode: P3 = Q + s·q3, P2 = P3 + s·q2, P1 = P2 + s·q1, P0 = P1 + s·q0 (float64); during encoding, each step uses the previously decoded point as reference (closed loop), error does not accumulate along the tree.
 """
 import json, os
 from pathlib import Path
@@ -22,7 +22,7 @@ _STATS = {}
 
 
 def _feats(curve, par, sb):
-    """原始控制点 → 未标准化的 q（无损闭环：用原始点即可，因为这里只用于统计）。"""
+    """Original control point → unstandardized q (lossless closed-loop: use original points instead, as they are only used for statistics)."""
     n = len(par); C = curve.reshape(n, 4, 3); q = np.zeros((n, 4, 3))
     q[:, 0] = C[:, 0] - C[:, 1]; q[:, 1] = C[:, 1] - C[:, 2]; q[:, 2] = C[:, 2] - C[:, 3]
     Q = np.where((par >= 0)[:, None], C[np.maximum(par, 0), 0], 0.0)
@@ -31,7 +31,7 @@ def _feats(curve, par, sb):
 
 
 def compute_stats(reps):
-    """reps：Train 的 os2s2 表征。返回 {解剖: {"root": {mu, sd}, "child": {mu, sd}}}（12 维）。"""
+    """reps: Train's os2s2 representation. Returns {anatomy: {"root": {mu, sd}, "child": {mu, sd}}} (12-dimensional)."""
     acc = {}
     for r in reps:
         n = int(r["n_branch"]); par = np.asarray(r["parent_idx"])[:n].astype(np.int64)
@@ -55,10 +55,10 @@ def stats():
 
 
 def encode(curve, par, sb, anatomy, variant):
-    """闭环编码。返回 (z (n, 12) float32；非根分支在 r12ns 下第 9–11 列置 0、不计数), 解码曲线 (n, 12) float64, n_geo)。"""
+    """Closed-loop encoding. Return (z(n, 12) float32; non-root branches in r12ns set 9–11 columns to 0, excluded), decode curve (n, 12) float64, n_geo)."""
     assert variant in ("r12n", "r12ns")
     n = len(par); C = np.asarray(curve, np.float64).reshape(n, 4, 3); S = stats()[anatomy]
-    assert np.all(par < np.arange(n)), "父分支序号须小于子分支"
+    assert np.all(par < np.arange(n)), "Parent branch index must be less than child branch"
     D = np.zeros((n, 4, 3)); z = np.zeros((n, 12), np.float32); n_geo = 0
     for i in range(n):
         p = int(par[i]); s = float(sb[i]); st = S["root" if p < 0 else "child"]
@@ -69,7 +69,7 @@ def encode(curve, par, sb, anatomy, variant):
             D[i, 3] = Q
         else:
             zi[3] = ((C[i, 3] - Q) / s - mu[3]) / sd[3]; D[i, 3] = Q + s * (zi[3].astype(np.float64) * sd[3] + mu[3]); n_geo += 3
-        for k in (2, 1, 0):                         # P2、P1、P0：相对已解码的下一个点
+        for k in (2, 1, 0):                         # P2, P1, P0: relative next decoded points
             zi[k] = ((C[i, k] - D[i, k + 1]) / s - mu[k]) / sd[k]
             D[i, k] = D[i, k + 1] + s * (zi[k].astype(np.float64) * sd[k] + mu[k]); n_geo += 3
         z[i] = zi.reshape(12)
@@ -77,7 +77,7 @@ def encode(curve, par, sb, anatomy, variant):
 
 
 def decode(z, par, sb, anatomy, variant):
-    """由 z（float32）还原曲线（float64）；r12ns 下非根分支忽略 z 的第 9–11 列。"""
+    """Reconstruct curve (float64) from z (float32); for non-root branches under r12ns, ignore z columns 9–11."""
     n = len(par); S = stats()[anatomy]; D = np.zeros((n, 4, 3)); z = np.asarray(z, np.float32).reshape(n, 4, 3)
     for i in range(n):
         p = int(par[i]); s = float(sb[i]); st = S["root" if p < 0 else "child"]
@@ -90,7 +90,7 @@ def decode(z, par, sb, anatomy, variant):
 
 
 def raw_geometry(codec, stats_, cfg, P64, r, dev, variant):
-    """接口同 r12_common.raw_geometry；g 另带 z、n_geo（几何层逐例数，不含 s_b）、variant。"""
+    """interface same as r12_common.raw_geometry; g also carries z, n_geo (geometry layer per case, excluding s_b), variant."""
     import nq_geo
     from common import load_rep
     rr0, info = nq_geo.nq_geometry(codec, stats_, cfg, P64, r, dev)
@@ -101,7 +101,7 @@ def raw_geometry(codec, stats_, cfg, P64, r, dev, variant):
     c0 = np.asarray(rn["curve"], np.float64)[:n]; assert c0.shape == (n, 12), c0.shape
     sb = NC.s_b_of(rn).astype(np.float32).astype(np.float64)
     z, D, n_geo = encode(c0, par, sb, rn["anatomy"], variant)
-    D2 = decode(z, par, sb, rn["anatomy"], variant); assert np.array_equal(D, D2), "编码端与解码端还原不一致"
+    D2 = decode(z, par, sb, rn["anatomy"], variant); assert np.array_equal(D, D2), "Encoding end and decoding end reconstruction inconsistency"
     rp = NC.const_rprof(sb, rn["rdeg"], rn.get("basis"))
     rr = dict(rr0, curve=D, rprof=rp)
     g = dict(rr=rr, y=z, sb=sb.astype(np.float32), cl_new=NC.cl_err(D, rn), cl_old=NC.cl_err(rr0["curve"], rn), mae_cl=0.0, P=12,

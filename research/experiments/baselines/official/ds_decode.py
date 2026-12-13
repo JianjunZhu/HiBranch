@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""B4 DeepSDF 官方臂：整理潜码并在各例原生体素中心解码落掩膜（使用官方环境）。
+"""B4 DeepSDF official arm: refine latent code and decode mask at native voxel centers across cases (using official environment).
 
-  1. 读官方 reconstruct.py 写出的潜码 <exp>/Reconstructions/<epoch>/Codes/<源>/<数据集>/<uid>.pth，
-     连同该例的归一化参数（中心 3 + 尺度 1）存成 <arm>/codes/<uid>.npz —— 每例表示 = 256 + 4 个 fp32。
-     归一化参数按官方 src/Utils.cpp::BoundingCubeNormalization 同式从该例网格顶点算出
-     （中心 = 包围盒中心；尺度 = 顶点到中心的最大距离 × 1.03，fp32）：官方预处理在程序内部做这一步但不落盘。
-  2. 只凭 codes/<uid>.npz 与库网格元数据（crop_shape、spacing）解码：体素中心（mm）→ (x − 中心) / 尺度 →
-     官方解码器（ws.load_decoder，eval，deep_sdf.utils.decode_sdf）→ SDF < 0 为前景。不做任何连通域处理。
-  输出 <arm>/masks/<uid>.npz（bits、shape）、<arm>/bytes.jsonl。
+  1. Read the latent code written in official reconstruct.py <exp>/Reconstructions/<epoch>/Codes/<source>/<dataset>/<uid>.pth,
+     Save the normalized parameters (center 3 + scale 1) of the case as <arm>/codes/<uid>.npz — each case represents = 256 + 4 fp32.
+     Normalized parameters are calculated according to the formula in src/Utils.cpp::BoundingCubeNormalization from the vertices of this case's mesh
+     (center = bounding_box_center; scale = max_distance_from_vertex_to_center * 1.03 (fp32): official preprocessing done internally in the program but not saved to disk.
+  Decode from voxel center (mm) → (x − center) / scale →
+     Official decoder (ws.load_decoder, eval, deep_sdf.utils.decode_sdf) → SDF < 0 is foreground. No connected component processing.
+  output <arm>/masks/<uid>.npz (bits, shape), <arm>/bytes.jsonl.
 """
 import argparse, json, os, sys, time
 from pathlib import Path
@@ -24,7 +24,7 @@ SRC = "mixed"; CHUNK = 1 << 20
 
 
 def official_norm(uid):
-    """BoundingCubeNormalization(geom, fitToUnitSphere = true, buffer = 1.03) 同式（fp32）。"""
+    """BoundingCubeNormalization(geom, fitToUnitSphere = true, buffer = 1.03) identical (fp32)."""
     ds = uid.split("__")[0]; v = []
     with open(WORK / "mesh/obj" / ds / uid / "model.obj") as fh:
         for l in fh:
@@ -44,8 +44,8 @@ def main():
     import deep_sdf, deep_sdf.workspace as ws
     arm = Path(a.arm_dir); (arm / "codes").mkdir(parents=True, exist_ok=True); (arm / "masks").mkdir(exist_ok=True)
     specs = ws.load_experiment_specifications(a.experiment)
-    decoder, epoch = ws.load_decoder(a.experiment, specs, a.checkpoint)        # DataParallel 包着的官方解码器
-    decoder = decoder.module.cuda().eval()                                      # 同 reconstruct.py
+    decoder, epoch = ws.load_decoder(a.experiment, specs, a.checkpoint)        # Official decoder contained in DataParallel
+    decoder = decoder.module.cuda().eval()                                      # same as reconstruct.py
     D = specs["CodeLength"]
     done = {json.loads(l)["uid"] for l in open(arm / "bytes.jsonl")} if (arm / "bytes.jsonl").exists() else set()
     for uid in read_uids(a.uids_file):
@@ -56,10 +56,10 @@ def main():
         z = torch.load(f, map_location="cpu").detach().reshape(-1).numpy().astype(np.float32); assert z.shape == (D,)
         c, s = official_norm(uid)
         np.savez(arm / "codes" / f"{uid}.npz", z=z, center=c, scale=np.float32(s))
-        # ---- 以下只用存盘的表示 ----
+        # -- only use save representation --
         r = np.load(arm / "codes" / f"{uid}.npz"); t0 = time.monotonic()
         lat = torch.from_numpy(r["z"]).cuda()[None]; cc = r["center"].astype(np.float64); ss = float(r["scale"])
-        m, sp = load_mask(uid)                                                  # 只取形状与间距（网格元数据）；m 仅用于附带的 Dice 自检
+        m, sp = load_mask(uid)                                                  # Only shape and spacing (mesh metadata); m is used solely for accompanying Dice self-check
         out = np.zeros(m.size, bool)
         with torch.no_grad():
             for lo in range(0, m.size, CHUNK):

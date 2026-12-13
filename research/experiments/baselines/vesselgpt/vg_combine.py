@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""§82.42.87 冠脉读数口径 (b)（协调者 10-26）：把同一 sel_ref 例槽 j 生成的 k 棵单棵树样本拼回一例，得到与 sel_ref 冠脉同数（96）的整例样本，
-再走冻结 measure + 不配对 P1a（参照 B0）+ 特征 KS（与其余解剖同口径）。只读 Train 产物。
+"""Coronary protocol reading (b) (Coordinator 10-26): Concatenate k single-tree samples from the same sel_ref case slot j to form one complete case with 96 coronary trees,
+Proceed with frozen measure + unpaired P1a (reference to B0) + feature KS (same protocol as other anatomy). Read-only Train output.
 
-拼回规则（数据适配，写明）：
-  - 对齐：vg_gen.py 已把例槽 j 的第 k 棵树放到同一个供体例（按 j 抽）的第 k 大连通树的掩膜分量包围盒处，所有树共用该供体的体素坐标系与间距；
-    这里不再移动，只在供体体素坐标系里取各树掩膜的并集（逻辑或）。重叠处直接并（体素级 OR，不做任何去重 / 平滑）。
-  - 缺失：例槽中任一棵树解码失败 / 无掩膜 / skip_recon → 整例按缺失计（mask_vox 0，§82.42.88 第 5 条）；另记「至少一棵有掩膜」的例数供参考。
-  - 存盘网格 = 并集前景包围盒外扩 8 体素；grid_lo 为供体体素坐标系下标。记录：n_anchor = 各树节点数之和；finite = 各树均有限；
-    tube_ext_mm = 各树胶囊包围盒（tube_lo_mm / tube_hi_mm）之并的边长；mask_ext_mm = 并集掩膜包围盒。
-  - 样本名 tau_coronary_t1_<j:04d>（j = sel_ref 冠脉例序，0..95），同本方法 Train 读数口径。
-用法：vg_combine.py <单棵树目录 s100_coronary_trees> <输出目录 s100_coronary>
+Reassembly rules (data adaptation, specify):
+  - Alignment: vg_gen.py places the k-th tree of slot j into the mask component bounding box of the k-th largest connected tree of the donor case (sampled by j), with all trees sharing the same voxel coordinate system and spacing from the donor;
+    No movement; take the union (logical OR) of all tree masks in the donor voxel coordinate system. Overlapping regions are merged directly (voxel-level OR, no deduplication or smoothing).
+  - Missing: if any tree decodes failed / no mask / skip_recon in a case → the entire case is counted as missing (mask_vox = 0, §82.42.88, clause 5); also record the number of cases with at least one mask for reference.
+  - Saved grid = union of foreground bounding box expanded by 8 voxels; grid_lo is the donor voxel coordinate system index. Record: n_anchor = sum of number of nodes across all trees; finite = all trees are finite;
+    tube_ext_mm = union of bounding boxes of each tree capsule (tube_lo_mm / tube_hi_mm); mask_ext_mm = bounding box of union mask.
+  - sample name tau_coronary_t1_<j:04d> (j = sel_ref coronary case index, 0..95), same protocol as Train read in this method.
+Usage: vg_combine.py <single tree directory s100_coronary_trees> <output directory s100_coronary>
 """
 import json, sys
 from pathlib import Path
@@ -25,7 +25,7 @@ def rd(p):
 
 
 def main():
-    src, dst = Path(sys.argv[1]), Path(sys.argv[2]); pre = sys.argv[3] if len(sys.argv) > 3 else "tau"   # 10-28 §82.42.127：可选第 3 参 val（样本名前缀）
+    src, dst = Path(sys.argv[1]), Path(sys.argv[2]); pre = sys.argv[3] if len(sys.argv) > 3 else "tau"   # 10-28 §82.42.127: Optional 3rd val (sample name prefix)
     (dst / "u_sample" / "masks").mkdir(parents=True, exist_ok=True)
     R = {}
     for f in sorted(src.glob("samples_s*.jsonl")):
@@ -46,7 +46,7 @@ def main():
         if not all(has):
             n_partial += int(any(has))
             rec.update(grid_lo=None, grid_shape=None, mask_vox={"u_sample": 0}, mask_ext_mm=None, mask_ext_mm_by={"u_sample": None}, tube_ext_mm=None,
-                       missing_reason="例槽中有树解码失败 / 无掩膜 / skip_recon")
+                       missing_reason="Case slot has tree decoding failure / no mask / skip_recon")
             out.append(rec); continue
         parts = [rd(src / "u_sample" / "masks" / f"{t['sid']}.npz") for t in T]
         sp = parts[0][2]; assert all(np.allclose(p[2], sp) for p in parts)
@@ -69,7 +69,7 @@ def main():
             fh.write(json.dumps(r) + "\n")
     tmp.replace(dst / "samples_s00.jsonl")
     ok = sum((r["mask_vox"] or {}).get("u_sample", 0) > 0 for r in out)
-    print(f"拼回 {len(out)} 例；有掩膜 {ok}；部分树有掩膜（按缺失计）{n_partial}；重叠体素中位 "
+    print(f"reassemble {len(out)} Example; with mask {ok}; Some trees have masks (counted by missing){n_partial}; Median of overlapping voxels "
           f"{np.median([r['overlap_vox'] for r in out if 'overlap_vox' in r]) if ok else 'NA'}", flush=True)
 
 

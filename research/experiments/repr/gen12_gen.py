@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""G12（EXPERIMENT_LOG §82.42.183 预登记）：在 g7_gen.G7Adapt 外面加冠脉布局引导（不重训；不改任何冻结文件）。
-knobs 另加的键（缺省时逐运算等同 g7_gen）：
-  lay_w（缺省 0）：布局罚项相对互斥罚项的权重 λ；lay_anat（缺省 ["coronary"]）：只对这些解剖加布局罚项（批内须同一解剖）。
-罚项：P = P_frozen（该解剖原本使用的互斥罚项，冠脉 = g5_guide.penalty）+ λ · P_layout（gen12_layout.penalty_one，阈值 outputs/gen12/layout_stats.json）。
-引导步与冻结版相同：x̂₀ ← x̂₀ − w·∇P / ‖∇P‖·σ_t（w = guide_w）；P = 0 的树不变。梯度经 Pl（R12Decoder 根坐标系控制点）回传到 z 与 log s_b。
-用法：g10_chain.py / gen12_chain_ext.py ... --gen gen12_gen --knobs '{..., "lay_w": 1.0}'。解释器 nnunet_v4。只读 Train。
+"""G12 (EXPERIMENT_LOG §82.42.183 pre-registration): Add coronary artery layout guidance outside g7_gen.G7Adapt (no retraining; no modification to frozen files).
+knobs additional keys (default equivalent to g7_gen for sequential operations):
+  lay_w (default 0): weight λ of layout penalty relative to exclusion penalty; lay_anat (default ["coronary"]): apply layout penalty only to these anatomy types (must be the same anatomy within a batch).
+Penalty: P = P_frozen (the original exclusive penalty used in this anatomy, coronary = g5_guide.penalty) + λ · P_layout (gen12_layout.penalty_one, threshold outputs/gen12/layout_stats.json).
+Guidance step identical to freeze version: ĥ₀ ← ĥ₀ − w·∇P / ‖∇P‖·σ_t (w = guide_w); tree unchanged when P = 0. Gradient backpropagated through Pl (R12Decoder root coordinate system control points) to z and log s_b.
+Usage: g10_chain.py / gen12_chain_ext.py ... --gen gen12_gen --knobs '{..., "lay_w": 1.0}'. Interpreter nnunet_v4. ReadOnly Train.
 """
 import hashlib, json, sys
 from pathlib import Path
@@ -34,7 +34,7 @@ def make_penalty(base):
             n = int(br[i].sum())
             if n < 2:
                 out.append(x0.new_zeros(())); continue
-            par = gp[i, 1:n + 1].detach().cpu().numpy().astype(np.int64) - 1          # 生成顺序父指针 → 分支行号（根 = −1）
+            par = gp[i, 1:n + 1].detach().cpu().numpy().astype(np.int64) - 1          # Generate parent pointer order → branch index (root = -1)
             rid = torch.as_tensor(LY.rootid_of_par(par), device=x0.device)
             out.append(LY.penalty_one(Pl[i, 1:n + 1].to(torch.float64), rid, LAY["thr"]))
         PL = torch.stack(out)
@@ -57,7 +57,7 @@ class G12Adapt:
 
     def sample(self, items, seed=None, knobs=None):
         k = dict(knobs or {}); w = float(k.pop("lay_w", 0.0)); la = k.pop("lay_anat", ["coronary"])
-        ans = {it["an"] for it in items}; assert len(ans) == 1, f"G12 要求批内同一解剖：{ans}"; an = ans.pop()
+        ans = {it["an"] for it in items}; assert len(ans) == 1, f"G12 requires intra-batch same anatomy: {ans}"; an = ans.pop()
         on = w > 0 and an in la; self.last = dict(lay_w=w, lay_anat=la, on=on)
         if not on:
             out = self.base.sample(items, seed, k); self.steps = self.base.steps; return out

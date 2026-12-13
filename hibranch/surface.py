@@ -75,7 +75,7 @@ class Expand(nn.Module):
             nn.init.zeros_(hd[-1].weight); nn.init.zeros_(hd[-1].bias)
 
     def spread(self, x, b):
-        """瓶颈量 → 每站位的 (n, d)。整树臂：广播；分支臂：按 owner 取，缝合锚点为 0。"""
+        """Bottleneck volume → (n, d) per station. Whole tree arm: broadcast; branch arm: by owner, seam anchor to 0."""
         own = x["owner"]; onb = own >= 0
         if self.kind == "tree":
             return b[None].expand(len(own), self.d)
@@ -110,19 +110,19 @@ class Expand(nn.Module):
 
 
 class BNeck(nn.Module):
-    """一个臂：编码端（Trunk + 瓶颈头）+ 展开网络。"""
+    """one arm: encoded end (Trunk + neck head) + expansion network."""
 
     def __init__(self, arm, H=192, layers=4):
         super().__init__()
         self.arm = arm; self.kind, self.d = ARMS[arm]; self.H = H
-        self.nest = NEST.get(arm); self.k_use = None          # 嵌套臂：训练随机 k，推理用 k_use（None = 全部 d 维）
+        self.nest = NEST.get(arm); self.k_use = None          # Nested arm: training random k, inference uses k_use (None = all d-dimensional)
         self.expand = Expand(self.kind, self.d, H, layers)
         if self.d:
             self.trunk = Trunk(H, layers)
             self.head = mlp(2 * H, 256, self.d, 3) if self.kind == "tree" else mlp(H, H, self.d, 3)
 
     def encode(self, x):
-        """→ 瓶颈量：整树臂 (d,)；分支臂 (n_branch, k)；T-0 为 None。"""
+        """→ Bottleneck amount: whole tree arm (d,), branch arm (n_branch, k); T-0 is None."""
         if not self.d:
             return None
         h = self.trunk(x)
@@ -134,7 +134,7 @@ class BNeck(nn.Module):
         return self.head(mean) * (cnt > 0)[:, None]
 
     def prefix(self, b, k):
-        """嵌套臂：只保留前 k 维（其余置 0）。"""
+        """Nested arm: keep only the first k dimensions (set the rest to 0)."""
         return b * (torch.arange(self.d, device=b.device) < k).to(b.dtype)
 
     def forward(self, x):
@@ -187,7 +187,7 @@ class Decoder(nn.Module):
 
 
 def blend_sel(z, dec, idx, wgt, off, rad):
-    """shape_readout.blend_sel 原式。"""
+    """shape_readout.blend_sel original formula."""
     m = idx >= 0
     zi = torch.index_select(z, 0, idx.clamp(min=0).reshape(-1)).reshape(*idx.shape, z.shape[1])
     phi = dec(zi, off) * rad; w = wgt * m
@@ -195,7 +195,7 @@ def blend_sel(z, dec, idx, wgt, off, rad):
 
 
 def latent(gen, x, Zs, Zj):
-    """shape_readout.Tree.latent 原式。"""
+    """shape_readout.Tree.latent original formula."""
     own = x["owner"]; onb = own >= 0
     res_br = torch.einsum("nk,nkd->nd", x["B"], Zs[own.clamp(min=0)])
     return gen(None, x["F"]) + torch.where(onb[:, None], res_br, Zj[x["jid"].clamp(min=0)])

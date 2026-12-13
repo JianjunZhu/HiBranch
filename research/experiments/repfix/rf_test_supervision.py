@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""§82.42.201-recon：给 Test 病例补拟合用的监督样本（build_bank.py 只对 Train / Val 生成 P / y / y_mesh / idx / wgt / off / rad）。
+"""§82.42.201-recon: Generate supervised samples for Test case for fitting (build_bank.py only generates P / y / y_mesh / idx / wgt / off / rad for Train / Val).
 
-规则与 build_bank.one() 的 Train / Val 分支逐行相同（同一读取、裁剪、keep_components → 填洞、EDT-SDF、prep_treebank.build(seed=0)、
-marching-cubes 网格距离），锚点 C / R 取库里已存的（与 Val 一致：修正库视图的主 npz 也是原库主 npz）。
-先断言重算的掩膜与库里 mask_bits 逐位相同。输出：新库视图 work/mixed_bank_v1_fix_test——
-Test 病例的主 npz = 原字段 + 监督样本（新文件）；其余文件全部是指向 mixed_bank_v1_fix 同名项的符号链接。原库不改。
-用法：python rf_test_supervision.py --shards N --shard k   （CPU）；python rf_test_supervision.py --link  （建其余符号链接）
+Rules are identical to build_bank.one() train/val branches (same reading, cropping, keep_components → hole-filling, EDT-SDF, prep_treebank.build(seed=0)),
+(marching-cubes grid distance), anchor C/R takes from bank (with Val consistent: corrected bank view main npz is also original bank main npz).
+Assert that the recomputed mask is bit-wise identical to the mask_bits in the bank. Output: new bank view work/mixed_bank_v1_fix_test——
+Test case main npz = original field + supervised sample (new file); all other files are symbolic links to the same item in mixed_bank_v1_fix. Original bank unchanged.
+Usage: python rf_test_supervision.py --shards N --shard k (CPU); python rf_test_supervision.py --link (create other symbolic links)
 """
 import argparse, os, sys, time, traceback
 from pathlib import Path
@@ -35,7 +35,7 @@ def sup(it, n_pts):
     m = PD.foreground(a, it["rule"]); del a
     c, lo = PD._crop(m, pad=8); del m
     mk = ndi.binary_fill_holes(keep_components(c))
-    assert np.array_equal(np.packbits(mk.ravel()), d0["mask_bits"]) and np.array_equal(np.asarray(lo), d0["crop_lo"]), "掩膜与库不一致"
+    assert np.array_equal(np.packbits(mk.ravel()), d0["mask_bits"]) and np.array_equal(np.asarray(lo), d0["crop_lo"]), "Mask and bank do not match"
     ein = ndi.distance_transform_edt(mk, sampling=sp); eout = ndi.distance_transform_edt(~mk, sampling=sp)
     sdf = (eout - ein).astype(np.float32)
     P, y, idx, wgt, off, rad = build(sdf, sp, d0["C"].astype(np.float64), d0["R"].astype(np.float64), n_pts)
@@ -59,7 +59,7 @@ def main():
                 continue
             os.symlink(os.path.realpath(f.path) if f.is_symlink() else f.path, DST / f.name); n += 1
         miss = [t for t in test if not (DST / t).is_file()]
-        print(f"链接 {n} 个；Test 主 npz 缺 {len(miss)} 个"); return
+        print(f"links {n} one; Test main npz missing {len(miss)} items"); return
     its = [it for i, it in enumerate(its) if i % a.shards == a.shard]
     for k, it in enumerate(its, 1):
         dst = DST / f"{it['uid']}.npz"

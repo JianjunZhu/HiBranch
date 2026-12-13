@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""E3 × DeepSDF 官方版：只从观测部分拟合潜码 → 解码完整形状 → 掩膜（EXPERIMENT_LOG §82.42.156 预登记）。
+"""E3 × DeepSDF Official: fit latent code only from observed portion → decode complete shape → mask (EXPERIMENT_LOG §82.42.156 pre-registered).
 
-  冻结官方臂（deepsdf_official，z = 256，第 2,000 轮 latest.pth）不重训。
-  样本：主协议 = §82.42.156 追加 A2（official_t_samples）：官方留出例取点分布在观测网格上生成，H⁺ 内丢弃，到 H 比到观测表面近的
-    外部点只作论文 §6.3 的自由空间铰链。原预登记的 make_samples（D_obs 内 ±η 点对 + 体素中心）与追加 A1（+ 铰链）在完整观测核对中
-    退化成大团，作负结果保留（函数留在本文件，不再用于主臂）。
-  坐标系：完整真值网格的官方归一化（ds_decode.official_norm 同式；论文要求规范坐标系）。
-  拟合：官方 reconstruct.py 的 reconstruct()，参数取其 __main__ 原值（800 步、N(0, 0.01²)、截断 0.1、8,000 点、lr 5e-3、l2reg）。
-  解码：ds_decode.py 同式（原裁剪框全部体素中心 → 归一化 → decode_sdf → SDF < 0），不做连通域处理。
-用法（nnunet_v4；先设 CUDA_VISIBLE_DEVICES）：
-  python e3_ad_deepsdf.py run --split sel_ref [--only cid,...] [--workers-tag w0]   多进程各自起一个，按 claims 认领
-  python e3_ad_deepsdf.py normcheck                                              Val 若干例核对重算的官方归一化与冻结臂 codes 一致
+  freeze official arm (deepsdf_official, z = 256, 2000th round latest.pth) without retraining.
+  Sample: Primary Protocol = §82.42.156 Append A2 (official_t_samples): Official holdout cases are generated on the observation grid, discarded within H⁺, retained to H based on proximity to the observation surface
+    External points serve only as free-space hinges in §6.3 of the paper. The original pre-registration make_samples (D_obs pairs ±η + voxel centers) and the added A1 (+ hinges) are validated in the complete observation kernel
+    Degenerates into a large cluster, negative result retained (function stays in this file, no longer used in main arm).
+  Coordinate system: official normalization of the complete ground truth grid (same as ds_decode.official_norm; follows paper-specified coordinate system).
+  Fitting: official reconstruct.py's reconstruct(), with parameters taken from __main__ original values (800 steps, N(0, 0.01²), truncation 0.1, 8000 points, lr 5e-3, l2reg).
+  Decode: ds_decode.py same (original cropped box all voxel centers → normalize → decode_sdf → SDF < 0), no connected component processing.
+Usage (nnunet_v4; first set CUDA_VISIBLE_DEVICES):
+  python e3_ad_deepsdf.py run --split sel_ref [--only cid,...] [--workers-tag w0] launch one process per worker, claim-based assignment
+  python e3_ad_deepsdf.py normcheck Val several case checks for consistency between official normalization and frozen arm codes
 """
 import argparse, importlib.util, json, os, random, sys, time
 from pathlib import Path
@@ -32,12 +32,12 @@ if os.environ.get("HIBRANCH_DEEPSDF_EXP"):
     EXP = Path(os.environ["HIBRANCH_DEEPSDF_EXP"]).resolve()
     SPECS, CKPT = EXP / "specs.json", EXP / "ModelParameters/latest.pth"
 N_SURF = 62_500; N_VOL = 125_000; N_DENSE = 2_000_000; CHUNK = 1 << 20
-N_FREE = 250_000                                                               # 自由空间点位置 = 官方 PreprocessMesh -t 的分布（§82.42.156 追加 A1）
-ITERS, STAT, CLAMP, NUM_SAMPLES, LR, L2REG = 800, 0.01, 0.1, 8000, 5e-3, True   # 官方 reconstruct.py __main__ 原值
+N_FREE = 250_000                                                               # Free space point position = official PreprocessMesh -t distribution (§82.42.156 Appendix A1)
+ITERS, STAT, CLAMP, NUM_SAMPLES, LR, L2REG = 800, 0.01, 0.1, 8000, 5e-3, True   # official reconstruct.py __main__ original value
 
 
 def official_norm_from_verts(v):
-    """BoundingCubeNormalization(fitToUnitSphere, buffer 1.03) 同式（ds_decode.official_norm，fp32）。"""
+    """BoundingCubeNormalization(fitToUnitSphere, buffer 1.03) same (ds_decode.official_norm, fp32)."""
     v = np.asarray(v, np.float32)
     c = ((v.max(0) + v.min(0)) / np.float32(2.0)).astype(np.float32)
     s = np.float32(np.linalg.norm(v - c, axis=1).max().astype(np.float32) * np.float32(1.03))
@@ -55,7 +55,7 @@ def area_sample(v, f, n, rng):
 
 
 def make_samples(case, cid):
-    """返回官方格式 [pos(N,4), neg(M,4)]（未归一化 mm）与诊断。"""
+    """Return official format [pos(N,4), neg(M,4)] (unnormalized mm) and diagnosis."""
     from scipy.spatial import cKDTree
     rng = np.random.default_rng(A.seed_of(cid)); O, Hd, Dobs, sp = case["O"], case["Hd"], case["Dobs"], case["sp"]
     v, f = mask_to_mesh(O, sp)
@@ -81,9 +81,9 @@ def make_samples(case, cid):
 
 
 def free_space(case, cid, v, f, cc, ss):
-    """§82.42.156 追加 A1：论文 §6.3 的自由空间观测。位置按官方 PreprocessMesh -t 的分布在观测网格上生成（归一化坐标：
-    45/50 为表面点加 N(0, 0.05) 与 N(0, 0.0005) 扰动各半，5/50 为 [-1, 1]³ 均匀；共 250,000），丢掉落在 O⁺（已由 SDF 样本覆盖）
-    与 H⁺（缺失区，不给任何监督）里的点；其余只作「不在内部」的铰链约束（f < 0 时 |f|），不给距离值。返回 mm 坐标。"""
+    """Appendix A1: Free-space observations in Section 6.3. Observation points are generated on the observation mesh according to the distribution from official PreprocessMesh -t (normalized coordinates):
+    45/50 of surface points with N(0, 0.05) and N(0, 0.0005) noise equally, 5/50 from [-1, 1]³ uniform; total 250,000), discard those falling in O⁺ (already covered by SDF sample)
+    Points in H⁺ (missing region, no supervision); all others subject only to hinge constraints of "not inside" (when f < 0) |f|), Do not provide distance value. Return mm coordinates."""
     rng = np.random.default_rng(A.seed_of(cid) + 1)
     n_near = int(45 * N_FREE / 50) // 2; n_uni = N_FREE - 2 * n_near
     s1 = (area_sample(v, f, n_near, rng)[0] - cc) / ss; s2 = (area_sample(v, f, n_near, rng)[0] - cc) / ss
@@ -95,8 +95,8 @@ def free_space(case, cid, v, f, cc, ss):
 
 
 def reconstruct_fs(decoder, num_iterations, latent_size, test_sdf, free_xyz, stat, clamp_dist, num_samples=30000, lr=5e-4, l2reg=False):
-    """官方 reconstruct.py::reconstruct 逐行照抄，只加论文 §6.3 的自由空间项（每步另取 num_samples 个自由空间点，
-    损失 += mean(|clamp(f)| · [f < 0])）。其余（学习率日程、初值、取样、截断、L2 正则）与官方完全相同。"""
+    """official reconstruct.py::reconstruct line-by-line copy, only add the free-space term from Section §6.3 of the paper (at each step, sample additionally num_samples free-space points),
+    loss += mean(|clamp(f)| · [f < 0]). The rest (learning rate schedule, initial value, sampling, truncation, L2 regularization) is identical to the official implementation."""
     import torch, deep_sdf
 
     def adjust_learning_rate(initial_lr, optimizer, num_iterations, decreased_by, adjust_lr_every):
@@ -127,7 +127,7 @@ def reconstruct_fs(decoder, num_iterations, latent_size, test_sdf, free_xyz, sta
             pred_sdf = decoder(inputs)
         pred_sdf = torch.clamp(pred_sdf, -clamp_dist, clamp_dist)
         loss = loss_l1(pred_sdf, sdf_gt)
-        if nfree:                                                                          # 论文自由空间项（新增；无铰链点时即官方原式）
+        if nfree:                                                                          # Paper free space term (new; identical to official original formula when no hinge points)
             fx = free_xyz[torch.randint(0, nfree, (num_samples,))].cuda()
             pf = torch.clamp(decoder(torch.cat([latent.expand(num_samples, -1), fx], 1)), -clamp_dist, clamp_dist)
             loss = loss + torch.mean(torch.relu(-pf))
@@ -140,16 +140,16 @@ def reconstruct_fs(decoder, num_iterations, latent_size, test_sdf, free_xyz, sta
 
 
 def official_t_samples(case, cid, cc, ss):
-    """§82.42.156 追加 A2（主协议）：官方留出例数据的取点分布（PreprocessMesh -t：112,500 个面积均匀表面点，每点各加 N(0, 0.05) 与
-    N(0, 0.0005) 扰动一次〔归一化坐标〕，另 25,000 个 [-1, 1]³ 均匀点；共 250,000），在观测网格上生成，SDF = 到观测网格的有符号距离
-    （网格上 2,000,000 个面积均匀点的最近邻；符号 = 所在体素属于 O）。缺失区处理（不对 H 作任何断言）：
-      落在 H⁺ 内 → 丢弃；在 O 内且到 H 比到观测表面近（最近表面可能是截断面）→ 丢弃；
-      在 O 外且到 H 比到观测表面近（距离值会把 H 也说成空）→ 只作论文的自由空间铰链（不在内部），不给距离值。
-    H 为空时与官方留出例拟合完全相同（等级 3 核对：完整观测下复现冻结臂同例水平）。返回 pos、neg（mm + SDF mm）与铰链点（mm）。"""
+    """§82.42.156 Additional A2 (Main Agreement): Distribution of holdout case data sampling (PreprocessMesh -t: 112,500 uniformly distributed surface points, each augmented with N(0, 0.05))
+    N(0, 0.0005) perturbation once [normalized coordinates], another 25,000 uniform points in [-1, 1]³; total 250,000), generated on the observation grid, SDF = signed distance to observation grid
+    (Nearest neighbor of 2,000,000 uniformly distributed area points on the grid; symbol = the voxel belongs to O). Missing region handling (no assertion made about H):
+      Fall into H⁺ → discard; in O and closer to H than to observation surface (closest surface may be truncation surface) → discard;
+      Outside O and closer to H than to the observation surface (distance value would consider H as empty) → free-space hinge only for paper (not internal), no distance value given.
+    H is empty when perfectly matching the official holdout case (level 3 check: complete observation reproduces frozen arm at holdout level). Return pos, neg (mm + SDF mm) and hinge point (mm)."""
     from scipy.spatial import cKDTree
     O, Hd, H, sp = case["O"], case["Hd"], case["H"], case["sp"]; rng = np.random.default_rng(A.seed_of(cid))
     v, f = mask_to_mesh(O, sp)
-    n_near = 112_500; n_uni = 250_000 - 2 * n_near                                    # 官方 -t：45/50 近表面（两种扰动各一次）+ 5/50 均匀
+    n_near = 112_500; n_uni = 250_000 - 2 * n_near                                    # Official -t: 45/50 near surface (two perturbations once each) + 5/50 uniform
     s = (area_sample(v, f, n_near, rng)[0] - cc) / ss
     q = np.concatenate([s + rng.normal(0, np.sqrt(0.05), s.shape), s + rng.normal(0, np.sqrt(0.0005), s.shape), rng.uniform(-1, 1, (n_uni, 3))])
     qm = q * float(ss) + cc.astype(np.float64)
@@ -198,7 +198,7 @@ def one(split, c, dec, epoch, D, recon):
     to_t = lambda a: torch.from_numpy(np.c_[(a[:, :3] - cc[None].astype(np.float64)) / float(ss), a[:, 3] / float(ss)].astype(np.float32))
     data = [to_t(pos), to_t(neg)]
     random.seed(seed); np.random.seed(seed % (2 ** 32)); torch.manual_seed(seed)
-    data[0] = data[0][torch.randperm(data[0].shape[0])]; data[1] = data[1][torch.randperm(data[1].shape[0])]   # 同官方 __main__
+    data[0] = data[0][torch.randperm(data[0].shape[0])]; data[1] = data[1][torch.randperm(data[1].shape[0])]   # Official __main__
     frt = torch.from_numpy(((fr - cc[None].astype(np.float64)) / float(ss)).astype(np.float32))
     err, lat = reconstruct_fs(dec, ITERS, D, data, frt, STAT, CLAMP, num_samples=NUM_SAMPLES, lr=LR, l2reg=L2REG)
     t2 = time.monotonic()
@@ -228,7 +228,7 @@ def OUT_ARM(split):
 
 def cmd_run(a):
     import torch
-    assert os.environ.get("CUDA_VISIBLE_DEVICES", "") != "", "先设 CUDA_VISIBLE_DEVICES"
+    assert os.environ.get("CUDA_VISIBLE_DEVICES", "") != "", "Set CUDA_VISIBLE_DEVICES first"
     dec, epoch, D = load_decoder(); recon = official_reconstruct()
     arm = OUT_ARM(a.split); arm.mkdir(parents=True, exist_ok=True)
     done = set()
@@ -249,7 +249,7 @@ def cmd_run(a):
 
 
 def cmd_normcheck(a):
-    """Val 前 n 例（按 cases 顺序取不同 uid）：重算的官方归一化与冻结臂 codes/<uid>.npz 对比。"""
+    """Compare recomputed upstream normalization with frozen codes/<uid>.npz for the first n distinct validation UIDs in case order."""
     seen = []; base = ROOT / "outputs/baselines/deepsdf_official/codes"
     for c in A.cases("val"):
         if c["uid"] in seen:
@@ -267,7 +267,7 @@ def main():
     ap.add_argument("cmd", choices=["run", "normcheck"]); ap.add_argument("--split", default="sel_ref", choices=list(A.SPLITS))
     ap.add_argument("--only", default=""); ap.add_argument("--n", type=int, default=8)
     a = ap.parse_args()
-    cwd = os.getcwd(); os.chdir(DS)                                             # 官方包按仓库目录导入
+    cwd = os.getcwd(); os.chdir(DS)                                             # Import the upstream package from the repository directory
     try:
         (cmd_run if a.cmd == "run" else cmd_normcheck)(a)
     finally:

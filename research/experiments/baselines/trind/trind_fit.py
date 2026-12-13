@@ -1,41 +1,41 @@
 #!/usr/bin/env python3
-"""§82.42.2 B3b：TrIND 逐树拟合（官方 Stage 1，third_party/trind @ 25651a3，MIT）在混合库上的适配器。
+"""§82.42.2 B3b: TrIND tree-by-tree fitting (official Stage 1, third_party/trind @ 25651a3, MIT) on adapter bank.
 
-每例独立拟合一个 ResnetFC 占据场（官方 src/models.py 原样导入），不共享任何网络；表示 = 网络全部 fp32 参数。
-三档（盘点报告第 4.2 节）：L1D32（n_blocks 1、d_hidden 32，2,273 个参数）、L1D64（8,641）、L5D128（官方缺省，165,761）。
+One case independently fits a ResnetFC occupancy field (officially imported from src/models.py unchanged), with no shared network; representation = full fp32 parameters of the network.
+Tier 3 (Section 4.2 of the Inventory Report): L1D32 (n_blocks=1, d_hidden=32, 2,273 parameters), L1D64 (8,641), L5D128 (official default, 165,761).
 
-与官方 stage1.py / src/utils.select_sampling_method_online 的差别（只有这些，其余逐行照抄并在代码处标注）：
-  1. 输入：库中预处理后掩膜（common.load_mask），补 1 圈 0 → 0.5 等值面 marching cubes（skimage，spacing = 体素间距，mm）
-     → 三角网格，只在内存里用、不存盘。官方输入是一个 watertight 网格文件（作者的网格化脚本没有发布）。
-  2. 内外标签：主口径 --labels mesh = 官方 mesh.contains（射线奇偶，对上面那个网格），未改。
-     预登记允许的改动「直接查掩膜」（--labels mask：归一化点 → mm → 最近体素中心 → 掩膜值，裁剪框外记为外）
-     只在小批量里作对照：2 例上官方标签不差（Dice 83.2 / 91.0 对 77.7 / 89.7），且有 embree 时每次拟合只多约 10 秒，
-     改动的两条理由（省时、与评估口径一致）都不足以抵过「不改官方代码」，所以主跑未启用。
-  3. 去掉 Stage 1 训练用不到的 volume_points（官方算了 trimesh.sample.volume_mesh + contains 并返回，但训练不用）。
-     只少消耗随机数，训练点的分布不变。
-  4. 不导出每 500 步的 128³ 预览网格（官方只为可视化，不影响权重）。
-  5. 官方每棵树一个进程、导入时设种子 1997；这里一个进程拟合多棵树，所以每次拟合前按同样方式重设种子
-     （random / numpy / torch / cuda 全设 1997），结果与「每棵树一个新进程」同分布、同初始化。
-     注意：官方 Stage 1 本身不可逐位复现——作者环境的 trimesh 3.23.5 里 mesh.sample(n) 用 default_rng(None)
-     （操作系统熵），不受 np.random.seed 控制；mesh.contains 对正反射线判定不一致的点还会用全局随机数换方向重判。
-     这里照原样保留（不给 mesh.sample 加种子），同一例两次运行的结果会不同（见汇总里的「复跑差异」）。
-  6. 归一化中心与尺度另存（官方不存盘，解码时必须有；记为每例 4 个边信息标量，不计入「标量数」）。
-  7. 解码：参照网格的全部体素中心 → 归一化坐标 → 直接查询 INR，sigmoid > 0.5（≡ logit > 0）；
-     只在官方提面的范围 [-1, 1]³ 内取值，范围外记为外（官方 extract_mesh_from_mlp 只在 linspace(-1, 1, N)³ 上取值）。
-     然后 tree_reconstruct.keep_components（与本方法相同的连通分量保留）。不走官方的 128³ 提面（整树 300 mm 时一格约 2.3 mm）。
-  8. 采样数组每次重采样后搬到 GPU 一次（官方每步都从 CPU 拷贝同一批点，数值相同）。
-照官方保留的行为：ResnetFC(d_in=3, d_out=1)、ReLU、无位置编码；Adam lr 1e-3；sigmoid 输出上的 MSE；6000 步全批；
-首次采样 nsample = 10000，之后每 500 步重采样且官方写死 10000；近表面（σ = 0.01 / 0.02 / 0.03，归一化单位）与
-均匀点 16 : 1，内外各取一半；**输出取官方存盘的最后一个快照**（i = 5500 时，即 5501 次更新；官方只在 i % 500 == 0 时
-torch.save），第 6000 步的模型只算 Dice 作诊断。
+Difference from official stage1.py / src/utils.select_sampling_method_online (only these, all others copied line by line with annotations):
+  1. Input: preprocessed mask from bank (common.load_mask), pad with 1 ring of 0 → 0.5 isosurface via marching cubes (skimage, spacing = voxel spacing, mm)
+     → Triangular mesh, used only in memory, not saved to disk. Official input is a watertight mesh file (author's meshing script not released).
+  2. Inner and outer labels: main protocol --labels mesh = official mesh.contains(ray parity, above that mesh), unchanged.
+     Pre-registration allowed modifications "directly query mask" (--labels mask: normalized point → mm → nearest voxel center → mask value, outside cropping box marked as outside)
+     Only in small batches as control: 2 cases with official labels match (Dice 83.2 / 91.0 vs. 77.7 / 89.7), and fitting takes only about 10 seconds more when embree is present,
+     The two reasons for modification (time-saving, consistent with evaluation protocol) are insufficient to justify not updating the official code, so the main run was not enabled.
+  3. Remove volume_points not needed for Stage 1 training (officially calculates trimesh.sample.volume_mesh + contains and returns, but training does not need it).
+     Consumes less random numbers; training point distribution remains unchanged.
+  4. Do not export a 128³ preview grid every 500 steps (officially for visualization only, does not affect weights).
+  5. One process per tree; set seed to 1997 during import; here one process fits multiple trees, so reset seed identically before each fitting
+     (random / numpy / torch / cuda all set to 1997), results are identically distributed and initialized as "one process per tree".
+     Note: Official Stage 1 cannot be bit-wise reproduced — in the author's environment with trimesh 3.23.5, mesh.sample(n) uses default_rng(None)
+     (Entropy of the operating system), not controlled by np.random.seed; mesh.contains uses global random numbers to rejudge and redirect rays for inconsistent points.
+     Here retain exactly as is (without providing seed for mesh.sample), running the same case twice will yield different results (see summary under "Re-run Differences").
+  Normalized center and scale saved separately (officially not stored; must be present during decoding; recorded as 4 scalar edge information per case, not counted in "scalar count").
+  Decoding: refer to center of all voxels in the grid → normalized coordinates → directly query INR, sigmoid > 0.5 (≡ logit > 0);
+     Take values only within the official range [-1, 1]³; values outside this range are considered external (official extract_mesh_from_mlp takes values only on linspace(-1, 1, N)³).
+     then tree_reconstruct.keep_components(connected_components_retained_by_this_method). do not follow the official 128³ grid (one cell approximately 2.3 mm when full tree is 300 mm).
+  The sampling array is transferred to GPU once after each resampling (officially, each step copies the same batch of points from CPU with identical values).
+ResnetFC(d_in=3, d_out=1), ReLU, no positional encoding; Adam lr=1e-3; sigmoid output with MSE; 6000 steps full-batch;
+First sampling nsample = 10000, then resampling every 500 steps with hardcoded 10000; near-surface (σ = 0.01 / 0.02 / 0.03, normalized units) and
+Uniform points 16:1, take half inside and half outside; **output the last snapshot saved officially** (at i = 5500, i.e., 5501 updates; official saves only when i % 500 == 0)
+torch.save); the model at step 6000 is evaluated only using Dice for diagnosis.
 
-每例每档输出（--arm-template 给出的目录，如 outputs/baselines/trind_{tier}）：
-  masks/<uid>.npz    bits = np.packbits(掩膜.ravel())、shape（与库中掩膜同形状、C 序）
-  weights/<uid>.pth  官方格式的 state_dict（快照）+ 归一化中心 / 尺度；解码只读这个文件
-  bytes.jsonl        uid、ds、tier、n_scalars（网络参数个数）、bytes = 4 × n_scalars、ok 及诊断字段
-  logs/<uid>.json    损失曲线（每 10 步，同官方打印频率）、每次重采样的内外点数
-ok = 拟合完成；快照写盘后重新读回、逐张量与内存中逐位相同；只凭该文件解码出与参照同形状的掩膜。
-须在 conda 环境 trind（python 3.8、torch 1.12.0+cu113）中运行。
+Output per case per tier (--arm-template specified directory, e.g., outputs/baselines/trind_{tier}):
+  masks/<uid>.npz    bits = np.packbits(mask.ravel()), shape (same as mask in bank, C order)
+  weights/<uid>.pth official format state_dict (snapshot) + normalization center/scale; decoding reads only this file
+  bytes.jsonl: uid, ds, tier, n_scalars (number of network parameters), bytes = 4 × n_scalars, ok and diagnostic fields
+  logs/<uid>.json    loss curve (every 10 steps, same as official print frequency), number of inliers and outliers per resampling
+ok = fitting completed; after snapshot write-back and re-read, bit-by-bit comparison with memory; decoding the file yields a mask with the same shape as the reference.
+Must be run in conda environment trind (python 3.8, torch 1.12.0+cu113).
 """
 import argparse, fcntl, importlib.util, json, os, random, sys, time
 from pathlib import Path
@@ -48,15 +48,15 @@ sys.path.insert(0, str(ROOT / "experiments/mixed")); sys.path.insert(0, str(ROOT
 from common import BANK, load_mask, uids                                   # noqa: E402
 from tree_reconstruct import keep_components                               # noqa: E402
 
-TIERS = {"L1D32": (1, 32), "L1D64": (1, 64), "L5D128": (5, 128), "L1D48": (1, 48),   # L1D48：§82.42.23 图 4 字节范围对齐新档
-         "L5D54": (5, 54)}   # L5D54：§82.42.55 用户决定，改造变体（参数 29,971，与本方法最高档 ① 相当）；其余设定与各档完全相同
-SEED = 1997            # 官方 stage1.py：pl.seed_everything(1997)、np.random.seed(1997)、torch.cuda.manual_seed(_all)(1997)
-EPOCHS = 6000          # 官方 --epochs 缺省
-NSAMPLE = 10000        # 官方 --nsample 缺省；重采样时官方写死 10000
-LR = 1e-3              # 官方 --lr 缺省
-EVERY = 500            # 官方：i % 500 == 0 时重采样并存盘
-CHUNK = 1 << 18        # 解码分块（26 万点；L5D128 激活约 0.13 GB/层，控制显存）
-SIDE_SCALARS = 4       # 归一化中心 3 + 尺度 1（边信息，不计入标量数）
+TIERS = {"L1D32": (1, 32), "L1D64": (1, 64), "L5D128": (5, 128), "L1D48": (1, 48),   # L1D48: §82.42.23 Figure 4 byte range alignment new tier
+         "L5D54": (5, 54)}   # L5D54: §82.42.55 User-defined, variant modification (parameter 29,971, equivalent to highest tier ①); all other settings identical to each tier
+SEED = 1997            # official stage1.py: pl.seed_everything(1997), np.random.seed(1997), torch.cuda.manual_seed_all(1997)
+EPOCHS = 6000          # official --epochs default
+NSAMPLE = 10000        # official --nsample default; fixed at 10000 during resampling
+LR = 1e-3              # official --lr default
+EVERY = 500            # Resample and save disk when i % 500 == 0
+CHUNK = 1 << 18        # Decode blocks (260,000 points; L5D128 activation consumes approximately 0.13 GB/layer, memory-controlled)
+SIDE_SCALARS = 4       # Normalized center 3 + scale 1 (edge information, not counted in scalar count)
 
 
 def official_models():
@@ -72,20 +72,20 @@ def seed_like_official(seed=SEED):
     os.environ["PL_GLOBAL_SEED"] = str(seed)
 
 
-# ---------------------------------------------------------------- 掩膜 → 网格、归一化、内外标签
+# mask → grid, normalize, innerouter labels
 
 def mask_mesh(mk, sp):
-    """补 1 圈 0 → 0.5 等值面（体素中心 i 在 i·sp 处，单位 mm）。"""
+    """Add 1 loop 0 → 0.5 isosurface (voxel center at i·sp, unit mm)."""
     import trimesh
     from skimage.measure import marching_cubes
     v, f, _, _ = marching_cubes(np.pad(mk, 1).astype(np.float32), level=0.5, spacing=tuple(float(s) for s in sp),
                                 allow_degenerate=False)
-    v = v - np.asarray(sp, np.float64)[None]                               # 去掉补边的偏移
+    v = v - np.asarray(sp, np.float64)[None]                               # Remove offset of border padding
     return trimesh.Trimesh(v, f, process=False)
 
 
 def normalise(mesh):
-    """官方：mesh.vertices -= bounding_box.centroid；*= 2 / max(bounding_box.extents)。"""
+    """mesh.vertices -= bounding_box.centroid; *= 2 / max(bounding_box.extents)."""
     import trimesh
     length = float(max(mesh.bounding_box.extents)); center = np.asarray(mesh.bounding_box.centroid, np.float64)
     scale = 2.0 / length
@@ -93,7 +93,7 @@ def normalise(mesh):
 
 
 def mask_labels(mk, sp, center, scale):
-    """（--labels mask，对照用）归一化点 → mm → 最近体素中心 → 掩膜值；框外为外。"""
+    """(--labels mask (reference) normalized points → mm → nearest voxel center → mask value; outside the box is external."""
     shape = np.asarray(mk.shape); sp = np.asarray(sp, np.float64)
 
     def f(p):
@@ -106,8 +106,8 @@ def mask_labels(mk, sp, center, scale):
 
 
 def trilinear_labels(mk, sp, center, scale):
-    """（--labels tri，对照用）掩膜三线性插值 ≥ 0.5：体素中心上与掩膜逐个相同，体素之间是 0.5 等值面
-    （marching cubes 网格近似的正是这个面），但不经射线法。框外记为 0。"""
+    """(--labels tri, control) mask trilinear interpolation ≥ 0.5: voxel center matches mask individually, voxels between are 0.5 isosurface
+    (The marching cubes grid approximates this face), but without ray casting. Out of bounds are recorded as 0."""
     shape = np.asarray(mk.shape); sp = np.asarray(sp, np.float64)
     m8 = mk.astype(np.uint8)
 
@@ -129,7 +129,7 @@ def trilinear_labels(mk, sp, center, scale):
 
 
 def sample_online(mesh, label_fn, num_sample_inout=10000):
-    """官方 select_sampling_method_online（is_train=True）逐行照抄；改动处标【】。"""
+    """official select_sampling_method_online (is_train=True)copy line by line; mark changes with[]."""
     def _subsample(points, labels, num):
         idx = np.random.randint(0, len(points), num)
         return points[idx], labels[idx]
@@ -144,15 +144,15 @@ def sample_online(mesh, label_fn, num_sample_inout=10000):
     surface_points = surf + np.random.normal(scale=0.01, size=surf.shape)
     surface_points1 = surf + np.random.normal(scale=0.03, size=surf.shape)
     surface_points2 = surf + np.random.normal(scale=0.02, size=surf.shape)
-    surface_inside = label_fn(surface_points)                              # 主口径 label_fn = mesh.contains（官方）
+    surface_inside = label_fn(surface_points)                              # main_protocol label_fn = mesh.contains("official")
     surface_inside1 = label_fn(surface_points1)
     surface_inside2 = label_fn(surface_points2)
-    # 【改动 3】官方此处 volume_points = trimesh.sample.volume_mesh(mesh, nsurf) 及其 contains / _subsample，训练不用，删去
+    # [Change 3]Official volume_points = trimesh.sample.volume_mesh(mesh, nsurf) and its contains / _subsample are disabled for training; remove them
     random_points = np.random.rand(*surf.shape) * 2 - 1
-    random_inside = label_fn(random_points)                                # 同上
+    random_inside = label_fn(random_points)                                # As above
     sample_points = np.concatenate((surface_points, surface_points1, surface_points2), axis=0)
     sample_inside = np.concatenate((surface_inside, surface_inside1, surface_inside2), axis=0)
-    k = 4                                                                  # 官方：sampling ratio k = 16 : 1
+    k = 4                                                                  # official: sampling ratio k = 16 : 1
     sample_points, sample_label = _subsample(sample_points, sample_inside, k * num_sample_inout)
     random_points, random_label = _subsample(random_points, random_inside, num_sample_inout // k)
     sample_points = np.concatenate([sample_points, random_points], 0)
@@ -171,13 +171,13 @@ def sample_online(mesh, label_fn, num_sample_inout=10000):
     return samples.astype(np.float32), labels.astype(np.float32), st
 
 
-# ---------------------------------------------------------------- 拟合（官方 overfit 的循环）
+# Fitting (official overfit loop)
 
 def fit(M, mesh_n, label_fn, L, D, dev, epochs=EPOCHS, seed=SEED, foreach=False):
     import torch
-    seed_like_official(seed)                                               # 【改动 5】
+    seed_like_official(seed)                                               # [Change 5]
     model = M.ResnetFC(d_in=3, d_out=1, n_blocks=L, d_hidden=D).to(dev)
-    # 官方作者环境 torch 1.12.0 的 Adam 缺省 foreach=None → 逐张量实现；--adam-foreach 只作对照（数学相同、浮点舍入不同）
+    # Official author environment: PyTorch 1.12.0, Adam default foreach=None → tensor-by-tensor implementation; --adam-foreach serves only as a reference (mathematically identical, floating-point rounding differences)
     optimizer = torch.optim.Adam(model.parameters(), lr=LR, foreach=foreach)
     s, l, st = sample_online(mesh_n, label_fn, num_sample_inout=NSAMPLE)
     pts = torch.from_numpy(s)[None].to(dev).transpose(2, 1); gt = torch.from_numpy(l)[None].to(dev).transpose(1, 2)
@@ -188,21 +188,21 @@ def fit(M, mesh_n, label_fn, L, D, dev, epochs=EPOCHS, seed=SEED, foreach=False)
         loss = torch.nn.functional.mse_loss(pred, gt.squeeze(-1))
         loss.backward()
         optimizer.step()
-        if i % 10 == 0:                                                    # 官方每 10 步打印一次损失
+        if i % 10 == 0:                                                    # Official prints loss every 10 steps
             losses.append(loss.detach())
         if i % EVERY == 0:
-            # 【改动 4】官方此处导出 128³ 预览网格（只为可视化）
-            s, l, st = sample_online(mesh_n, label_fn, 10000)              # 官方写死 10000
+            # [Change 4] Official exports 128³ preview mesh (for visualization only)
+            s, l, st = sample_online(mesh_n, label_fn, 10000)              # official hardcode 10000
             pts = torch.from_numpy(s)[None].to(dev).transpose(2, 1); gt = torch.from_numpy(l)[None].to(dev).transpose(1, 2)
             stats.append(st)
-            snap = {k: v.detach().clone() for k, v in model.state_dict().items()}   # = 官方 torch.save 的时刻
+            snap = {k: v.detach().clone() for k, v in model.state_dict().items()}   # = official torch.save moment
             snap_i = i
     final = {k: v.detach().clone() for k, v in model.state_dict().items()}
     return snap, snap_i, final, torch.stack(losses).cpu().numpy().tolist(), stats
 
 
 def decode(M, sd, L, D, shape, sp, center, scale, dev):
-    """【改动 7】体素中心 → 归一化坐标 → logit > 0，且只在 [-1, 1]³ 内；返回 bool 体（未做连通分量保留）。"""
+    """Voxel center → normalized coordinates → logit > 0, and only within [-1, 1]³; return bool volume (no connected component preservation)."""
     import torch
     model = M.ResnetFC(d_in=3, d_out=1, n_blocks=L, d_hidden=D).to(dev); model.load_state_dict(sd); model.eval()
     D_, H, W = shape; N = int(np.prod(shape))
@@ -246,13 +246,13 @@ def run_tier(M, uid, ds, mk, sp, mesh_n, center, scale, label_fn, tier, arm, a, 
     wpath = arm / "weights" / f"{uid}.pth"
     torch.save(dict(state_dict={k: v.cpu() for k, v in snap.items()}, center=center.tolist(), scale=float(scale), n_blocks=L,
                     d_hidden=D, shape=list(mk.shape), spacing=[float(x) for x in sp], snapshot_iter=snap_i), wpath)
-    z = torch.load(wpath, map_location="cpu")                              # 解码只读文件
+    z = torch.load(wpath, map_location="cpu")                              # Decode read-only file
     same = all(torch.equal(z["state_dict"][k], snap[k].cpu()) for k in snap)
     P_raw = decode(M, z["state_dict"], z["n_blocks"], z["d_hidden"], tuple(z["shape"]), z["spacing"], np.asarray(z["center"]), z["scale"], dev)
     t2 = time.monotonic()
     P = keep(P_raw); t3 = time.monotonic()
     np.savez(arm / "masks" / f"{uid}.npz", bits=np.packbits(P.ravel()), shape=np.array(P.shape))
-    P6 = keep(decode(M, final, L, D, mk.shape, sp, center, scale, dev))   # 诊断：第 6000 步（官方存盘之后又更新了 499 次）
+    P6 = keep(decode(M, final, L, D, mk.shape, sp, center, scale, dev))   # Diagnosis: Step 6000 (updated 499 times after official save)
     n_par = int(sum(v.numel() for v in snap.values()))
     rec = dict(uid=uid, ds=ds, tier=tier, n_blocks=L, d_hidden=D, n_scalars=n_par, bytes=4 * n_par,
                ok=bool(same and P.shape == mk.shape), side_scalars=SIDE_SCALARS, labels=a.labels, snapshot_iter=snap_i,
@@ -265,20 +265,20 @@ def run_tier(M, uid, ds, mk, sp, mesh_n, center, scale, label_fn, tier, arm, a, 
                fit_sec=round(t1 - t0, 2), decode_sec=round(t2 - t1, 2), keep_sec=round(t3 - t2, 2), total_sec=round(time.monotonic() - t0, 2),
                gpu=os.environ.get("CUDA_VISIBLE_DEVICES", "?"), host_pid=os.getpid())
     (arm / "logs" / f"{uid}.json").write_text(json.dumps(dict(rec, loss_every10=[round(x, 6) for x in losses], resample_stats=stats), ensure_ascii=False))
-    torch.cuda.empty_cache()                                               # 共用卡：解码用过的缓存块还给驱动，平时只占上下文 + 小网络
+    torch.cuda.empty_cache()                                               # Shared cache: return decoded cached blocks to driver; normally occupies only context + small network
     return rec
 
 
 def resolve_uids(spec):
     if spec == "val":
         return [u for _, u in uids("Val")]
-    if spec.startswith("@"):                                               # §82.42.85：@文件，每行一个 uid（生成对比的 Train 拟合清单）
+    if spec.startswith("@"):                                               # §82.42.85: @file, one uid per line (generated training fit comparison list)
         return [ln.strip() for ln in open(spec[1:]) if ln.strip()]
     return [u for u in spec.split(",") if u]
 
 
 def claim(claim_dir, uid):
-    """多进程动态分活：原子地建 claim_dir/<uid>，建成功才做（进程中途退出的例留在 claim 里，换新 claim 目录重跑即补上）。"""
+    """Dynamic process partitioning: atomically create claim_dir/<uid>, proceed only if successful (cases where processes exit mid-run remain in claim; rerun with a new claim directory to recover)."""
     if claim_dir is None:
         return True
     try:
@@ -291,19 +291,19 @@ def claim(claim_dir, uid):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--uids", required=True, help="val | 逗号分隔的 uid | @文件（每行一个 uid）")
+    ap.add_argument("--uids", required=True, help="val | comma-separated uid | @file (one uid per line)")
     ap.add_argument("--tiers", nargs="+", default=list(TIERS), choices=list(TIERS))
     ap.add_argument("--arm-template", default=str(ROOT / "outputs/baselines/trind_{tier}"))
     ap.add_argument("--labels", default="mesh", choices=["mask", "mesh", "tri"],
-                    help="mesh = 官方 mesh.contains；mask = 直接查掩膜（最近体素，预登记允许的改动）；tri = 掩膜三线性插值 ≥ 0.5（对照）")
+                    help="mesh = official mesh.contains; mask = direct mask lookup (nearest voxel, pre-registration allowed modifications); tri = mask trilinear interpolation ≥ 0.5 (reference)")
     ap.add_argument("--shard", default="0/1"); ap.add_argument("--threads", type=int, default=2)
-    ap.add_argument("--claim-dir", type=Path, default=None, help="给出则多进程按病例动态分活（与 --shard 二选一）")
-    ap.add_argument("--shuffle", action="store_true", help="病例顺序按固定种子 0 打乱（各数据集交错，便于中途看部分结果）")
+    ap.add_argument("--claim-dir", type=Path, default=None, help="Assign multiple processes dynamically by case (exclusive with --shard)")
+    ap.add_argument("--shuffle", action="store_true", help="Randomize case order by fixed seed 0 (interleave across datasets for partial result inspection midway)")
     ap.add_argument("--epochs", type=int, default=EPOCHS)
-    ap.add_argument("--oom-retries", type=int, default=20, help="CUDA 显存不足时整例重试的次数")
-    ap.add_argument("--oom-wait", type=int, default=90, help="每次重试前等待的秒数")
-    ap.add_argument("--seed", type=int, default=SEED, help="缺省 1997 = 官方；其他值只作种子敏感性诊断")
-    ap.add_argument("--adam-foreach", action="store_true", help="Adam 用 foreach 实现（只作对照；缺省与作者环境相同的逐张量实现）")
+    ap.add_argument("--oom-retries", type=int, default=20, help="Number of retry attempts for entire case when CUDA memory is insufficient")
+    ap.add_argument("--oom-wait", type=int, default=90, help="Seconds to wait before each retry")
+    ap.add_argument("--seed", type=int, default=SEED, help="Default 1997 = official; other values serve only as seed sensitivity diagnosis")
+    ap.add_argument("--adam-foreach", action="store_true", help="Adam implemented using foreach (for comparison only; default is the per-tensor implementation matching the author’s environment)")
     a = ap.parse_args()
     import torch
     torch.set_num_threads(a.threads)
@@ -311,14 +311,14 @@ def main():
     k, n = (int(x) for x in a.shard.split("/"))
     todo = resolve_uids(a.uids)
     if a.shuffle:
-        todo = [todo[i] for i in np.random.RandomState(0).permutation(len(todo))]   # 独立的随机数对象，不碰全局种子
+        todo = [todo[i] for i in np.random.RandomState(0).permutation(len(todo))]   # Independent random number object, not touching global seed
     todo = todo[k::n]
     if a.claim_dir is not None:
         a.claim_dir.mkdir(parents=True, exist_ok=True)
     arms = {t: Path(a.arm_template.format(tier=t)) for t in a.tiers}
     for arm in arms.values():
         arm.mkdir(parents=True, exist_ok=True)
-    print(f"shard {k}/{n}：{len(todo)} 例 × {len(a.tiers)} 档，labels = {a.labels}", flush=True)
+    print(f"shard {k}/{n}: {len(todo)} case × {len(a.tiers)} tier, labels = {a.labels}", flush=True)
     for uid in todo:
         need = [t for t in a.tiers if uid not in done_uids(arms[t])]
         if not need or not claim(a.claim_dir, uid):
@@ -345,8 +345,8 @@ def main():
                     rec["oom_retries"] = attempt
                     break
                 except RuntimeError as ex:
-                    if "out of memory" in str(ex) and attempt < a.oom_retries:   # 共用卡上别人占满显存：等一会儿整例重来（fit 开头重设种子，结果不变）
-                        print(f"OOM {uid} {t}，{a.oom_wait} 秒后重试（第 {attempt + 1} 次）", flush=True)
+                    if "out of memory" in str(ex) and attempt < a.oom_retries:   # Shared GPU memory occupied by others: wait a moment and restart the entire case (reset seed starting with "fit", results remain unchanged)
+                        print(f"OOM {uid} {t}, {a.oom_wait} s before retry (attempt {attempt + 1} )", flush=True)
                         torch.cuda.empty_cache(); time.sleep(a.oom_wait); continue
                     import traceback; traceback.print_exc()
                     rec = dict(uid=uid, ds=ds, tier=t, ok=False, error=repr(ex)[:300]); break

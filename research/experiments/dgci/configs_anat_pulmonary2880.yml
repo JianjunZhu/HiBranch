@@ -1,10 +1,10 @@
-# DGCI 分解剖训练 config（7 类 × 4 档，§82.42.24.10，2026-10-06 预登记）。
-# 由 scripts/gen_anat_configs.py 从 configs_mix1152.yml 生成；仅改 latent_dim / num_instances / point_cloud_path / experiment_name。
-# 其余字段逐字同混训：batch 16、epochs 7、lr 1e-4、hidden 128、hyper_hidden_layers 3、max_points 300000、on_surface_points 4000、expand -1、model_type sine。
-# latent_dim D -> fp32 潜码名义 4 x D 字节（超网络摊销不计入）。
+# DGCI per-anatomy training configuration.
+# Use scripts/gen_anat_configs.py to derive local settings from the training pairs.
+# Training hyperparameters match the pooled model.
+# A D-dimensional FP32 latent code occupies 4D bytes, excluding shared hypernetwork weights.
 batch_size: 16
-epochs: 7  # 每例 75 draws/epoch（与混训一致）；步数 ∝ 类例数
-epochs_til_checkpoint: 2  # 7 epochs 内每 2 epoch 存一次（4-6 万步）
+epochs: 7  # 75 draws per case per epoch. The number of steps scales with cohort size.
+epochs_til_checkpoint: 2  # Save every two epochs over seven epochs (roughly 40k to 60k steps).
 expand: -1
 experiment_name: anat_pulmonary2880
 hidden_num: 128

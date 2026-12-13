@@ -1,49 +1,49 @@
 #!/usr/bin/env python3
-"""G5 框架 D（扩散）：设计稿 experiments/repr/g5_DESIGN.md v1 §1.2 / §1.4–§1.6 / §2；协议 EXPERIMENT_LOG §82.42.70（FREEZE_G5_PROTOCOL.json）。
+"""G5 framework D (diffusion): design draft experiments/repr/g5_DESIGN.md v1 §1.2 / §1.4–§1.6 / §2; protocol EXPERIMENT_LOG §82.42.70 (FREEZE_G5_PROTOCOL.json).
 
-在 G4（g4_diff.py，EXPERIMENT_LOG §82.42.66）上加条件与训练件；噪声表、v 目标、去噪网络主干、变分上界口径、EMA、批、续训、选检查点都沿用 G4
-（直接 import g4_diff / g13_diff，不复制）。全部新输入的最后一层零初始化：所有开关关闭时与 G4 的函数逐位相同（--self-check 断言）。
+Add conditions and training items on G4 (g4_diff.py, EXPERIMENT_LOG §82.42.66); noise table, v target, denoising network trunk, variational lower bound protocol, EMA, batch, continuation, checkpoint selection all inherit from G4
+(directly import g4_diff / g13_diff, without copying). Fully zero-initialize the last layer of all new inputs: identical bit-wise to G4's function when all switches are off (--self-check assertion).
 
-开关（彼此独立）：
-  --pose-cond     姿态条件：Fr 的 9 个元素 + 换轴标志（_frame0 在 |t·z| > 0.9 时换参考轴）+ 根位置 o（按数据集标准化，Train = G1 训练集的均值 / 标准差）
-                  = 13 维 → 条件网络（c_net）→ ① 每块 adaLN（对两个 LayerNorm 的输出做 (1 + scale)·h + shift；低秩：silu(c) → 共用 64 维瓶颈 → 每块 Linear(64, 4d)，后者零初始化）；② 位置 0（超根）的全局 token
-                  （投影零初始化）。训练用本例自己的姿态（outputs/gen5/pose/Train.npz，与 g4_common.quant_pose 逐位相同）。
-  --struct-feats  与切段无关的结构特征（g5_torch.struct_feats 的 9 个新特征：叶数、Strahler、分叉深度 / 高度、链序号 / 链长、按叶数的兄弟名次、
-                  对数叶占比、父分叉子数；计数取 log1p，按 Train 标准化）→ 线性层（零初始化）加到结构嵌入。
-  --self-cond     两遍自条件：训练时以 0.5 的概率先跑一遍（不求梯度）得 x̂0 → g5_torch.R12Decoder 在病人系解码（P @ Fr，原点 = 根坐标系原点）
-                  → 特征 [x̂0（D 维，截到 clip）, asinh(P0..P3 / 50 mm)（12 维）, 拥挤度 log1p(min(ratio, 32))（1 维）, 有自条件标志 1] → MLP（末层零初始化）
-                  加到内容嵌入（也经父内容通道传给子）。另 0.5 的概率特征全 0。采样时用上一步的 x̂0；变分上界用「同一 t 的两遍」。
-  --lambda-abs λ  线性化（Gauss–Newton）几何损失（设计稿 §1.6），v 单位：
-                    L_abs = Σ_树 w(t)·[Σ_b ω_b ‖(J(x0)·(v̂ − v))_b‖² / N_树] / B，
-                  J = R12Decoder 在干净码 x0 处的雅可比（torch.func.jvp；只含几何维 z、log s_b），(x̂0 − x0)/σ_t = −(v̂ − v)；
-                  ω_b = w_b^0.5 / mean_树(w_b^0.5)，w_b = s_b² · (1 + 子孙数)；
-                  「尺度²」N_树 = E_r[Σ_b ω_b ‖(J r)_b‖²] / n_geo（r ~ N(0, I) 只在有效几何元素上，2 个探针的 Hutchinson 估计，不求导；n_geo = 有效几何元素数）
-                  ——于是 v̂ − v 各元素独立同方差 σ² 时 L_abs 的期望 = σ²，与 v 损失同一量纲，λ = 1 即两项同量级。
-                  （§82.42.72：小批量里曾用 S = 树内 s_b 几何平均作尺度，L_abs 为 v 损失的 300–600 倍、梯度大 100–1000 倍，已改。）
-                  只在 SNR_t ≥ 1 的树上计，w(t) = min(SNR, 5) / (SNR + 1)（v 目标的 min-SNR-5 权）；λ 在前 2,000 步线性预热；
-                  两项的梯度范数分开记录（每 --log-every 步一次：先回传 v 损失、再回传 λ·L_abs，差即后者的梯度）。
-  --global-arm    A0：无全局向量。
-                  A1：显式 g_e = [g_topo（log N、主分叉叶占比、根 Strahler、最大分叉深度；由 T 算）, g_geo（根系内控制点外框三边 log(ext + 1 mm)、
-                      主轴（PCA 第一主轴，符号取与根弦同向））]，按 Train 标准化，进条件网络；训练取真实病例的 g_geo；采样时由
-                      g5_gprior.py 的小扩散先验 p(g_geo | g_topo, a, d) 给出。
-                  A2：学习的 g：轻编码器（拓扑编码器输出 + 干净码的傅里叶特征 → 2 层 d = 192 → 注意力池化，≤ 2 M 参数）→ q(g | x)，d_g ≤ 16；
-                      KL 到 N(0, I)，速率封顶：L_g = [Σ_树 KL + γ Σ_树 relu(KL − C)] / 有效元素数；g-dropout 0.1（g 置 0、存在标志 0）；
-                      先验为 g5_gprior.py 在后验样本上训练的小扩散（≤ 0.2 M）。上界 = E_q[−log p(x | g)] + KL(q ‖ N(0, I))。
-  --geo-drop p    干净几何条件 dropout：以概率 p 把一棵树的几何维（z、log s_b）以干净值给出（不加噪）、加「几何已知」标志（条件网络 + 每 token
-                  嵌入，零初始化），该树只在 u 上计损失 → p(u | 几何) 是模型的精确条件分布（采样时 knobs["geo_exact"]，替代 G4 condG 的替换法）。
-其余（--n-content 12、d = 384、AdamW 3e-4 余弦、预热 500、--max-tokens 24000、EMA 0.9999、ds-drop 0.1、每 2,000 步留出上界）同 G4；
-另加早停：留出（sel_ref）上界连续 --patience 次评估未降即停（最多 --max-steps 40,000）。
-留出上界（早停用）的 Δ 缺省 = G4 训练与选检查点实际用的 0.01 × Train 原值标准差（--delta-json 空）。注意（§82.42.72 发现）：g4_diff --bits 取检查点里的 codec，
-  忽略 --delta-json，所以 G4 的「按定稿 Δ 选出」（best_newdelta.json）实际也是这个缺省 Δ；要按定稿 Δ（delta_R12s_B3.json）报比特，用本脚本 bits --bits-delta-json
-  或 Generator.bits(delta=...)（替换 codec 的格宽；只影响 L_0）。
+Switch (independent from each other):
+  --pose-cond     pose conditions: 9 elements of Fr + axis swap flag (_frame0 in |t·z| > 0.9 when changing reference axis) + root position o (dataset normalized, Train = G1 training set mean / std)
+                  = 13 dim → conditional network (c_net) → ① one block adaLN (apply (1 + scale)·h + shift to outputs of two LayerNorm; low-rank: silu(c) → shared 64-d bottleneck → per block Linear(64, 4d), latter zero-initialized); ② global token at position 0 (super-root)
+                  (Projection zero initialization). Training uses this case's own pose (outputs/gen5/pose/Train.npz, bit-by-bit identical to g4_common.quant_pose).
+  --struct-feats structural features unrelated to segmentation (9 new features in g5_torch.struct_feats: leaf count, Strahler, fork depth/height, chain index/chain length, sibling rank by leaf count),
+                  Log leaf ratio, parent fork child count; count via log1p, normalized by Train → linear layer (zero-initialized) added to structure embedding.
+  --self-cond two self-conditioning passes: during training, with 0.5 probability run once without gradient computation to obtain ŵ0 → g5_torch.R12Decoder decodes in patient frame (P @ Fr, origin = root coordinate system origin)
+                  → feature [x̂0 (D-dimensional, clipped), asinh(P0..P3 / 50 mm) (12-dimensional), congestion log1p(min(ratio, 32)) (1-dimensional), with self-conditioning flag 1] → MLP (last layer zero-initialized)
+                  Added to content embedding (also passed through parent content channel to children). With 0.5 probability, features are all zero. Sampling uses previous ŷ₀; variational lower bound uses "two instances at the same t".
+  --lambda-abs λ linearization (Gauss–Newton) geometry loss (design draft §1.6), v unit:
+                    L_abs = Σ_tree w(t) · [Σ_b ω_b ‖(J(x0)·(v̂ − v))_b‖² / N_tree] / B,
+                  J = R12Decoder's Jacobian at clean code x0 via torch.func.jvp; containing only geometric dimensions z, log s_b), (x̂0 − x0)/σ_t = −(v̂ − v);
+                  ω_b = w_b^0.5 / mean_tree(w_b^0.5), w_b = s_b² · (1 + children_count);
+                  "Scale² N_tree = E_r[Σ_b ω_b ‖(J r)_b‖²] / n_geo (r ~ N(0, I) only on effective geometry elements, 2-probe Hutchinson estimate, not differentiated; n_geo = number of effective geometry elements)
+                  Thus, when v̂ − v elements are independent and homoscedastic with variance σ², the expected value of L_abs = σ², sharing the same magnitude as v's loss; λ = 1 implies both terms are of the same order.
+                  (§82.42.72: Previously in small batches, S was set as the geometric mean of s_b within the tree, with L_abs being 300–600 times the v-loss and gradients 100–1000 times larger; this has been changed.)
+                  Count only on trees where SNR_t ≥ 1, w(t) = min(SNR, 5) / (SNR + 1) (v-target's min-SNR-5 weight); λ linearly warm-up for the first 2,000 steps;
+                  Record the gradient norms of two terms separately (once every --log-every step: first backpropagate v loss, then backpropagate λ·L_abs; the difference yields the latter's gradient).
+  --global-arm    A0: no global vector.
+                  A1: explicit g_e = [g_topo(log N, main branch leaf proportion, root Strahler, max branching depth; by T algorithm), g_geo(root control point bounding box three sides log(ext + 1 mm)),
+                      Main axis (PCA first principal axis, symbol aligned with root chord)], standardized by Train, fed into conditional network; training uses true case g_geo; sampling by
+                      small diffusion prior p(g_geo | g_topo, a, d) provided.
+                  A2: learn g: light encoder (topology encoder output + clean code Fourier features → 2 layers d=192 → attention pooling, ≤ 2M parameters) → q(g) | x), d_g ≤ 16;
+                      KL to N(0, I) with rate capping: L_g = [Σ_tree KL + γ Σ_tree relu(KL − C)] / num_effective_elements; g-dropout 0.1 (g set to 0, existence flag 0);
+                      Prior is g5_gprior.py, a small diffusion model trained on posterior samples (≤ 0.2 M). Upper bound = E_q[−log p(x) | g)] + KL(q ‖ N(0, I)).
+  --geo-drop p    clean geometry condition dropout: drop out geometry dimensions (z, log s_b) with probability p, use clean values (no noise), add "geometry known" flag (conditional network + per token)
+                  embedding, zero initialization), this tree only computes loss on u → p(u | Geometry) is the model's exact conditional distribution (sampled with knobs["geo_exact"], replacing G4 condG's substitution method).
+The rest (--n-content 12, d=384, AdamW 3e-4 cosine, warmup 500, --max-tokens 24000, EMA 0.9999, ds-drop 0.1, holdout upper bound every 2000 steps) is the same as G4;
+Add early stopping: holdout (sel_ref) stop after consecutive --patience evaluations without improvement (max --max-steps 40,000).
+holdout upper bound (early stopping) Δ default = G4 training and selected checkpoint actual 0.01 × Train original value standard deviation (--delta-json empty). Note (§82.42.72 discovered): g4_diff --bits takes codec from checkpoint,
+  Ignore --delta-json, so G4's "select by final Δ" (best_newdelta.json) effectively uses this default Δ; to report bits using final Δ (delta_R12s_B3.json), use this script bits --bits-delta-json
+  or Generator.bits(delta=...) (replaces codec's grid width; affects only L_0).
 
-子命令：
-  train   训练（见 main 的参数）。结束 / 每次评估都写 last.pt（可续训：原始与 EMA 权重、优化器、步数 / 轮次 / 批序号、best / hist / bad、随机数状态）。
-  bits    留出集逐树上界（同 g4_diff --bits）。
-  check   小批量核对：解码（R12Decoder + 本例位姿 vs g4_common.build_rr 路径）、jvp 回传、全关时与 G4 Denoiser 逐位相同。
-  sample-check  用一个检查点在若干 sel_ref 树上走 load_generator → sample（η ∈ {0, 1}，含已知根 token）→ 解码，与 bits()。
-生成器接口（给 g5_sample.py）：load_generator(ckpt, dev, prior=None) → Generator，.sample(batch, seed, knobs) 与 .bits(batch)，见 Generator 的说明。
-解释器 nnunet_v4。只读 Train（G1 训练集训练、sel_ref 留出）；不读 Val / Test。
+Subcommands:
+  train Training (see main's parameters). End / save last.pt after each evaluation (resume training: original and EMA weights, optimizer, steps/epochs/batch index, best/hist/bad, random number state).
+  bits holdout set upper bound per tree (same as g4_diff --bits).
+  check small batch verification: decoding (R12Decoder + current pose vs g4_common.build_rr path), JVP backpropagation, full off state bit-by-bit identical to G4 Denoiser.
+  sample-check: use a checkpoint to traverse load_generator → sample (η ∈ {0, 1}, with known root token) → decode, against bits().
+Generator interface (for g5_sample.py): load_generator(ckpt, dev, prior=None) → Generator, .sample(batch, seed, knobs) and .bits(batch), see Generator documentation.
+Interpreter nnunet_v4. Read only Train (G1 training set training, sel_ref holdout); do not read Val / Test.
 """
 import argparse, contextlib, copy, json, math, os, random, shutil, subprocess, sys, time
 from pathlib import Path
@@ -51,7 +51,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str((Path(__file__).resolve().parents[2] / 'experiments/repr')))
-import g4_diff as DG                                                                 # noqa: E402（导入时按 --gpu 绑定设备；关掉 Transformer fast path）
+import g4_diff as DG                                                                 # noqa: E402 (imported with --gpu device binding; disable Transformer fast path)
 import torch                                                                         # noqa: E402
 import torch.nn as nn                                                                # noqa: E402
 import torch.nn.functional as F                                                      # noqa: E402
@@ -69,15 +69,15 @@ DELTA_G4 = ROOT / "outputs/gen4/delta_R12s_B3.json"
 BANK_DEF = ROOT / "outputs/gen4/bank_R12s_B3"
 N_POSE, N_SF, N_GT, N_GG = 13, 9, 4, 6
 SF_KEYS = ("leaves", "strahler", "bif_depth", "bif_height", "chain_idx", "chain_len", "sib_rank_leaf", "log_leaf_share", "n_sib_anat")
-SC_SCALE = 50.0                                                                      # 自条件坐标特征：asinh(P / 50 mm)
+SC_SCALE = 50.0                                                                      # Conditional coordinate feature: asinh(P / 50 mm)
 MINSNR_G = 5.0
-D_ADA = 64                                                                           # adaLN 瓶颈维数（每块 Linear(64, 4d)；全秩 Linear(d, 4d) 会使参数量 +26 %）
-N_PARAMS_G4 = 27_864_208                                                             # G4 diff_R12s_B3 的参数量（config.json）；协议 P2：容量相差 ≤ 20 %
-TAG_X, TAG_K, TAG_E, TAG_G = 0x6734, 0x6735, 0x6737, 0x6738                          # x_T、替换法固定噪声（同 g4_sample）、η 噪声、g 先验
+D_ADA = 64                                                                           # adaLN bottleneck dimensions (per block Linear(64, 4d); full-rank Linear(d, 4d) increases parameter count by +26%)
+N_PARAMS_G4 = 27_864_208                                                             # Parameter count of G4 diff_R12s_B3 (config.json); Protocol P2: capacity difference ≤ 20%
+TAG_X, TAG_K, TAG_E, TAG_G = 0x6734, 0x6735, 0x6737, 0x6738                          # x_T, noise substitution (same as g4_sample), η noise, g prior
 
 
 # ------------------------------------------------------------------------------------------------
-# 1. 每棵树的附加量（姿态、结构特征、显式全局向量）
+# 1. The additional value per tree (pose, structural features, explicit global vector)
 # ------------------------------------------------------------------------------------------------
 def load_pose_bank():
     d = np.load(POSE_NPZ, allow_pickle=False)
@@ -85,7 +85,7 @@ def load_pose_bank():
 
 
 def sf_raw(nchild, gpar):
-    """生成顺序的拓扑 → (n + 1, 9) 原始结构特征（计数取 log1p）、子树大小 (n + 1,)、其余 struct_feats 量。"""
+    """Topological generation order → (n + 1, 9) original structural features (count with log1p), subtree size (n + 1,), remaining struct_feats amount."""
     f = GT.struct_feats(nchild, gpar)
     X = np.stack([np.log1p(f[k]) if k != "log_leaf_share" else f[k] for k in SF_KEYS], -1).astype(np.float64)
     X[0] = 0.0
@@ -93,8 +93,8 @@ def sf_raw(nchild, gpar):
 
 
 def g_topo_of(nchild, gpar, f):
-    """g_topo = [log N, 主分叉叶占比, 根 Strahler, 最大分叉深度]。主分叉：多根树 = 各根之间的分裂；单根 = 沿单子链向下第一个 ≥ 2 子的结点
-    （纯链 = 1）。叶占比 = 最大子树的叶数 ÷ 该结点的叶数。"""
+    """g_topo = [log N, proportion_of_primary_branches, root_Strahler, max_branch_depth]. Primary branch: multi-root tree = split between roots; single-root = first node along single chain with ≥ 2 children
+    (Pure chain = 1). Leaf ratio = max children tree leaf count ÷ node leaf count."""
     nchild = np.asarray(nchild, np.int64); gpar = np.asarray(gpar, np.int64); n = len(nchild) - 1; L = f["leaves"]
     kids_of = lambda v: np.flatnonzero((gpar == v) & (np.arange(n + 1) > 0))
     if nchild[0] >= 2:
@@ -109,7 +109,7 @@ def g_topo_of(nchild, gpar, f):
 
 
 def augment(t, Fr, o, sw=None):
-    """树 dict（G4.prep_tree / topo_tree 格式）就地加：Fr、o、sw、sf（结构特征原值）、size、g_topo。"""
+    """In-place addition to tree dict (G4.prep_tree / topo_tree format): Fr, o, sw, sf (original structural features), size, g_topo."""
     t["Fr"] = np.asarray(Fr, np.float64); t["o"] = np.asarray(o, np.float64)
     t["sw"] = bool(abs(t["Fr"][0, 2]) > 0.9) if sw is None else bool(sw)
     X, f = sf_raw(t["nchild"], t["gpar"]); t["sf"] = X.astype(np.float32); t["size"] = f["size"].astype(np.int64)
@@ -123,7 +123,7 @@ def make_dec(codec, clip, dev):
 
 @torch.no_grad()
 def g_geo_batch(dec, b, x0):
-    """干净码（标准化）→ (B, 6) g_geo 原值：根系内控制点外框三边 log(ext + 1)、PCA 主轴（符号：根弦方向分量 ≥ 0）。"""
+    """Clean code (standardized) → (B, 6) g_geo original: root system control point outer boundary three sides log(ext + 1), PCA principal axis (symbol: root chord direction component ≥ 0)."""
     g = dec(x0.double(), b, mode="jump"); Pl = g["Pl"]; br = g["br"]; out = np.zeros((Pl.shape[0], N_GG))
     for i in range(Pl.shape[0]):
         X = Pl[i][br[i]].reshape(-1, 3).cpu().numpy()
@@ -138,7 +138,7 @@ def attach_g_geo(trees, codec, clip, dev, tokens=48_000):
     for bt in bs:
         ts = [trees[i] for i in bt]; b = to_dev(G4.collate(ts, codec), dev)
         x64 = torch.zeros(b["x0"].shape, dtype=torch.float64, device=dev)
-        for x, t in enumerate(ts):                                                    # 不过 float32，同 g5_torch check
+        for x, t in enumerate(ts):                                                    # But float32, same as g5_torch check
             m = G4.elem_mask(t["n"], t["droot"], codec.D); x64[x, :t["n"] + 1] = torch.as_tensor(codec.fwd(t["tok"].astype(np.float64)) * m, device=dev)
         gg = g_geo_batch(dec, b, x64)
         for x, t in enumerate(ts):
@@ -146,7 +146,7 @@ def attach_g_geo(trees, codec, clip, dev, tokens=48_000):
 
 
 def norm_stats(trees, pose_rows, P):
-    """Train（G1 训练集）上的标准化量：结构特征、g_e、按数据集的根位置。"""
+    """Standardized quantities on training (G1 training set): structural features, g_e, root position by dataset."""
     S = np.concatenate([t["sf"][1:] for t in trees]); sfm, sfs = S.mean(0), S.std(0) + 1e-6
     G = np.stack([np.r_[t["g_topo"], t.get("g_geo", np.zeros(N_GG))] for t in trees]); gem, ges = G.mean(0), G.std(0) + 1e-6
     ost = {}
@@ -157,7 +157,7 @@ def norm_stats(trees, pose_rows, P):
 
 
 def collate_g5(trees, codec, ns, ds_drop=None, quant=False):
-    """G4.collate + pose (B, 13)、Fr (B, 3, 3)、sf (B, T, 9)（标准化）、size (B, T)、ge (B, 10)（标准化；缺 g_geo 时几何部分为 0、ge_ok = False）。"""
+    """G4.collate + pose (B, 13), Fr (B, 3, 3), sf (B, T, 9) (standardized), size (B, T), ge (B, 10) (standardized; geometry part is 0 if g_geo is missing, ge_ok = False)."""
     out = G4.collate(trees, codec, ds_drop, quant); B, T = out["nchild"].shape
     sfm, sfs = np.asarray(ns["sf_mean"]), np.asarray(ns["sf_std"]); gem, ges = np.asarray(ns["ge_mean"]), np.asarray(ns["ge_std"])
     pose = np.zeros((B, N_POSE), np.float32); Fr = np.zeros((B, 3, 3), np.float64); sf = np.zeros((B, T, N_SF), np.float32); size = np.zeros((B, T), np.int64)
@@ -173,10 +173,10 @@ def collate_g5(trees, codec, ns, ds_drop=None, quant=False):
 
 
 # ------------------------------------------------------------------------------------------------
-# 2. 去噪网络
+# 2. Denoising Network
 # ------------------------------------------------------------------------------------------------
 class GEnc(nn.Module):
-    """A2 的轻编码器：拓扑编码器输出（_se_x）+ 干净码的傅里叶特征 → 2 层自注意力 → 学到的查询做注意力池化 → (μ, log σ²)。"""
+    """A2's light encoder: topology encoder output (_se_x) + Fourier features of clean code → 2-layer self-attention → learned queries for attention pooling → (μ, log σ²)."""
 
     def __init__(self, d, D, nfq, d_e=192, d_g=16, layers=2, heads=4, drop=0.1):
         super().__init__()
@@ -201,7 +201,7 @@ class GEnc(nn.Module):
 
 
 class DenoiserD(DG.Denoiser):
-    """G4 Denoiser + G5 框架 D 的条件（见模块说明）。gcfg：pose_cond、struct_feats、self_cond、arm、d_g、geo_drop。"""
+    """G4 Denoiser + G5 Block D's conditional (see module description). gcfg: pose_cond, struct_feats, self_cond, arm, d_g, geo_drop."""
 
     def __init__(self, cfg, D, clip, gcfg, te_d=256, te_layers=4, te_heads=4, nfq=NFQ, t_sin=64):
         super().__init__(cfg, D, clip, te_d=te_d, te_layers=te_layers, te_heads=te_heads, nfq=nfq, t_sin=t_sin)
@@ -211,7 +211,7 @@ class DenoiserD(DG.Denoiser):
         self.nc = nc; self.c_net = self.c_tok = self.ada = self.sf_in = self.sc_in = self.geo_tok = self.genc = None
         if nc:
             self.c_net = nn.Sequential(nn.Linear(nc, d), nn.GELU(), nn.Linear(d, d))
-            self.c_tok = nn.Linear(d, d); self.ada_in = nn.Linear(d, D_ADA); self.ada = nn.ModuleList([nn.Linear(D_ADA, 4 * d) for _ in self.content])   # 低秩 adaLN：共用 64 维瓶颈
+            self.c_tok = nn.Linear(d, d); self.ada_in = nn.Linear(d, D_ADA); self.ada = nn.ModuleList([nn.Linear(D_ADA, 4 * d) for _ in self.content])   # Low-rank adaLN: shared 64-dimensional bottleneck
             for lin in [self.c_tok, *self.ada]:
                 with torch.no_grad():
                     lin.weight.zero_(); lin.bias.zero_()
@@ -234,14 +234,14 @@ class DenoiserD(DG.Denoiser):
         self.set_topology(b["nchild"], b["an"], b["ds"], b.get("addr"))
 
     def encode_g(self, b, x0):
-        """A2：→ (μ, log σ²) (B, d_g)；须先 set_topo(b)。"""
+        """A2: → (μ, log σ²) (B, d_g); must first set_topo(b)."""
         B, T = b["nchild"].shape; pos = torch.arange(T, device=x0.device)[None].expand(B, T)
         return self.genc(self._se_x, x0, b["em"], b["valid"], pos)
 
     def forward(self, b, xt, t, sc=None, cv=None, geo_known=None, topo_ready=False):
-        """b：collate_g5 的批（张量）；xt (B, T, D)；t (B,)；sc (B, T, D + 14) 自条件特征或 None；cv (B, nc) 条件向量或 None；
-        geo_known (B,) bool 或 None；topo_ready：本批已 set_topo（同一批多次前向时省掉拓扑编码器）。→ v̂ (B, T, D)（fp32，掩码外为 0）。
-        所有新输入为 None / 0 时与 G4 Denoiser.forward 相同。"""
+        """b: batch of collate_g5 (tensor); xt (B, T, D); t (B,); sc (B, T, D + 14) self-condition features or None; cv (B, nc) condition vector or None;
+        geo_known (B,) bool or None; topo_ready: topo has been set_topo (skipped in forward passes within the same batch); → v̂ (B, T, D) (fp32, 0 outside mask).
+        All newly input None / 0 are identical to G4 Denoiser.forward."""
         c = self.cfg; nchild, gpar, valid, em = b["nchild"], b["gpar"], b["valid"], b["em"]; B, T = nchild.shape; dev = nchild.device
         pos = torch.arange(T, device=dev)[None].expand(B, T)
         if not topo_ready:
@@ -287,7 +287,7 @@ def build(cfg, xcfg, gcfg, dev):
 
 
 def load_model(path, dev):
-    """→ (EMA 权重的模型（eval，冻结）, TokCodec, 检查点 dict)。"""
+    """→ (EMA-weighted model (eval, freeze), TokCodec, checkpoint dict)."""
     ck = torch.load(path, map_location="cpu", weights_only=False); m = build(GM.Cfg(**ck["cfg"]), ck["xcfg"], ck["gcfg"], dev); m.load_state_dict(ck["model"]); m.eval()
     for p in m.parameters():
         p.requires_grad_(False)
@@ -295,7 +295,7 @@ def load_model(path, dev):
 
 
 # ------------------------------------------------------------------------------------------------
-# 3. 条件向量、自条件特征、几何损失
+# 3. Conditional vector, self-conditioned features, geometry loss
 # ------------------------------------------------------------------------------------------------
 def build_cv(model, b, g=None, gpres=None, geo_known=None):
     gc = model.gcfg; B = b["nchild"].shape[0]; dev = b["nchild"].device; parts = []
@@ -313,7 +313,7 @@ def build_cv(model, b, g=None, gpres=None, geo_known=None):
 
 @torch.no_grad()
 def sc_feats(dec, b, xh):
-    """x̂0（标准化）→ 自条件特征 (B, T, D + 14)：[x̂0 截到 clip（掩码外 0）, asinh(病人系 P / 50)（12）, 拥挤度特征（1）, 1]。"""
+    """x̂0 (normalized) → conditional features (B, T, D + 14): [x̂0 clipped (0 outside mask), asinh(patient P / 50) (12), congestion feature (1), 1]."""
     em = b["em"]; emf = em.float(); B, T = em.shape[:2]
     with fp32(xh.device):
         g = dec(xh.float(), b, mode="jump", dtype=torch.float32)
@@ -326,8 +326,8 @@ def sc_feats(dec, b, xh):
 
 
 def geo_loss(dec, b, x0, dv, t_snr, sel, gen=None, n_probe=2):
-    """线性化几何损失（见模块说明）。x0 (B, T, D) 干净码；dv = v̂ − v（带梯度）；t_snr (B,) SNR_t；sel (B,) bool：计入的树；
-    gen：探针的随机数发生器。→ 标量（÷ B）。"""
+    """Linearized geometry loss (see module description). x0 (B, T, D) clean code; dv = v̂ − v (with gradient); t_snr (B,) SNR_t; sel (B,) bool: included tree;
+    gen: probe random number generator → scalar (÷ B)."""
     B = x0.shape[0]
     if not bool(sel.any()):
         return dv.sum() * 0.0
@@ -342,7 +342,7 @@ def geo_loss(dec, b, x0, dv, t_snr, sel, gen=None, n_probe=2):
         sb = g0["sb"].clamp_min(1e-6); nb = brf.sum(1).clamp_min(1)
         w = sb * torch.sqrt(bs["size"].float().clamp_min(1)) * brf; om = w / ((w.sum(1) / nb)[:, None]).clamp_min(1e-12)
         gm = gd.float() * bs["em"].float(); ng = gm.sum((1, 2)).clamp_min(1)
-        with torch.no_grad():                                                          # 尺度²：Hutchinson 迹估计
+        with torch.no_grad():                                                          # Scale²: Hutchinson's line estimation
             den = torch.zeros_like(nb)
             for _ in range(n_probe):
                 r = torch.randn(xs.shape, generator=gen, device=xs.device, dtype=xs.dtype) * gm
@@ -358,10 +358,10 @@ def kl_g(mu, lv):
 
 
 # ------------------------------------------------------------------------------------------------
-# 4. 前向一步、变分上界、采样
+# 4. forward step, variational upper bound, sampling
 # ------------------------------------------------------------------------------------------------
 def predict(model, dec, sc, b, x0, t, eps, cv, dev):
-    """→ (x_t, v̂, x̂_0)，float64。自条件：同一 t 两遍（第一遍特征为 0），返回第二遍。须先 set_topo(b)。"""
+    """→ (x_t, v̂, x̂_0), float64. Self-condition: same t twice (first iteration features are 0), return second. Must call set_topo(b) first."""
     m = b["em"].double(); a = sc.sa[t][:, None, None]; s = sc.sn[t][:, None, None]; xt = (a * x0.double() + s * eps.double()) * m
     feats = None
     if model.sc_in is not None:
@@ -376,7 +376,7 @@ def predict(model, dec, sc, b, x0, t, eps, cv, dev):
 
 @torch.no_grad()
 def vlb_batch(model, dec, sc, b, gen, n_strata=32, exact=False):
-    """同 g4_diff.vlb_batch（variant A / B 各项逐树逐维）；另返回 KLg (B,)（A2：KL(q(g | x) ‖ N(0, I))，nat；其余 0）。"""
+    """Same as g4_diff.vlb_batch (variant A / B per tree per dimension); also returns KLg (B,) (A2: KL(q(g | x) ‖ N(0, I)), nat; otherwise 0)."""
     dev = b["nchild"].device; em = b["em"]; m = em.double(); x0 = b["xq"].double() * m; B = x0.shape[0]; T = sc.T
     rnd = lambda: torch.randn(x0.shape, generator=gen, device=dev, dtype=torch.float32)
     KLg = torch.zeros(B, dtype=torch.float64, device=dev); g = None; MU = None
@@ -408,7 +408,7 @@ def vlb_batch(model, dec, sc, b, gen, n_strata=32, exact=False):
 
 @torch.no_grad()
 def evaluate(model, dec, sc, codec, ns, trees, batches, dev, seed=1234, n_strata=32, exact=False, per_tree=False):
-    """留出集上界（同 g4_diff.evaluate 的口径）；A2 的 KL(q ‖ N(0, I)) 计入合计（单列 bits_g_per_tree）。"""
+    """holdout upper bound (same protocol as g4_diff.evaluate); KL(q ‖ N(0, I)) for A2 counted in total (single column bits_g_per_tree)."""
     was = model.training; model.eval(); na = len(C1.AN_ORDER); gd = torch.as_tensor(codec.geo_dims, device=dev); sd = torch.as_tensor(codec.surf_dims, device=dev)
     S = np.zeros((na, 4, 2)); NB = np.zeros(na); NT = np.zeros(na); NE = np.zeros((na, 2)); KG = np.zeros(na); rows = {}; MUs = []
     for j, bt in enumerate(batches):
@@ -432,7 +432,7 @@ def evaluate(model, dec, sc, codec, ns, trees, batches, dev, seed=1234, n_strata
                     L0_per_branch=float(s[1].sum() / nb), LT_per_branch=float(s[0].sum() / nb), klA_per_branch=float(s[2].sum() / nb), n_branch=int(round(nb)), n_tree=int(nt))
     out = dict(summ(S.sum(0), NB.sum(), NT.sum(), NE.sum(0), KG.sum()), exact=bool(exact), n_strata=None if exact else n_strata,
                by_anat={an: summ(S[i], NB[i], NT[i], NE[i], KG[i]) for i, an in enumerate(C1.AN_ORDER) if NT[i] > 0})
-    if MUs:                                                                            # A2：后验均值的主动单元（Var_x E_q[g_j] > 0.01）与每维 KL
+    if MUs:                                                                            # A2: Active units of the posterior mean (Var_x E_q[g_j] > 0.01) and per-dimensional KL
         M = np.concatenate(MUs); dg = M.shape[1] // 2; var = M[:, :dg].var(0)
         out.update(g_active_units=int((var > 0.01).sum()), g_d=int(dg), g_mu_var=[round(float(v), 5) for v in var], g_kl_per_dim=[round(float(v), 4) for v in M[:, dg:].mean(0)])
     if per_tree:
@@ -444,10 +444,10 @@ def evaluate(model, dec, sc, codec, ns, trees, batches, dev, seed=1234, n_strata
 
 @torch.no_grad()
 def ddim(model, dec, sc, b, xT, steps, eta=0.0, zs=None, cv=None, known=None, kmask=None, keps=None, geo_exact=False):
-    """DDIM（η ∈ [0, 1]）。xT (B, T, D) 标准正态 → 标准化 x̂_0 (B, T, D) float64；每步 x̂_0 截到 ±clip。
-    zs：η > 0 时每步的噪声 (S, B, T, D)。自条件：特征取上一步的 x̂_0（第一步为 0）。
-    known / kmask：替换法（同 g4_diff.ddim；已知根 token 用它）。geo_exact：几何维（z、log s_b）每步直接置为 known 的干净值并打开「几何已知」标志
-    （须以 --geo-drop > 0 训练；即 p(u | 几何) 的精确条件采样）。"""
+    """DDIM (η ∈ [0, 1]). xT (B, T, D) standard normal → normalized x̂_0 (B, T, D) float64; clip each step x̂_0 to ±clip.
+    zs: noise (S, B, T, D) at each step when η > 0. Conditional: feature takes x̂_0 from previous step (0 at first step).
+    known / kmask: replace method (same as g4_diff.ddim; use known root token). geo_exact: set geometry dimension (z, log s_b) to known clean values step-by-step and enable "geometry known" flag
+    (Must train with --geo-drop > 0; i.e. p(u | Exact condition sampling) of geometry)."""
     dev = xT.device; m = b["em"].double(); x = xT.double() * m; B = x.shape[0]; ts = DF.ddim_steps(steps, sc.T); cl = model.clip
     with amp(dev):
         model.set_topo(b)
@@ -457,8 +457,8 @@ def ddim(model, dec, sc, b, xT, steps, eta=0.0, zs=None, cv=None, known=None, km
     if known is not None:
         known = known.double() * m; kmask = kmask & b["em"]; keps = (keps if keps is not None else torch.zeros_like(known)).double()
     if geo_exact:
-        assert known is not None and model.geo_tok is not None, "geo_exact 需要 known 与以 --geo-drop 训练的模型"
-        gmask = gd.expand_as(known) & b["em"]; kmask = kmask & ~gmask; gk = torch.ones(B, dtype=torch.bool, device=dev)   # cv 须由调用方带 geo_known 构造
+        assert known is not None and model.geo_tok is not None, "geo_exact requires known and a model trained with --geo-drop"
+        gmask = gd.expand_as(known) & b["em"]; kmask = kmask & ~gmask; gk = torch.ones(B, dtype=torch.bool, device=dev)   # cv must be constructed by the caller with geo_known
     feats = torch.zeros(B, x.shape[1], D + 14, device=dev) if model.sc_in is not None else None
     for i, t in enumerate(ts):
         tp = ts[i + 1] if i + 1 < len(ts) else 0; tt = torch.full((B,), t, dtype=torch.long, device=dev)
@@ -489,18 +489,18 @@ def ddim(model, dec, sc, b, xT, steps, eta=0.0, zs=None, cv=None, known=None, km
 
 
 # ------------------------------------------------------------------------------------------------
-# 5. 生成器接口（g5_sample.py 用）
+# Generator interface (for g5_sample.py)
 # ------------------------------------------------------------------------------------------------
 class Generator:
-    """load_generator(ckpt, dev, prior=None) 的返回值。
-    batch：树 dict 的列表（G4.prep_tree / G4.topo_tree 的格式：an、ds、n、nchild、gpar、depth、sib、rootid、addr、droot、tok），另加：
-      "Fr" (3, 3)、"o" (3,)（裁剪框 mm）：姿态（模型 pose_cond 或 self_cond 时必需；即 g5_pose_bank 的 Fr / o 或姿态层采出的）；
-      "known" (n + 1, D) 原值 token 与 "kmask" (n + 1, D) bool（可选；如多根布局层给的根 token [z, log s_b]，替换法注入）；
-      "g_geo" (6,)（可选，A1：缺省由先验 p(g_geo | g_topo, a, d) 采）；"g" (d_g,)（可选，A2：缺省由先验 p(g | a, d) 采）。
-    seed：int（第 i 棵用 seed + i）或每棵一个 int 的列表（协议 R2：SEED_BASE + 100000·s + 10000·m + i）。噪声 = default_rng(SeedSequence([seed_i, 解剖序号, TAG]))。
-    knobs：dict(eta=0 | 1, steps=50, geo_exact=False, tokens=48000)。
-    sample → 每棵一个 (n + 1, D) float64：标准化 token（G4 布局；行 0 与掩码外为 0）；原值 = self.codec.inv(x) * em。
-    bits → 每棵一个 dict（bit；上界的随机估计，variant A）：bits_ub、bits_geo_ub、bits_surf_ub、bits_g（A2 的 KL(q ‖ N(0, I))）；树须带真实 tok。"""
+    """The return value of load_generator(ckpt, dev, prior=None).
+    batch: list of tree dicts (G4.prep_tree / G4.topo_tree format: an, ds, n, nchild, gpar, depth, sib, rootid, addr, droot, tok), plus:
+      "Fr" (3, 3), "o" (3,): cropping box (mm); required when pose_cond or self_cond; i.e., g5_pose_bank's Fr / o or output from pose layer;
+      "known" (n + 1, D) original token and "kmask" (n + 1, D) bool (optional; if multiple layout layers provide root token [z, log s_b], inject via replacement method);
+      "g_geo" (6,) (optional, A1: default from prior p(g_geo | g_topo, a, d) ; "g" (d_g,) (optional, A2: default from prior p(g | a, d) Sampling).
+    seed: int (the i-th tree uses seed + i) or a list of int per tree (protocol R2: SEED_BASE + 100000·s + 10000·m + i). noise = default_rng(SeedSequence([seed_i, anatomy_id, TAG])).
+    knobs: dict(eta=0 | 1, steps=50, geo_exact=False, tokens=48000).
+    sample → one per tree (n + 1, D) float64: normalized token (G4 layout; rows 0 outside mask are 0); original value = self.codec.inv(x) * em.
+    bits → one dict per tree (bit; upper bound estimate, variant A): bits_ub, bits_geo_ub, bits_surf_ub, bits_g (KL(q ‖ N(0, I)) of A2); tree must carry true tok."""
 
     def __init__(self, ckpt, dev, prior=None):
         self.model, self.codec, self.ck = load_model(ckpt, dev); self.dev = dev; self.sc = DF.Sched(dev); self.gc = self.model.gcfg
@@ -509,25 +509,25 @@ class Generator:
         if prior is not None:
             import g5_gprior as GP
             self.prior = GP.load_prior(prior, dev)
-        assert self.prior is None or self.prior.arm == self.gc["arm"], "先验的臂与模型不符"
+        assert self.prior is None or self.prior.arm == self.gc["arm"], "Prior arm does not match model"
 
     def _prep(self, trees):
         out = []
         for t in trees:
             t = dict(t); t["an_idx"] = C1.AN_ORDER.index(t["an"]); t["ds_idx"] = (self.ds_names.index(t["ds"]) + 1) if t["ds"] in self.ds_names else 0
             if "Fr" not in t:
-                assert not (self.gc["pose_cond"] or self.gc["self_cond"]), "该模型需要姿态 Fr / o"
+                assert not (self.gc["pose_cond"] or self.gc["self_cond"]), "This model requires pose Fr/o"
                 t["Fr"], t["o"] = np.eye(3), np.zeros(3)
             out.append(augment(t, t["Fr"], t["o"]))
         return out
 
     def _globals(self, ts, seeds, b):
-        """A1：g_geo（树给定或先验采）；A2：g（树给定或先验采）。→ (g 张量或 None)。"""
+        """A1: g_geo (tree given or prior sample); A2: g (tree given or prior sample). → (g tensor or None)."""
         arm = self.gc["arm"]
         if arm == "A1":
             miss = [x for x, t in enumerate(ts) if t.get("g_geo") is None]
             if miss:
-                assert self.prior is not None, "A1 需要 g_geo 或 g_geo 先验（load_generator(..., prior=)）"
+                assert self.prior is not None, "A1 requires g_geo or g_geo prior (load_generator(..., prior=))"
                 gg = self.prior.sample([ts[x] for x in miss], [seeds[x] for x in miss])
                 for x, gv in zip(miss, gg):
                     ts[x]["g_geo"] = gv
@@ -538,7 +538,7 @@ class Generator:
                 if t.get("g") is not None:
                     G[x] = t["g"]
             if miss:
-                assert self.prior is not None, "A2 需要 g 或 g 先验（load_generator(..., prior=)）"
+                assert self.prior is not None, "A2 requires g or g prior (load_generator(..., prior=))"
                 G[miss] = np.stack(self.prior.sample([ts[x] for x in miss], [seeds[x] for x in miss]))
             return torch.as_tensor(G, device=self.dev)
         return None
@@ -578,7 +578,7 @@ class Generator:
 
     @torch.no_grad()
     def bits(self, batch, exact=False, seed=4321, n_strata=32, tokens=24_000, delta=None):
-        """delta：每维格宽（原值单位）；缺省用检查点 codec 的（训练时的 Δ）。如定稿 Δ：json.load(delta_R12s_B3.json)["delta"]。"""
+        """delta: width per grid dimension (in original units); default uses the delta from the checkpoint codec during training. If final delta: json.load(delta_R12s_B3.json)["delta"]."""
         codec = self.codec
         if delta is not None:
             codec = G4.TokCodec.from_dict(dict(self.codec.to_dict(), delta=list(map(float, delta))))
@@ -601,17 +601,17 @@ def load_generator(ckpt, dev, prior=None):
 
 
 # ------------------------------------------------------------------------------------------------
-# 6. 数据
+# 6. Data
 # ------------------------------------------------------------------------------------------------
 def load_sets(a, dev):
-    """g4_diff.load_sets + 姿态 / 结构特征 / g_e。→ (训练树, 留出树, 数据集名单, codec, 说明, 姿态库行号, 姿态库)。"""
+    """g4_diff.load_sets + orientation / structure_features / g_e → (training_tree, holdout_tree, dataset_list, codec, description, orientation_bank_row, orientation_bank)."""
     tr, ref, ds_names, codec, dinfo = DG.load_sets(a)
     rows, P = load_pose_bank(); miss = [t["uid"] for t in tr + ref if t["uid"] not in rows]
     if miss and not a.smoke:
-        raise SystemExit(f"姿态库缺 {len(miss)} 例：{miss[:5]}")
+        raise SystemExit(f"missing pose bank {len(miss)} cases: {miss[:5]}")
     for t in tr + ref:
         i = rows.get(t["uid"])
-        if i is None:                                                                   # 只有冒烟（Val）会走到
+        if i is None:                                                                   # Only smoke (Val) will walk to
             augment(t, np.eye(3), np.zeros(3))
         else:
             assert str(P["anatomy"][i]) == t["an"] and str(P["ds"][i]) == t["ds"]
@@ -620,7 +620,7 @@ def load_sets(a, dev):
 
 
 # ------------------------------------------------------------------------------------------------
-# 7. 训练
+# 7. training
 # ------------------------------------------------------------------------------------------------
 def add_common(ap):
     ap.add_argument("--gpu", required=True); ap.add_argument("--run", type=Path, required=True)
@@ -673,19 +673,19 @@ def cmd_train(a):
             DG.set_rng_state(st["rng"])
     commit = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     if st is None:
-        (a.run / "config.json").write_text(json.dumps(dict(section="EXPERIMENT_LOG §82.42.72（G5 框架 D）", cfg=cfg.to_dict(), xcfg=xcfg, gcfg=gcfg, norm=ns,
+        (a.run / "config.json").write_text(json.dumps(dict(section="EXPERIMENT_LOG §82.42.72 (G5 frame D)", cfg=cfg.to_dict(), xcfg=xcfg, gcfg=gcfg, norm=ns,
                                                            codec=codec.to_dict(), stats=str(a.stats), args={k: str(v) for k, v in vars(a).items()}, n_params=npar, n_params_genc=nenc,
                                                            n_train=len(tr), n_ref=len(ref), data=dinfo, gpu=GPU, host=os.uname().nodename, commit=commit, cmd=" ".join(sys.argv),
                                                            T=TD, schedule="cosine(s=0.008)", target="v", smoke=bool(a.smoke)), indent=1, ensure_ascii=False), encoding="utf-8")
     fh = open(a.run / "train_log.jsonl", "a", encoding="utf-8"); log = lambda **kw: (fh.write(json.dumps(kw, ensure_ascii=False) + "\n"), fh.flush())
     log(kind="resume" if st is not None else "start", step=step, n_params=npar, n_params_genc=nenc, gcfg=gcfg, time=time.strftime("%Y-%m-%d %H:%M:%S"), pid=os.getpid(),
         gpu=GPU, host=os.uname().nodename, max_tokens=a.max_tokens)
-    print(f"参数量 {npar:,}（G4 的 {npar / N_PARAMS_G4:.3f} 倍；g 编码器 {nenc:,}）；gcfg {gcfg}；训练 {len(tr)} 棵、留出 {len(ref)} 棵；从第 {step} 步开始；设备 {dev}", flush=True)
+    print(f"parameter count {npar:,}(G4 {npar / N_PARAMS_G4:.3f} times; g encoder {nenc:,}); gcfg {gcfg}; training {len(tr)} trees, holdout {len(ref)} trees, starting at {step} Step begins; device {dev}", flush=True)
     model.train(); t0 = time.monotonic(); tl = t0; acc = np.zeros(9); gen = torch.Generator(device=dev); ev = None; gn_split = (float("nan"), float("nan"))
     sync = (lambda: torch.cuda.synchronize()) if dev.type == "cuda" else (lambda: None)
     mem = (lambda: (torch.cuda.max_memory_allocated() / 2 ** 30, torch.cuda.max_memory_reserved() / 2 ** 30)) if dev.type == "cuda" else (lambda: (None, None))
     gd = torch.zeros(codec.D, dtype=torch.bool, device=dev); gd[:ZD + 1] = True
-    gc = gcfg; stop_reason = "到达固定步数"
+    gc = gcfg; stop_reason = "Reach fixed step count"
 
     def save_last(bi):
         tmp = a.run / "last.pt.tmp"
@@ -708,7 +708,7 @@ def cmd_train(a):
             tt = 1 + np.floor((r2.permutation(B) + r2.random()) / B * TD).astype(np.int64).clip(0, TD - 1); t = torch.as_tensor(tt, device=dev)
             gen.manual_seed(a.seed * 1_000_003 + step); m = b["em"].float(); x0 = b["x0"] * m; eps = torch.randn(x0.shape, generator=gen, device=dev) * m
             sa = sc.sa[t][:, None, None].float(); sn = sc.sn[t][:, None, None].float(); xt = sa * x0 + sn * eps; v = (sa * eps - sn * x0) * m
-            # 新件的随机量用独立的 numpy 流（[seed, 3, step]），不扰动 G4 的噪声流：全关时与 G4 同一序列
+            # The random variables for new components use independent numpy streams ([seed, 3, step]), without perturbing G4's noise stream: fully off matches G4's sequence
             r3 = np.random.default_rng([a.seed, 3, step])
             gk = None; lm = m
             if gc["geo_drop"] > 0:
@@ -716,7 +716,7 @@ def cmd_train(a):
                 gmask = gk[:, None, None] & gd[None, None, :]
                 xt = torch.where(gmask, x0, xt); lm = m * (~gmask).float()
             g = gpres = None; klv = torch.zeros(B, dtype=torch.float64, device=dev)
-            with amp(dev):                                                             # 同 G4：拓扑编码器在 bf16 自动混合精度下（G4 在 forward 里调用）
+            with amp(dev):                                                             # Same as G4: topology encoder under bf16 automatic mixed precision (called by G4 in forward)
                 model.set_topo(b)
                 if model.genc is not None:
                     mu, lv = model.encode_g(b, x0)
@@ -751,9 +751,9 @@ def cmd_train(a):
                 loss_a = geo_loss(dec, b, x0, (vh.float() - v), snr, sel, gp_)
             loss = loss_v + loss_g + lam * loss_a
             if not torch.isfinite(loss):
-                log(kind="stop", step=step, reason="损失非有限", loss_v=float(loss_v), loss_a=float(loss_a), loss_g=float(loss_g)); raise SystemExit("损失非有限")
+                log(kind="stop", step=step, reason="Nonfinite loss", loss_v=float(loss_v), loss_a=float(loss_a), loss_g=float(loss_g)); raise SystemExit("Nonfinite loss")
             opt.zero_grad(set_to_none=True)
-            if lam > 0 and (step + 1) % a.log_every == 0:                              # 两项的梯度范数分开（只在记录步）
+            if lam > 0 and (step + 1) % a.log_every == 0:                              # Separate gradient norms of two terms (only at recording step)
                 (loss_v + loss_g).backward(retain_graph=True)
                 gm = [p.grad.detach().clone() if p.grad is not None else None for p in model.parameters()]
                 gn_main = float(torch.sqrt(sum((x.float() ** 2).sum() for x in gm if x is not None)))
@@ -774,17 +774,17 @@ def cmd_train(a):
                 log(kind="train", step=step, epoch=epoch, loss=acc[0] / n_, loss_abs=acc[4] / n_, lam=lam, kl_g=acc[5] / n_, sc_frac=acc[6] / n_, geo_known_frac=acc[7] / n_,
                     branches_per_step=acc[1] / n_, trees_per_step=acc[2] / n_, grad_norm=float(gn), grad_norm_main=gn_split[0], grad_norm_abs=gn_split[1], clip_frac=acc[8] / n_,
                     sec_per_step=(time.monotonic() - tl) / n_, elapsed=time.monotonic() - t0, mem_alloc_gb=ma, mem_reserved_gb=mr)
-                print(f"步 {step} 损失 {acc[0] / n_:.4f} abs {acc[4] / n_:.4g} klg {acc[5] / n_:.3g}（{acc[2] / n_:.0f} 棵 / {acc[1] / n_:.0f} 分支每步，"
-                      f"{(time.monotonic() - tl) / n_:.3f} s/步）", flush=True)
+                print(f"steps {step} loss {acc[0] / n_:.4f} abs {acc[4] / n_:.4g} klg {acc[5] / n_:.3g} ({acc[2] / n_:.0f} tree / {acc[1] / n_:.0f} branches per step, "
+                      f"{(time.monotonic() - tl) / n_:.3f} s/step)", flush=True)
                 acc[:] = 0; tl = time.monotonic()
             if step % a.eval_every == 0 or step >= a.max_steps:
                 te = time.monotonic(); ev = evaluate(ema, dec, sc, codec, ns, ref, rb, dev, n_strata=a.n_strata)
                 evr = evaluate(model, dec, sc, codec, ns, ref, rb, dev, n_strata=a.n_strata)
                 log(kind="eval", step=step, elapsed=time.monotonic() - t0, eval_sec=time.monotonic() - te, weights="EMA", raw_vlb=evr["vlb"], raw_vlb_bits_per_tree=evr["vlb_bits_per_tree"], **ev)
                 if "g_active_units" in ev:
-                    print(f"步 {step} g 主动单元 {ev['g_active_units']} / {ev['g_d']}；每树 KL {sum(ev['g_kl_per_dim']):.2f} nat", flush=True)
-                print(f"步 {step} 留出上界（EMA）{ev['vlb']:.3f} nat/分支（{ev['vlb_bits_per_tree']:.0f} bit/树 = 几何 {ev['bits_geo_per_tree']:.0f} + 表面 {ev['bits_surf_per_tree']:.0f}"
-                      f" + g {ev['bits_g_per_tree']:.1f}）；未平均 {evr['vlb']:.3f}；评估 {time.monotonic() - te:.0f} s", flush=True)
+                    print(f"steps {step} g active unit {ev['g_active_units']} / {ev['g_d']}; per tree KL {sum(ev['g_kl_per_dim']):.2f} nat", flush=True)
+                print(f"steps {step} Holdout upper bound (EMA){ev['vlb']:.3f} nat/branch ({ev['vlb_bits_per_tree']:.0f} bit/tree = geometry {ev['bits_geo_per_tree']:.0f} + surface {ev['bits_surf_per_tree']:.0f}"
+                      f" + g {ev['bits_g_per_tree']:.1f}); unaveraged {evr['vlb']:.3f}; evaluation {time.monotonic() - te:.0f} s", flush=True)
                 hist.append(dict(step=step, vlb=ev["vlb"])); name = f"ckpt_{step:06d}.pt"; save_ckpt(name)
                 if best is None or ev["vlb"] < best["vlb"]:
                     best = dict(step=step, vlb=ev["vlb"]); bad = 0; shutil.copyfile(a.run / name, a.run / "best.pt.tmp"); os.replace(a.run / "best.pt.tmp", a.run / "best.pt")
@@ -792,18 +792,18 @@ def cmd_train(a):
                     bad += 1
                 save_last(bi + 1); acc[:] = 0; tl = time.monotonic()
                 if a.patience > 0 and bad >= a.patience:
-                    stop_reason = f"早停：留出上界连续 {a.patience} 次评估未降"; done = True; break
+                    stop_reason = f"Early stopping after consecutive holdout upper bounds {a.patience} Next assessment not descended"; done = True; break
             if step >= a.max_steps:
                 break
             if a.stop_after and step >= a.stop_after:
-                stop_reason = f"--stop-after {a.stop_after}（只截断步数，学习率表仍按 --max-steps）"; done = True; break
+                stop_reason = f"--stop-after {a.stop_after}(Truncate only the step count; the learning rate schedule remains based on --max-steps"; done = True; break
         else:
             epoch += 1; bi0 = 0; continue
         break
     save_ckpt("final.pt"); save_last(bi + 1)
-    (a.run / "best.json").write_text(json.dumps(dict(best=best, hist=hist, stop=stop_reason, rule="每 eval-every 步在留出集（sel_ref）上算变分上界（EMA，variant A，Δ = --delta-json），取最低者；"
-                                                     f"连续 {a.patience} 次未降即停"), indent=1, ensure_ascii=False), encoding="utf-8")
-    log(kind="stop", step=step, reason=stop_reason, elapsed=time.monotonic() - t0, best=best); print(f"结束（{stop_reason}）；最好第 {best['step']} 步 {best['vlb']:.3f} nat/分支", flush=True)
+    (a.run / "best.json").write_text(json.dumps(dict(best=best, hist=hist, stop=stop_reason, rule="Every eval-every step, compute variational upper bound (EMA, variant A, Δ = --delta-json) on the holdout set (sel_ref), and select the minimum; "
+                                                     f"consecutive {a.patience} Not descended yet, stop"), indent=1, ensure_ascii=False), encoding="utf-8")
+    log(kind="stop", step=step, reason=stop_reason, elapsed=time.monotonic() - t0, best=best); print(f"End ({stop_reason}); best at {best['step']} steps {best['vlb']:.3f} nat/branch", flush=True)
 
 
 def cmd_bits(a):
@@ -812,33 +812,33 @@ def cmd_bits(a):
         attach_g_geo(ref, gen.codec, gen.ck["xcfg"]["clip"], dev)
     dl = json.loads(Path(a.bits_delta_json).read_text())["delta"] if a.bits_delta_json else None
     t0 = time.monotonic(); rows = gen.bits(ref, exact=a.bits_exact, n_strata=a.n_strata, tokens=a.eval_tokens, delta=dl)
-    out = dict(note="留出集（sel_ref）每棵树 −log2 P(按格 Δ 量化的 [z, log s_b, u] | 拓扑, 姿态 [, g_e]) 的变分上界（variant A，随机估计）；A2 另加 KL(q(g|x) ‖ N(0,I))。"
-                    "姿态、拓扑、g_geo 先验的比特另计。", ckpt=str(a.ckpt), step=gen.step, exact=bool(a.bits_exact), delta_json=a.bits_delta_json or "检查点 codec（训练时的 Δ）",
+    out = dict(note="holdout set (sel_ref) per tree −log2 P(classified by grid Δ-quantized [z, log s_b, u]) | Variational upper bound (variant A, stochastic estimate) for topology, pose [, g_e]); A2 additionally add KL(q(g|x) ‖ N(0,I))."
+                    "posture, topology, g_geo prior bits accounted.", ckpt=str(a.ckpt), step=gen.step, exact=bool(a.bits_exact), delta_json=a.bits_delta_json or "checkpoint codec (Δ during training)",
                rows={t["uid"]: dict(an=t["an"], **r) for t, r in zip(ref, rows)}, sec=round(time.monotonic() - t0, 1), time=time.strftime("%Y-%m-%d %H:%M:%S"))
     out["median_by_anat"] = {an: float(np.median([r["bits_ub"] for r in out["rows"].values() if r["an"] == an])) for an in C1.AN_ORDER if any(r["an"] == an for r in out["rows"].values())}
     p = a.run / f"bits_{Path(a.ckpt).stem}.json"; p.write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8"); print(out["median_by_anat"], "→", p, flush=True)
 
 
 # ------------------------------------------------------------------------------------------------
-# 8. 小批量核对
+# 8. Small batch verification
 # ------------------------------------------------------------------------------------------------
 def cmd_check(a):
-    """① 解码：R12Decoder（标准化 x0 + 本例姿态 Fr、o）对 g4_common 的重建解码路径（split_tok → build_rr → r12n decode → @ Fr + o）；
-    ② 全部开关关闭时 DenoiserD 与 G4 Denoiser 同一权重下输出逐位相同；③ jvp 回传有限且非零；④ 各开关全开时一次前向反向有限。"""
+    """Decoding: R12Decoder (standardized x0 + this case pose Fr, o) on g4_common's reconstruction decoding path (split_tok → build_rr → r12n decode → @ Fr + o);
+    ② All switches off: DenoiserD and G4 Denoiser output bit-wise identical under the same weight; ③ JVP backpropagation is finite and non-zero; ④ All switches on: forward and backward passes are finite."""
     dev = setup(a); a.limit_per_anat = a.limit_per_anat or 4; a.limit_ref_per_anat = a.limit_ref_per_anat or 2
     tr, ref, ds_names, codec, _, prow, P = load_sets(a, dev); res = {}
-    clip_g4 = json.loads((ROOT / "outputs/gen4/diff_R12s_B3/config.json").read_text())["xcfg"]["clip"]   # 全 Train 的 clip_of（小批量子集算出的 clip 偏小）
+    clip_g4 = json.loads((ROOT / "outputs/gen4/diff_R12s_B3/config.json").read_text())["xcfg"]["clip"]   # Full Train's clip_of (small batch quantum computation yields clipped output that is too small)
     ts = ref[:6]; dec = make_dec(codec, clip_g4, dev)
     errs = []
     for t in ts:
         raw = G4.GB.load_tree(Path(a.bank) / a.bank_split / f"{t['uid']}.npz"); rep = G4.load_rep(t["uid"], "os2s2")
         par = raw["par"].astype(np.int64); tok_s = G4.gen_to_stream_tok(raw["tok"].astype(np.float64), raw["order"]); z, sb, _ = G4.split_tok(tok_s, par)
         rr = G4.build_rr(par, z, sb, raw["anatomy"], rep, True); cl = np.asarray(rr["curve"], np.float64).reshape(-1, 4, 3) @ rr["root_frame"] + rr["root_pos"]
-        assert np.array_equal(rr["root_frame"], t["Fr"]) and np.array_equal(rr["root_pos"], t["o"]), "姿态库与 quant_pose 不一致"
+        assert np.array_equal(rr["root_frame"], t["Fr"]) and np.array_equal(rr["root_pos"], t["o"]), "Pose bank inconsistent with quant_pose"
         b = to_dev(collate_g5([t], codec, norm_stats(tr, prow, P)), dev); x64 = torch.as_tensor(codec.fwd(raw["tok"].astype(np.float64)) * G4.elem_mask(t["n"], t["droot"], codec.D), device=dev)[None]
         Pm = dec(x64, b, Fr=torch.as_tensor(t["Fr"], device=dev)[None], o=torch.as_tensor(t["o"], device=dev)[None], f32=True)["P"][0, 1:].cpu().numpy()
         out = np.zeros_like(cl); out[raw["order"]] = Pm; errs.append(float(np.abs(out - cl).max()))
-    res["decode_vs_g4_path_maxabs_mm"] = errs; print("解码对 G4 路径（mm）", errs, flush=True)
+    res["decode_vs_g4_path_maxabs_mm"] = errs; print("Decode G4 path (mm)", errs, flush=True)
     assert max(errs) < 1e-6
     ns = norm_stats(tr, prow, P)
     cfg = GM.Cfg(drop=0.0, context="full", anats=list(C1.AN_ORDER), datasets=ds_names, n_content=2)
@@ -848,7 +848,7 @@ def cmd_check(a):
     b = to_dev(collate_g5(ref[:4], codec, ns), dev); tt = torch.tensor([10, 300, 600, 900][:len(ref[:4])], device=dev); xt = torch.randn(b["x0"].shape, device=dev) * b["em"]
     with torch.no_grad():
         d0 = float((m4(b, xt, tt) - m5(b, xt, tt)).abs().max())
-    res["all_off_vs_g4_maxabs"] = d0; print("全关 vs G4", d0, flush=True); assert d0 == 0.0
+    res["all_off_vs_g4_maxabs"] = d0; print("Full closure vs G4", d0, flush=True); assert d0 == 0.0
     on = dict(off, pose_cond=True, struct_feats=True, self_cond=True, geo_drop=0.1, lambda_abs=1.0)
     for arm in ("A1", "A2"):
         gc_ = dict(on, arm=arm); torch.manual_seed(0); mm = build(cfg, xcfg, gc_, dev).train(); torch.manual_seed(0); m0 = build(cfg, xcfg, off, dev)
@@ -860,7 +860,7 @@ def cmd_check(a):
             mu, lv = mm.encode_g(b, b["x0"]); g = mu + torch.exp(0.5 * lv) * torch.randn_like(mu); gp = torch.ones(len(ref[:4]), dtype=torch.bool, device=dev)
         cv = build_cv(mm, b, g, gp, torch.zeros(len(ref[:4]), dtype=torch.bool, device=dev)); feats = sc_feats(dec, b, b["x0"].double())
         with torch.no_grad():
-            d1 = float((mm(b, xt, tt, sc=feats, cv=cv, topo_ready=True) - m0.eval()(b, xt, tt)).abs().max())   # 零初始化：新输入不改变输出（训练模式 dropout = 0）
+            d1 = float((mm(b, xt, tt, sc=feats, cv=cv, topo_ready=True) - m0.eval()(b, xt, tt)).abs().max())   # Zero initialization: new input does not alter output (training mode dropout = 0)
         vh = mm(b, xt, tt, sc=feats, cv=cv, topo_ready=True); v = torch.randn_like(vh) * b["em"]
         sch = DF.Sched(dev); snr = sch.ab[tt] / (1 - sch.ab[tt])
         la = geo_loss(dec, b, b["x0"], vh - v, snr, torch.ones(len(ref[:4]), dtype=torch.bool, device=dev))
@@ -874,7 +874,7 @@ def cmd_check(a):
 
 
 def cmd_sample_check(a):
-    """用检查点走一遍生成器接口：sel_ref 若干树（真实拓扑、本例姿态；根 token [z, log s_b] 作为已知），η ∈ {0, 1}；解码坐标有限；bits()。"""
+    """Walk generator interface via checkpoint: sel_ref several trees (true topology, this case pose; root token [z, log s_b] known), η ∈ {0, 1}; decoded coordinates are finite; bits()."""
     dev = setup(a); G = load_generator(a.ckpt, dev, a.prior or None); a.limit_ref_per_anat = a.limit_ref_per_anat or 2; a.limit_per_anat = a.limit_per_anat or 2
     _, ref, _, codec, _, _, _ = load_sets(a, dev); ts = ref[: a.n_check]; res = dict(ckpt=str(a.ckpt), step=G.step, n=len(ts))
     batch = []
@@ -909,15 +909,15 @@ def main():
     p.add_argument("--resume", action="store_true"); p.add_argument("--n-content", type=int, default=12); p.add_argument("--lr", type=float, default=3e-4); p.add_argument("--wd", type=float, default=0.05)
     p.add_argument("--warmup", type=int, default=500); p.add_argument("--drop", type=float, default=0.1); p.add_argument("--ds-drop", type=float, default=0.1); p.add_argument("--ema", type=float, default=0.9999)
     p.add_argument("--max-tokens", type=int, default=24000); p.add_argument("--max-steps", type=int, default=40000); p.add_argument("--eval-every", type=int, default=2000)
-    p.add_argument("--log-every", type=int, default=20); p.add_argument("--patience", type=int, default=5, help="留出上界连续多少次评估未降即停（0 = 不早停）")
-    p.add_argument("--stop-after", type=int, default=0, help="小批量用：到该步即停（学习率表仍按 --max-steps，便于与长运行同步数比较）")
+    p.add_argument("--log-every", type=int, default=20); p.add_argument("--patience", type=int, default=5, help="Holdout upper bound evaluation count before stopping if no improvement (0 = no early stop)")
+    p.add_argument("--stop-after", type=int, default=0, help="Small batch: stop at this step (learning rate table still follows --max-steps for easy synchronization with long-running step counts)")
     p.add_argument("--pose-cond", action="store_true"); p.add_argument("--struct-feats", action="store_true"); p.add_argument("--self-cond", action="store_true")
     p.add_argument("--sc-prob", type=float, default=0.5); p.add_argument("--lambda-abs", type=float, default=0.0); p.add_argument("--abs-warmup", type=int, default=2000)
     p.add_argument("--global-arm", default="A0", choices=["A0", "A1", "A2"]); p.add_argument("--d-g", type=int, default=16)
-    p.add_argument("--g-kl-cap", type=float, default=32.0, help="A2：每树总 KL 上限 C（nat）"); p.add_argument("--g-kl-gamma", type=float, default=10.0, help="A2：超过 C 部分的罚权")
-    p.add_argument("--g-drop", type=float, default=0.1); p.add_argument("--geo-drop", type=float, default=0.0, help="干净几何条件 dropout 的概率（0 = 不用）")
+    p.add_argument("--g-kl-cap", type=float, default=32.0, help="A2: Total KL upper limit C (nat) per tree"); p.add_argument("--g-kl-gamma", type=float, default=10.0, help="A2: Penalty beyond C section")
+    p.add_argument("--g-drop", type=float, default=0.1); p.add_argument("--geo-drop", type=float, default=0.0, help="Probability of clean geometry condition dropout (0 = none)")
     p = sp.add_parser("bits"); add_common(p); p.add_argument("--ckpt", type=Path, required=True); p.add_argument("--bits-exact", action="store_true")
-    p.add_argument("--bits-delta-json", default="", help="报比特用的 Δ（如 outputs/gen4/delta_R12s_B3.json）；缺省 = 检查点 codec 的 Δ")
+    p.add_argument("--bits-delta-json", default="", help="Delta used by report bits (e.g., outputs/gen4/delta_R12s_B3.json); default = Delta of the checkpoint codec")
     p = sp.add_parser("check"); add_common(p)
     p = sp.add_parser("sample-check"); add_common(p); p.add_argument("--ckpt", type=Path, required=True); p.add_argument("--prior", default=""); p.add_argument("--n-check", type=int, default=8)
     a = ap.parse_args()

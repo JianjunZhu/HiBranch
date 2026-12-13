@@ -1,24 +1,24 @@
 #!/usr/bin/env python3
-"""E3 子树补全的评估（预登记 EXPERIMENT_LOG E3；定义沿用 experiments/mixed/metrics_full.py 与 ATM'22 移植 atm_metrics.py，只把区域限定到缺失区 / 观测区）。
+"""Evaluation of E3 subtree completion (pre-registration EXPERIMENT_LOG E3; definition inherited from experiments/mixed/metrics_full.py with ATM'22 ported atm_metrics.py, restricting regions to missing areas / observed areas).
 
-记号（原例裁剪框，体素）：L = 库中预处理后的完整真值掩膜；O = 残缺输入（e3_cut 预处理后）；H = 被删体素（V_H）；P = 某臂的预测掩膜。
-  O⁺ = O 的 26 邻接膨胀 2 次；H⁺ = H 的 26 邻接膨胀 2 次。
-  缺失区评估域：V = H \\ O⁺（去掉紧贴观测部分的 2 体素壳，避免观测管壁的粗细误差记进缺失区）；P_H = P \\ O⁺。
-  Dice_H = 2|P_H ∧ V| / (|P_H| + |V|)；precision_H = |P_H ∧ V| / |P_H|；recall_H = |P_H ∧ V| / |V|。
-  clDice_H：S_L = L 的 Lee 骨架（缓存），S_V = S_L ∧ V；S_P = P 的 Lee 骨架 \\ O⁺；tprec = |S_P ∧ V| / |S_P|，tsens = |S_V ∧ P| / |S_V|，
-            clDice = 2·tprec·tsens / (tprec + tsens)（P 的骨架在 V ∪ P_H 的外框 + 10 体素内计算）。
-  TD_H = |K ∧ S_V| / |S_V|，K = keep_components(P)（metrics_full 主口径）。
-  BD_H：S_L 按 ATM 规则分支解析（skeleton_parsing + tree_parsing）；骨架体素 ≥ 50 % 落在 V 内的分支为「缺失分支」；
-        BD_H = 缺失分支中骨架被 K 覆盖 ≥ 80 % 者的比例。
-  分支数（中心线）：真值缺失分支 = 原树（os2s2）中被删的分支（切断分支的后代）；n_pred = 该臂新增分支数（nn / ours / oracle / nopin 由渲染行给出；不补 = 0）。
-        分支数误差 = (n_pred − n_true) / n_true（另报绝对值）；分支召回 = 真值缺失分支中，其中点（r12n 曲线 t = 0.5）到该臂新分支锚点最近距离
-        ≤ max(2·s_b, 2 体素) 者的比例。
-  观测区：Dice_O = Dice(P \\ H⁺, O \\ H⁺)；与「直接重建」（残缺输入照常编码再解码，e3_encode 的 (c) 掩膜）的同一量比较。
-  多样性：同一输入 K 个补全的 P_H 两两 Dice 的均值。
-  补充次读数 Dice_Onb = Dice(P ∧ O⁺ \ H⁺, O \ H⁺)（预登记 §82.42.135 之后、看过小批量后加：Dice_O 把补到别处的分支也记成观测区假阳性，
-            与 precision_H 重复计罚；Dice_Onb 只看观测部分邻域，衡量观测部分本身是否被改坏。主读数与通过线仍用预登记的 Dice_O）。
-臂：none（P = O）、direct（直接重建）、ours / oracle / nopin（k = 0..3）、nn（k = 0）。
-输出 outputs/e3/eval/<split>/rows_*.jsonl（每 cid × 臂 × k 一行）、div_*.jsonl。解释器 baselines 或 nnunet_v4（只用 numpy / scipy / skimage）。
+Notation (original case cropping box, voxel): L = ground truth mask of the complete preprocessed truth in the bank; O = incomplete input (post-preprocessed by e3_cut); H = deleted voxels (V_H); P = predicted mask of a specific arm.
+  O⁺ = O @ 26 times adjacent expansion 2 times; H⁺ = H @ 26 times adjacent expansion 2 times.
+  Missing region assessment domain: V = H \\ O⁺ (remove a 2 voxel shell adjacent to observed parts to avoid observational tube wall thickness errors being included in the missing region); P_H = P \\ O⁺.
+  Dice_H = 2|P_H ∧ V| / (|P_H| + |V|); precision_H = |P_H ∧ V| / |P_H|; recall_H = |P_H ∧ V| / |V|.
+  clDice_H: S_L = Lee_skeleton(L, cached), S_V = S_L ∧ V; S_P = Lee_skeleton(P, \\ O⁺); tprec = |S_P ∧ V| / |S_P|, tsens = |S_V ∧ P| / |S_V|,
+            clDice = 2·tprec·tsens / (tprec + tsens) (P's skeleton within the outer boundary of V ∪ P_H + 10 voxels).
+  TD_H = |K ∧ S_V| / |S_V|, K = keep_components(P) (metrics_full main_protocol).
+  BD_H: S_L branch parsing according to ATM rules (skeleton_parsing + tree_parsing); branches where ≥ 50% of skeleton voxels fall within V are designated as "missing branches";
+        BD_H = proportion of branched skeletons covered by K ≥ 80% in missing branches.
+  Branch counts: the target consists of the removed descendants of the cut branch in the original os2s2 tree. n_pred counts added branches from nn / ours / oracle / nopin render records, or zero without completion.
+        Branch count error = (n_pred − n_true) / n_true (also report absolute value); Branch recall = shortest distance from midpoint (r12n curve t = 0.5) of missing ground truth branches to the new branch anchor of the arm
+        The proportion of cases where ≤ max(2·s_b, 2 voxels).
+  Observation region: Dice_O = Dice(P \\ H⁺, O \\ H⁺); compare with "direct reconstruction" (missing input encoded and decoded normally, e3_encode's (c) mask).
+  Diversity: mean Dice score among K completed P_H outputs.
+  Dice_Onb = Dice(P ∧ O⁺ \\ H⁺, O \\ H⁺)  // supplemental read: Dice_O includes branches previously added elsewhere as observed region false positives,
+            Penalize precision_H repeatedly; Dice_Onb only examines the neighborhood of the observed part, measuring whether the observed part itself is corrupted. Primary metric and passed line still use pre-aligned Dice_O.
+arm: none (P = O), direct, ours / oracle / nopin (k = 0..3), nn (k = 0).
+outputs/e3/eval/<split>/rows_*.jsonl (one line per cid × arm × k), div_*.jsonl. Interpreter: baselines or nnunet_v4 (using only numpy / scipy / skimage).
 """
 import argparse, json, os, sys, time
 from pathlib import Path
@@ -35,7 +35,7 @@ from scipy import ndimage as ndi                                                
 OUT = ROOT / "outputs/e3"
 SHARED = Path(__file__).resolve().parents[2] / 'data' / 'mixed_bank_v1'
 S26 = np.ones((3, 3, 3), bool)
-ARMS_K = {"ours": 4, "oracle": 4, "nopin": 2, "nn": 1}                    # nopin K = 2（预登记 §82.42.135）
+ARMS_K = {"ours": 4, "oracle": 4, "nopin": 2, "nn": 1}                    # nopin K = 2 (pre-registration §82.42.135)
 
 
 def unpack(z, key, shape):
@@ -94,7 +94,7 @@ def score(P, ctx, newC=None, n_new=None):
     else:
         r["BD_H"] = float("nan")
     r["Dice_O"] = dice(P & ~Hd, O & ~Hd); r["vox_PH"] = int(PH.sum())
-    r["Dice_Onb"] = dice(P & Od & ~Hd, O & ~Hd)                                      # 补充次读数（预登记后、看过小批量后加）：只在观测部分邻域 O⁺ 内比，衡量观测部分本身是否被改坏
+    r["Dice_Onb"] = dice(P & Od & ~Hd, O & ~Hd)                                      # Supplemental read (after pre-registration, added after viewing small batch): compare only within the observed neighborhood O⁺, to assess whether the observed part itself has been corrupted
     nt = len(Mtrue); r["n_true_branch"] = nt
     if n_new is not None:
         r["n_pred_branch"] = int(n_new); r["branch_count_err"] = (n_new - nt) / nt if nt else float("nan")

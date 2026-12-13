@@ -279,7 +279,7 @@ def query_patches(P, C, R, max_patch=8, k=48, warn=True, workers=-1):
         return (np.full((0, max_patch), -1, np.int32), np.zeros((0, max_patch), np.float32),
                 np.zeros((0, max_patch, 3), np.float32), np.zeros((0, max_patch), np.float32))
     kk = min(k, len(C))
-    d, j = cKDTree(C).query(P, k=kk, workers=workers)          # 缺省全核；多人共用机器上由调用方限流
+    d, j = cKDTree(C).query(P, k=kk, workers=workers)          # Default full core; multiple users sharing machine with flow control by caller
     d = np.atleast_2d(d); j = np.atleast_2d(j)
     t = d / np.maximum(R[j], 1e-12)
     w = np.where(t < 1.0, (1.0 - t * t) ** 2, 0.0)

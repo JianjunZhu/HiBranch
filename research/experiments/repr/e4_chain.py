@@ -1,24 +1,24 @@
 #!/usr/bin/env python3
-"""E4（属性控制）的整链采样：g10_chain.py 先验拓扑 / 先验位姿路径（= G9-1a 的 L3，§82.42.117）的派生，新文件；冻结文件不改。
-与 g10_chain prior/prior 逐项相同的部分：拓扑 = --topo-dir 第 i 个符号；渲染供体 = rng_of(seed, 解剖序号, TAG_D) 在 train_by_ds 里抽；
-  位姿 = vmf 先验 pm.sample(an, ds, rng_of(seed, ai, TAG_P))；渲染 = g4_sample.decode_case（R12s_B4，clean6）；sid = <stage>_<解剖>_t1_<i>。
-另加：
-  --m：候选号（种子 seed_of(stage, s, i, m)；m = 0 即 G9-1a 的样本种子）——无条件拒绝采样的候选池用。
-  --stage val：Val 拓扑（--topo-dir outputs/gen5/g5final/C/topo/s200）、种子 seed_of('val', s, i, m)、Val 分层；要求 outputs/e4/FREEZE_E4.json 已存在。无 test 分支。
-  --topo-free：拓扑目录不核对 v3 独立版的种子 / 变体（E4a 按叶数条件抽的符号目录用；只核对解剖与分层）。
-  每个样本：属性（e4_attr.attrs_raw，生成顺序原值 token）写进 jsonl 行的 attrs；码（码流 token、par、order、gpar）写 codes/<sid>.npz。
-  --codes-only：只出码与属性，不渲染。
-  --from <目录>（不带 --post-scale）：读该目录 codes/ 的码原样渲染（码以 float32 存；渲染链 split_tok 本来就把 z、s_b、u 过 float32，所以与直接渲染一致）。
-      --m 须与出码时相同（种子 / 供体 / 位姿由 m 派生，逐例断言种子与渲染供体一致）。
-  --post-scale <属性> --from <目录>：后处理缩放对照——读 <目录>/codes 的码，所有分支 log s_b 加 log(目标 / 实得)（s_b 等比缩放整树位置与管径），
-      目标取 --targets；再按同一渲染链渲染（供体、位姿取原样本的）。
-knobs 原样交给生成器（--gen e4_attr；属性引导见 e4_attr.py）。解释器 nnunet_v4。
+"""E4 (attribute control) chain sampling: g10_chain.py derived from prior topology / prior pose path (= G9-1a's L3, §82.42.117), new file; freeze file unchanged.
+Topo = --topo-dir symbol_i; render_donor = rng_of(seed, anatomy_idx, TAG_D) in train_by_ds;
+  pose = vmf prior pm.sample(an, ds, rng_of(seed, ai, TAG_P)); render = g4_sample.decode_case(R12s_B4, clean6); sid = <stage>_<anatomy>_t1_<i>.
+Add another:
+  --m: candidate ID (seed_of(stage, s, i, m); m = 0 means sample seed of G9-1a) — unconditional rejection of candidate pool used.
+  --stage val: Val topology (--topo-dir outputs/gen5/g5final/C/topo/s200), seed_of('val', s, i, m), Val layering; requires outputs/e4/FREEZE_E4.json to exist. No test branch.
+  --topo-free: topology check disabled v3 standalone seed/variant (E4a symbol directory drawn by leaf count condition; only verifies anatomy and layering).
+  Each sample: attributes (e4_attr.attrs_raw, original generated value token) written to attrs in JSONL line; codes (bitstream token, par, order, gpar) written to codes/<sid>.npz.
+  --codes-only: only output code and properties, no rendering.
+  --from <directory> (without --post-scale): read the codes/ codes directly and render them as-is (codes stored as float32; the rendering chain split_tok already converts z, s_b, u to float32, so rendering is consistent with direct rendering).
+      --m must match the encoded value (seed/donor/pose derived from m; per-case assertion that seed matches rendered donor).
+  --post-scale <property> --from <directory>: post-processing scaling reference — read code from <directory>/codes, apply log(s_b) + log(target / actual) to all branches (s_b is isotropic scaling of tree position and tube diameter),
+      Target take --targets; render along the same rendering chain (donor, pose take from original sample).
+knobs passed directly to the generator (--gen e4_attr; attribute guidance see e4_attr.py). Interpreter nnunet_v4.
 """
 import argparse, json, sys, time
 from pathlib import Path
 
 sys.path.insert(0, str((Path(__file__).resolve().parents[2] / 'experiments/repr')))
-import g5_sample as S5                                                               # noqa: E402（其 import 链先按 --gpu 绑定设备）
+import g5_sample as S5                                                               # noqa: E402 (its import chain is bound to the device via --gpu)
 import numpy as np                                                                   # noqa: E402
 import torch                                                                         # noqa: E402
 import e4_attr as EA                                                                 # noqa: E402
@@ -51,12 +51,12 @@ def main():
     ap.add_argument("--workers", type=int, default=8); ap.add_argument("--mem-gb", type=float, default=12.0)
     ap.add_argument("--codes-only", action="store_true"); ap.add_argument("--post-scale", default=None, choices=[None, *EA.SCALE_ATTRS]); ap.add_argument("--from", dest="src", type=Path, default=None)
     ap.add_argument("--targets", default=None)
-    ap.add_argument("--choice", default=None, help="json {sid: m}：拒绝采样选中的候选号（逐例覆盖 --m）；配 --from-pre <目录前缀>（<前缀><m>/codes）只渲染选中者")
+    ap.add_argument("--choice", default=None, help="json {sid: m}: reject sampled candidates (per-case coverage --m); with --from-pre <prefix> (<prefix><m>/codes) render only selected ones")
     ap.add_argument("--from-pre", default=None)
     a = ap.parse_args()
-    assert S5.stage_of(a.s) == a.stage; assert not (a.post_scale and a.src is None), "--post-scale 需要 --from"
+    assert S5.stage_of(a.s) == a.stage; assert not (a.post_scale and a.src is None), "--post-scale needs --from"
     if a.stage == "val":
-        assert (S5.ROOT / "outputs/e4/FREEZE_E4.json").exists(), "Val 采样要求 outputs/e4/FREEZE_E4.json 已存在"
+        assert (S5.ROOT / "outputs/e4/FREEZE_E4.json").exists(), "Val sampling requirement: outputs/e4/FREEZE_E4.json already exists"
     a.topo_dir = a.topo_dir or (f"outputs/gen5/p1/topo/s{a.s}" if a.stage == "tau" else "outputs/gen5/g5final/C/topo/s200")
     import g4_sample as GS
     import g5_pose_model as PMm
@@ -71,9 +71,9 @@ def main():
     tgt = json.loads((S5.ROOT / a.targets).read_text()) if a.targets else {}
     choice = json.loads((S5.ROOT / a.choice).read_text()) if a.choice else None
     if choice is not None:
-        assert a.from_pre and a.src is None and not a.post_scale, "--choice 配 --from-pre"
+        assert a.from_pre and a.src is None and not a.post_scale, "--choice selection --from-pre"
     a.out.mkdir(parents=True, exist_ok=True); (a.out / "codes").mkdir(exist_ok=True)
-    meta = dict(section="E4（e4_chain.py，派生自 g10_chain prior/prior）", script_sha256=S5.sha(__file__), e4_attr_sha256=S5.sha(EA.__file__), generator=gen.info(),
+    meta = dict(section="E4 (e4_chain.py, derived from g10_chain prior/prior)", script_sha256=S5.sha(__file__), e4_attr_sha256=S5.sha(EA.__file__), generator=gen.info(),
                 knobs=a.knobs, knobs_map=a.knobs_map, arm=ARM, clean6=True, args={k: str(v) for k, v in vars(a).items()}, time=time.strftime("%F %T"))
     t_all = time.monotonic()
     for an in a.anat.split(","):
@@ -85,7 +85,7 @@ def main():
             sid = f"{a.stage}_{an}_t1_{i:04d}"
             if (a.out / ("codes" if a.codes_only else "u_sample/masks") / f"{sid}.npz").exists():
                 continue
-            if choice is not None and sid not in choice:                              # 拒绝采样只渲染被选中的候选：不在选择表里的样本位跳过
+            if choice is not None and sid not in choice:                              # Reject sampling renders only selected candidates: sample bits not in the selection table are skipped
                 continue
             m_i = int(choice[sid]) if choice is not None else a.m
             seed = S5.seed_of(a.stage, a.s, i, m_i); dl = donors_by_ds[ds]; rdon = dl[int(S5.rng_of(seed, ai, S5.TAG_D).integers(len(dl)))]
@@ -95,11 +95,11 @@ def main():
         if not items:
             continue
         toks = []
-        if choice is not None:                                                        # 拒绝采样：逐例从 <前缀><m>/codes 读选中候选的码
+        if choice is not None:                                                        # Rejection sampling: per case read selected codes from <prefix><m>/codes
             for it in items:
                 z = np.load(Path(a.from_pre + str(it["m"])) / "codes" / f"{it['sid']}.npz"); assert int(z["seed"]) == it["seed"] and str(z["render_uid"]) == it["render_uid"], it["sid"]
                 toks.append(np.asarray(z["tok"], np.float64))
-        elif a.src is not None:                                                         # 读已出的码：原样渲染（--from），或后处理缩放（--post-scale）
+        elif a.src is not None:                                                         # Render as-is (--from), or post-processing scale (--post-scale)
             for it in items:
                 z = np.load(a.src / "codes" / f"{it['sid']}.npz"); assert np.array_equal(z["par"], it["par"]) and int(z["seed"]) == it["seed"], it["sid"]
                 assert str(z["render_uid"]) == it["render_uid"], it["sid"]
@@ -134,10 +134,10 @@ def main():
         with open(a.out / f"samples_s{a.shard:02d}.jsonl", "a", encoding="utf-8") as fh:
             for r in rows:
                 fh.write(json.dumps(r, ensure_ascii=False) + "\n")
-        print(f"[e4_chain] {an}：{len(items)} 例（失败 {sum('error' in r or 'empty_reason' in r for r in rows)}），{time.monotonic() - t0:.0f}s", flush=True)
+        print(f"[e4_chain] {an}: {len(items)} cases (failures {sum('error' in r or 'empty_reason' in r for r in rows)}), {time.monotonic() - t0:.0f}s", flush=True)
     meta.update(generator_after=gen.info(), sec=round(time.monotonic() - t_all, 1))
     (a.out / f"sampler_{a.shard:02d}.json").write_text(json.dumps(meta, indent=1, ensure_ascii=False, default=str), encoding="utf-8")
-    print(f"[e4_chain] 完成，{time.monotonic() - t_all:.0f}s", flush=True)
+    print(f"[e4_chain] completed, {time.monotonic() - t_all:.0f}s", flush=True)
 
 
 if __name__ == "__main__":

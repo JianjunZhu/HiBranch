@@ -1,48 +1,48 @@
 #!/usr/bin/env python3
-"""§82.41 实验 4(a)：逐例 INR 编解码器基线（COIN / TrIND 式）。每例独立过拟合一个坐标 MLP，不共享任何网络。
+"""§82.41 Experiment 4(a): Per-case INR Codec Baseline (COIN / TrIND-style). A separate MLP is overfitted per case, with no shared network.
 
-编码（每例）：
-  坐标    裁剪框内体素中心按轴归一化到 [−1,1]³：x_k = (2 i_k + 1) / n_k − 1
-  输入    固定随机 Fourier 特征 γ(x) = [sin 2πBx, cos 2πBx]，B = σ·B0，B0 ∈ R^{64×3} ~ N(0,1)，
-          种子 FOURIER_SEED 固定、编解码两端相同、不进码流；σ ∈ {4, 8, 16} 只用 Train 前 20 例（w = 32）选
-  网络    MLP 128 → w → w → w → w → 1（4 个隐藏层，SiLU），输出 1 个占据 logit
-  训练    每步 64k 点 = 32k 表层（|有符号 EDT| < 2 体素的体素中心）+ 32k 裁剪框内均匀抽的体素中心；
-          BCE；Adam lr 1e-3 余弦退火到 0，15000 步
-  量化    逐张量（权重、偏置分开）Δ = max|θ| / 127，Δ 取 float16（与头部所存一致）；整数 ∈ [−127, 127]；
-          STE 量化感知微调 2000 步（Adam lr 1e-4，常数）
-  熵编码  逐张量零均值离散 Laplace，尺度按极大似然拟合（entropy_model.fit_scale）后取 float16；
-          constriction QuantizedLaplace(−127, 127) 区间编码，全部张量一条码流；解码核对整数逐位相同
-  码流    头部 51 B = 裁剪尺寸 3×uint16（6 B）+ σ 编号 uint8 + 4 个隐藏层宽度 uint8 + 10 个张量的 (Δ, 尺度) 各 float16；
-          其后是区间编码器输出的 uint32 字。字节 = 码流文件大小（含头部）
-解码：只读码流文件 → 整数 → 反量化 → 全部体素中心上算 logit > 0 → keep_components（与本方法相同的连通分量保留）。
-ok = 解码出的整数与编码端逐位相同 且 解码端重建与编码端最终重建逐位相同。
+Coding (per case):
+  x_k = (2 * i_k + 1) / n_k - 1
+  Fixed random Fourier features γ(x) = [sin 2πBx, cos 2πBx], B = σ·B0, B0 ∈ R^{64×3} ~ N(0,1),
+          seed FOURIER_SEED fixed, same encoding and decoding ends, no bitstream; σ ∈ {4, 8, 16} using only first 20 cases of Train (w = 32) selected
+  Network MLP 128 → w → w → w → w → 1 (4 hidden layers, SiLU), output 1 occupancy logit
+  training    step 64k points = 32k surface (|symbol EDT| < 2 voxel center) + 32k uniformly sampled voxel centers within clipping box;
+          BCE; Adam lr 1e-3 cosine annealing to 0, 15000 steps
+  Quantify, per-slice (weights and biases separated) Δ = max|θ| / 127, Δ take float16 (consistent with head storage); integer ∈ [−127, 127];
+          STE quantization-aware fine-tuning 2000 steps (Adam lr 1e-4, constant)
+  Entropy coding: per-tensor zero-mean discrete Laplace, scale fitted by maximum likelihood (entropy_model.fit_scale) then cast to float16;
+          constriction QuantizedLaplace(-127, 127) interval coding, all tensors in one bitstream; decoding checks integer bit-by-bit equality
+  bitstream header 51 B = cropping size 3×uint16 (6 B) + σ index uint8 + 4 hidden layer widths uint8 + 10 tensors' (Δ, scale) each float16;
+          Following comes the uint32 words output by the interval encoder. bytes = bitstream file size (including header)
+Decode: read bitstream file → integers → dequantize → compute logit > 0 on all voxel centers → keep_components (same connected components retention).
+ok = the decoded integer matches the encoded end bit by bit AND the decoded end reconstruction matches the encoded end final reconstruction bit by bit.
 
-表层带：|有符号 EDT| < 2 体素 ⟺ 该体素的 26 邻域里有另一类体素（体素中心间距离的平方是整数，< 4 只有 1、2、3），
-所以用 3×3×3 膨胀 / 腐蚀在 GPU 上算（阵列外不算任何一类，与 scipy EDT 只看阵列内一致）。
+Superficial zone: |symbol EDT| < 2 voxels ⟺ there exists another voxel in the 26-neighborhood with integer squared Euclidean distance (squared distance is integer, < 4 implies 1, 2, 3),
+So use 3×3×3 expansion/erosion calculation on GPU (no boundary handling outside array, consistent with scipy EDT considering only array interior).
 
-子命令：
-  encode    训练 + 量化 + 编码 + 从码流文件解码核对 + 存重建；--shard k/n 把作业表分给多个进程
-  choose    σ 选择：Train 前 20 例、w = 32、网格内各 σ 的最终重建 Dice 中位，取最大 → inr_choice.json
-  redecode  在新进程（可换卡）里只凭码流文件重新解码一臂的全部病例，与已存重建逐位比较 → redecode_gpu<卡号>.jsonl
+Subcommands:
+  encode training + quantization + encoding + decode bitstream file verification + store reconstructed; --shard k/n distribute the task table among multiple processes
+  choose σ selection: Train first 20 cases, w = 32, final reconstructed Dice median per σ within grid, take maximum → inr_choice.json
+  redecode in new process (swap card) re-decodes entire arm cases solely from bitstream file, bit-by-bit comparison with existing reconstruction → redecode_gpu<card_number>.jsonl
 
-§82.42.2（B3a 扩到 Val 704 例）只加了可选参数，缺省行为与 §82.41 的运行逐位相同：
-  encode --uids val704（Val 全部 704 例）；--choice 指定 σ 选择文件（缺省 inr_choice.json）；
-         --claim：多个进程同跑一张作业表，按 <臂>/claims/<uid> 原子建文件认领作业（动态分配，替代静态 --shard）；
-         每例记录另加 n_scalars（= n_params，每例自由标量数）；
-         --oom-retries N（缺省 0）：共卡显存被占满时等 --oom-wait 秒后整例重跑（同一种子，结果不变），记 oom_retries。
-  choose --grid 1,2,4（缺省 4,8,16）、--out（缺省 inr_choice.json）；判据不变。
-  redecode --shard k/n；已在本卡输出文件里的病例跳过；只核对 bytes.jsonl 里 ok 的病例；--oom-retries 同上。
-σ 编号表 SIGMAS（码流头部）不变，旧码流照常可解。
+§82.42.2 (B3a extended to Val 704 case) adds only optional parameters; default behavior matches §82.41 execution bit by bit:
+  encode --uids val704 (Val all 704 cases); --choice specify σ selection file (default inr_choice.json);
+         --claim: Multiple processes run the same job table, atomically claim job via <arm>/claims/<uid> (dynamic allocation, replacing static --shard);
+         Each case record adds n_scalars (= n_params, number of free scalar values per case);
+         --oom-retries N (default 0): wait for OOM for oom_wait seconds before retrying the entire case (same seed, same result), record oom_retries.
+  choose --grid 1,2,4 (default 4,8,16), --out (default inr_choice.json); criterion unchanged.
+  redecode --shard k/n; skip cases already output in this card; only verify cases marked "ok" in bytes.jsonl; --oom-retries same as above.
+σ table SIGMAS (bitstream header) unchanged, original bitstream remains decodable.
 
-§82.42.55（2026-10-14，对比方法收尾，「全部方法按 fp32、按参数个数比较」）只加了一个可选开关，缺省行为不变：
-  encode --fp32-only：只跑原来的浮点训练段（同 --steps 15000、同 seed、同 σ、同初始化与采样随机流），
-         **不做**量化感知微调、不量化、不熵编码、不做 keep_components；
-         存 fp32 权重 <臂>/weights_fp32/<uid>.pt（params 列表 + widths / sigma / shape），解码端只读该文件 → 全部体素中心 logit > 0
-         → 原样掩膜 <臂>/masks/<uid>.npz（压缩 npz，bits / shape 约定同上）。
-         ok = 权重写盘读回逐张量相同 且 只凭该文件解码的掩膜与训练结束时内存中的重建逐体素相同。
-         每例记录：n_scalars = 网络参数个数，side_scalars = 3（阵列形状），bytes = 4 × n_params + 2 × 3（名义，未压缩）；
-         dice = 原样掩膜对参照；dice_kc_diag = 同一掩膜做 keep_components 后的 Dice（只作诊断：应与原运行的 dice_float 逐例相同，
-         那是同一浮点段 + KC 的读数）。
+§82.42.55(2026-10-14, comparison method wrap-up, "all methods compared by fp32, by parameter count") adds only an optional switch; default behavior remains unchanged:
+  encode --fp32-only: run only the original floating-point training segment (same as --steps 15000, same seed, same σ, same initialization and sampling random stream),
+         No quantized perception fine-tuning, no quantization, no entropy coding, no keep_components;
+         Store fp32 weights <arm>/weights_fp32/<uid>.pt (params list + widths / sigma / shape); decoding end reads only this file → all voxel centers logit > 0
+         → Original mask <arm>/masks/<uid>.npz (compressed npz, bits/shape convention as above).
+         ok = weight write-back read-back per slice matches both the mask decoded from the file and the reconstructed voxel-wise values in memory at training end.
+         Each case record: n_scalars = number of network parameters, side_scalars = 3 (array shape), bytes = 4 × n_params + 2 × 3 (nominal, uncompressed);
+         dice = mask on reference unchanged; dice_kc_diag = Dice after keep_components on same mask (only for diagnosis: should be identical per case to the original dice_float),
+         That is the same floating-point segment + KC reading).
 """
 import argparse, fcntl, json, math, os, struct, sys, time
 from pathlib import Path
@@ -56,14 +56,14 @@ from common import BANK, load_mask, uids                                   # noq
 from entropy_model import fit_scale, _dl_logp                              # noqa: E402
 from tree_reconstruct import keep_components                               # noqa: E402
 
-GRID = (4.0, 8.0, 16.0)          # §82.41 预登记的 σ 网格（choose 的缺省网格）
-SIGMAS = GRID + (2.0, 1.0)       # 头部 σ 编号表（固定，不可改序：已有码流按它解码）；§82.42.2 的网格 {1, 2, 4} 用 choose --grid 给
-N_FREQ = 64                    # 64 对 sin / cos → 输入 128 维
-FOURIER_SEED = 20261001         # 频率矩阵的种子：编解码两端共享的常数，不进码流
+GRID = (4.0, 8.0, 16.0)          # §82.41 Pre-registered σ grid (default grid for choose)
+SIGMAS = GRID + (2.0, 1.0)       # Head σ index table (fixed, order immutable: bitstream decoded according to it); grid {1, 2, 4} in §82.42.2 uses choose --grid
+N_FREQ = 64                    # 64 sin / cos → input 128-dimensional
+FOURIER_SEED = 20261001         # Seed of frequency matrix: constant shared at encoder and decoder ends, not embedded in bitstream
 QMAX = 127
-CHUNK = 1 << 20                 # 全体素求值的分块（编解码两端相同）
-HDR = struct.Struct("<3HB4B")   # 裁剪尺寸 3×uint16 + σ 编号 + 4 个隐藏层宽度 = 11 B
-TEN = struct.Struct("<ee")      # 每个张量 (Δ, Laplace 尺度) 各 float16 = 4 B
+CHUNK = 1 << 20                 # Block-wise evaluation of primitive values (encoding and decoding ends are identical)
+HDR = struct.Struct("<3HB4B")   # Clip size: 3×uint16 + σ index + 4 hidden layers, width = 11 B
+TEN = struct.Struct("<ee")      # Each tensor (Δ, Laplace scale) has float16 = 4 B
 OUT = ROOT / "outputs/baselines"
 CHOICE = OUT / "inr_choice.json"
 
@@ -83,12 +83,12 @@ def resolve_uids(spec):
         return dev42()
     if spec == "train20":
         return train20()
-    if spec == "val704":                                      # §82.42.2：Val 全部（splits_v2 的数据集顺序）
+    if spec == "val704":                                      # §82.42.2: Val all (dataset order of splits_v2)
         return [u for _, u in uids("Val")]
     return [u for u in spec.split(",") if u]
 
 
-# ---------------------------------------------------------------- 网络与坐标（编解码两端共用）
+# Network and Coordinates (shared between encoding and decoding ends)
 
 def fourier(sigma, dev):
     import torch
@@ -97,7 +97,7 @@ def fourier(sigma, dev):
 
 
 def coords_of(idx, shape):
-    """展平体素下标 → 归一化坐标 (n, 3)，按轴 (2i+1)/n − 1。"""
+    """Flatten voxel index → normalized coordinates (n, 3), along axis (2i+1)/n − 1."""
     import torch
     D, H, W = shape
     z = idx // (H * W); r = idx - z * (H * W); y = r // W; x = r - y * W
@@ -112,7 +112,7 @@ def feats(x, Bm):
 
 
 def mlp(x, params):
-    """params：[W1, b1, …, W5, b5]（扁平）。"""
+    """params: [W1, b1, ..., W5, b5] (flattened)."""
     import torch.nn.functional as F
     n = len(params) // 2
     for i in range(n):
@@ -136,13 +136,13 @@ def init_params(widths, seed, dev):
     dims = [2 * N_FREQ] + list(widths) + [1]
     ps = []
     for i in range(len(dims) - 1):
-        lin = torch.nn.Linear(dims[i], dims[i + 1])           # PyTorch 缺省初始化
+        lin = torch.nn.Linear(dims[i], dims[i + 1])           # PyTorch default initialization
         ps += [lin.weight.detach().clone().to(dev).requires_grad_(True), lin.bias.detach().clone().to(dev).requires_grad_(True)]
     return ps
 
 
 def delta_of(t):
-    """Δ = max|θ| / 127，取 float16（以 float32 张量返回，值恰为一个 float16）。"""
+    """Δ = max|θ| / 127, take float16 (returning a float32 tensor with value exactly equal to a float16)."""
     import torch
     d = (t.abs().max() / QMAX).to(torch.float16).to(torch.float32)
     return torch.where(d > 0, d, torch.ones_like(d))
@@ -162,7 +162,7 @@ def dequant(ints, deltas, dev):
 
 
 def reconstruct(params, sigma, shape, dev):
-    """全部体素中心上算 logit > 0 → bool 体（未做连通分量保留）。"""
+    """All voxel centers with logit > 0 → bool volume (no connected component preservation)."""
     import torch
     Bm = fourier(sigma, dev); N = int(np.prod(shape)); out = torch.empty(N, dtype=torch.bool, device=dev)
     with torch.no_grad():
@@ -181,7 +181,7 @@ def dice(P, L):
     return 2.0 * int(np.logical_and(P, L).sum()) / s if s else 1.0
 
 
-# ---------------------------------------------------------------- 熵编码与码流
+# Entropy coding and bitstream
 
 def rc_model():
     import constriction
@@ -218,7 +218,7 @@ def encode_stream(shape, sigma, widths, ints, deltas):
 
 
 def decode_stream(buf, dev):
-    """只凭码流字节解码：头部 → 张量形状 → 区间解码整数 → 反量化 → 全体素求值 → keep_components。"""
+    """Decode from bitstream bytes: header → tensor shape → interval decode integers → dequantize → voxel evaluation → keep_components."""
     v = HDR.unpack_from(buf, 0); shape, si, widths = tuple(v[:3]), v[3], list(v[4:8]); off = HDR.size
     shapes = tensor_shapes(widths); deltas, scales = [], []
     for _ in shapes:
@@ -234,7 +234,7 @@ def decode_stream(buf, dev):
     return keep(P_raw), ints, P_raw
 
 
-# ---------------------------------------------------------------- 训练
+# ---------------------------------------------------------------- training
 
 class CaseData:
     def __init__(self, mk, dev):
@@ -250,7 +250,7 @@ class CaseData:
 
     def sample(self, g, n):
         import torch
-        h = n // 2                                            # 64k 点里 32k 表层、32k 均匀
+        h = n // 2                                            # 64k points, 32k surface, 32k uniform
         ib = self.band[torch.randint(self.nb, (h,), device=self.dev, generator=g)]
         iu = torch.randint(self.N, (n - h,), device=self.dev, generator=g)
         return torch.cat([ib, iu])
@@ -301,7 +301,7 @@ def done_uids(arm):
 
 
 def claim(arm, uid):
-    """原子认领一个作业（O_CREAT | O_EXCL）：已被别的进程认领则返回 False。文件内容记认领者 PID、卡号与时间。"""
+    """Atom claims a job (O_CREAT | O_EXCL): returns False if already claimed by another process. Records claimant PID, card number, and timestamp."""
     d = arm / "claims"; d.mkdir(parents=True, exist_ok=True)
     try:
         fd = os.open(d / uid, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -313,7 +313,7 @@ def claim(arm, uid):
 
 
 def run_case_fp32(uid, w, sigma, arm, a, dev):
-    """§82.42.55：只跑浮点训练段（与 run_case 的前半段逐行相同），存 fp32 权重与原样解码的掩膜；不 QAT、不量化、不熵编码、不 KC。"""
+    """§82.42.55: Run only the floating-point training stage (identical to the first half of run_case line by line), store fp32 weights and original decoding mask; no QAT, no quantization, no entropy coding, no KC."""
     import torch
     t0 = time.monotonic()
     d = np.load(BANK / f"{uid}.npz"); mk = load_mask(d); shape = mk.shape; widths = [w] * 4
@@ -326,13 +326,13 @@ def run_case_fp32(uid, w, sigma, arm, a, dev):
     torch.cuda.reset_peak_memory_stats(); torch.cuda.synchronize(); t1 = time.monotonic()
     curve = train(params, data, Bm, a.steps, a.lr, a.batch, quant=False, cosine=True, seed=a.seed + 1)
     torch.cuda.synchronize(); t2 = time.monotonic()
-    P_end = reconstruct([p.detach() for p in params], sigma, shape, dev)       # 训练结束时内存中的重建（未做 KC）
+    P_end = reconstruct([p.detach() for p in params], sigma, shape, dev)       # Reconstruction in memory at training end (KC not performed)
     for sub in ("weights_fp32", "masks", "logs"):
         (arm / sub).mkdir(parents=True, exist_ok=True)
     wp = arm / "weights_fp32" / f"{uid}.pt"
     torch.save(dict(params=[p.detach().cpu() for p in params], widths=list(widths), sigma=float(sigma), shape=[int(x) for x in shape],
                     n_freq=N_FREQ, fourier_seed=FOURIER_SEED, seed=a.seed, steps=a.steps), wp)
-    z = torch.load(wp, map_location="cpu")                                     # 解码端只读这个文件
+    z = torch.load(wp, map_location="cpu")                                     # The decoder only reads this file
     w_ok = len(z["params"]) == len(params) and all(t.dtype == torch.float32 and torch.equal(t, p.detach().cpu()) for t, p in zip(z["params"], params))
     P = reconstruct([t.to(dev) for t in z["params"]], z["sigma"], tuple(z["shape"]), dev)
     mask_ok = bool(P.shape == mk.shape and np.array_equal(P, P_end))
@@ -341,7 +341,7 @@ def run_case_fp32(uid, w, sigma, arm, a, dev):
         np.savez_compressed(fh, bits=np.packbits(P.ravel()), shape=np.array(P.shape))
     tmp.replace(arm / "masks" / f"{uid}.npz")
     t3 = time.monotonic()
-    rec.update(bytes=4 * n_params + 2 * 3, bytes_kind="名义：fp32 权重 4 × n_params + 阵列形状 3 × uint16；未压缩、未熵编码",
+    rec.update(bytes=4 * n_params + 2 * 3, bytes_kind="Name: fp32 weights 4 × n_params + array shape 3 × uint16; uncompressed, unentropy encoded",
                ok=bool(w_ok and mask_ok), weights_ok=bool(w_ok), mask_ok=mask_ok,
                dice=round(dice(P, mk), 6), dice_kc_diag=round(dice(keep(P), mk), 6), fg_pred=int(P.sum()), fg_ref=int(mk.sum()),
                loss_first=curve[0], loss_last=curve[-1], prep_sec=round(t1 - t0, 2), train_sec=round(t2 - t1, 2),
@@ -353,7 +353,7 @@ def run_case_fp32(uid, w, sigma, arm, a, dev):
 
 def run_case(uid, w, sigma, arm, a, dev):
     import torch
-    if getattr(a, "fp32_only", False):                                         # §82.42.55 可选开关；缺省 False，以下原流程不变
+    if getattr(a, "fp32_only", False):                                         # Optional switch; default False; original flow unchanged
         return run_case_fp32(uid, w, sigma, arm, a, dev)
     t0 = time.monotonic()
     d = np.load(BANK / f"{uid}.npz"); mk = load_mask(d); shape = mk.shape; widths = [w] * 4
@@ -375,7 +375,7 @@ def run_case(uid, w, sigma, arm, a, dev):
     sp = arm / "streams" / f"{uid}.bin"; sp.write_bytes(buf)
     P_enc_raw = reconstruct(dequant(ints, deltas, dev), sigma, shape, dev); P_enc = keep(P_enc_raw)
     t4 = time.monotonic()
-    buf2 = sp.read_bytes()                                                   # 解码端只读码流文件
+    buf2 = sp.read_bytes()                                                   # Decoder reads only the bitstream file
     P_dec, ints_dec, P_dec_raw = decode_stream(buf2, dev)
     t5 = time.monotonic()
     ints_ok = len(ints_dec) == len(ints) and all(np.array_equal(x, y) for x, y in zip(ints, ints_dec))
@@ -400,14 +400,14 @@ def encode_main(a):
     jobs = [(u, w, s) for s in sigmas for w in a.widths for u in resolve_uids(a.uids)]
     k, n = (int(x) for x in a.shard.split("/"))
     jobs = jobs[k::n]
-    print(f"shard {k}/{n}：{len(jobs)} 个作业（σ = {sigmas}{'，按认领动态分配' if a.claim else ''}）", flush=True)
+    print(f"shard {k}/{n}: {len(jobs)} an assignment (σ = {sigmas}{', Assign dynamically upon claim' if a.claim else ''})", flush=True)
     for uid, w, s in jobs:
         arm = Path(a.arm_template.format(w=w, sigma=f"{s:g}")); arm.mkdir(parents=True, exist_ok=True)
         if uid in done_uids(arm):
             continue
         if a.claim and not claim(arm, uid):
             continue
-        for attempt in range(a.oom_retries + 1):          # 共卡显存被别人占满时整例重跑（种子相同，结果与一次跑通逐位相同）
+        for attempt in range(a.oom_retries + 1):          # Restart entire case when shared GPU memory is occupied (same seed, results bit-by-bit identical to single run)
             oom = False
             try:
                 rec = run_case(uid, w, s, arm, a, dev)
@@ -420,7 +420,7 @@ def encode_main(a):
             if not oom or attempt == a.oom_retries:
                 break
             torch.cuda.empty_cache()
-            print(f"{uid} w={w}：显存不足，{a.oom_wait:g} 秒后整例重跑（第 {attempt + 1} 次）", flush=True); time.sleep(a.oom_wait)
+            print(f"{uid} w={w}: GPU out of memory, {a.oom_wait:g} s before retrying the entire case (attempt {attempt + 1} )", flush=True); time.sleep(a.oom_wait)
         if attempt:
             rec["oom_retries"] = attempt
         append_jsonl(arm / "bytes.jsonl", rec)
@@ -436,14 +436,14 @@ def choose_main(a):
         recs = {r["uid"]: r for r in map(json.loads, open(arm / "bytes.jsonl")) if "error" not in r}
         miss = [u for u in tr if u not in recs]
         if miss:
-            raise SystemExit(f"σ = {s:g} 缺 {len(miss)} 例：{miss[:3]}")
+            raise SystemExit(f"σ = {s:g} missing {len(miss)} cases: {miss[:3]}")
         dl = [recs[u]["dice"] for u in tr]
         rows[f"{s:g}"] = dict(median_dice=float(np.median(dl)), mean_dice=float(np.mean(dl)),
                               median_bytes=float(np.median([recs[u]["bytes"] for u in tr])),
                               n_ok=int(sum(recs[u]["ok"] for u in tr)), n=len(tr))
-    best = max(grid, key=lambda s: (rows[f"{s:g}"]["median_dice"], -s))     # 并列取较小的 σ
-    out = dict(sigma=best, rule="Train 前 20 例（uids('Train') 每数据集前 2 例按数据集字母序展开后的前 20 例）、w = 32、"
-                                "完整流程（15000 步 + QAT 2000 步 + 量化 + 解码 + keep_components）的重建 Dice 中位取最大；Val 不参与",
+    best = max(grid, key=lambda s: (rows[f"{s:g}"]["median_dice"], -s))     # Take the smaller σ in parallel
+    out = dict(sigma=best, rule="Train first 20 cases (uids(’Train’) first 2 cases per dataset after sorting datasets alphabetically) , w = 32, "
+                                "Reconstruction of complete pipeline (15000 steps + QAT 2000 steps + quantization + decoding + keep_components) with median Dice taken as maximum; Val is not involved",
                grid=list(grid), per_sigma=rows, uids=tr, arms={f"{s:g}": a.select_template.format(w=32, sigma=f"{s:g}") for s in grid},
                decided_at=time.strftime("%Y-%m-%d %H:%M:%S"))
     a.out.parent.mkdir(parents=True, exist_ok=True); a.out.write_text(json.dumps(out, indent=1, ensure_ascii=False))
@@ -458,7 +458,7 @@ def redecode_main(a):
     for arm in a.arm_dir:
         out = arm / f"redecode_gpu{gpu}.jsonl"
         seen = {r["uid"] for r in map(json.loads, open(out))} if out.is_file() else set()
-        bf = arm / "bytes.jsonl"                                  # 只核对编码成功（ok）的病例；§82.41 的旧臂全部 ok，行为不变
+        bf = arm / "bytes.jsonl"                                  # Only verify cases with successful coding (ok); all old arm entries under §82.41 are ok, behavior unchanged
         okset = {r["uid"] for r in map(json.loads, open(bf)) if r.get("ok")} if bf.is_file() else None
         for sp in sorted(p for p in (arm / "streams").glob("*.bin") if okset is None or p.stem in okset)[k::n]:
             uid = sp.stem; t0 = time.monotonic()
@@ -473,7 +473,7 @@ def redecode_main(a):
                 except torch.cuda.OutOfMemoryError:
                     if attempt == a.oom_retries:
                         raise
-                torch.cuda.empty_cache(); print(f"{uid}：显存不足，{a.oom_wait:g} 秒后重解码", flush=True); time.sleep(a.oom_wait)
+                torch.cuda.empty_cache(); print(f"{uid}: GPU out of memory, {a.oom_wait:g} Redecode after second", flush=True); time.sleep(a.oom_wait)
             rec = dict(uid=uid, same=bool(np.array_equal(P, ref)), n_diff=int((P != ref).sum()), bytes=sp.stat().st_size,
                        gpu=gpu, sec=round(time.monotonic() - t0, 2))
             append_jsonl(out, rec); print(json.dumps(dict(rec, arm=arm.name)), flush=True)
@@ -483,24 +483,24 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     e = sub.add_parser("encode")
-    e.add_argument("--uids", required=True, help="dev42 | train20 | 逗号分隔的 uid")
+    e.add_argument("--uids", required=True, help="dev42 | train20 | comma-separated uid")
     e.add_argument("--widths", type=int, nargs="+", required=True)
-    e.add_argument("--sigmas", required=True, help="逗号分隔的 σ，或 choice（读 outputs/baselines/inr_choice.json）")
-    e.add_argument("--arm-template", required=True, help="如 outputs/baselines/inr_w{w}；可含 {sigma}")
+    e.add_argument("--sigmas", required=True, help="comma-separated σ, or choice (read outputs/baselines/inr_choice.json)")
+    e.add_argument("--arm-template", required=True, help="such as outputs/baselines/inr_w{w}; may contain {sigma}")
     e.add_argument("--shard", default="0/1")
     e.add_argument("--steps", type=int, default=15000); e.add_argument("--qat-steps", type=int, default=2000)
     e.add_argument("--batch", type=int, default=65536)
     e.add_argument("--lr", type=float, default=1e-3); e.add_argument("--qat-lr", type=float, default=1e-4)
     e.add_argument("--seed", type=int, default=0); e.add_argument("--threads", type=int, default=4)
-    e.add_argument("--choice", type=Path, default=CHOICE, help="--sigmas choice 时读的 σ 选择文件")
-    e.add_argument("--claim", action="store_true", help="按 <臂>/claims/<uid> 原子认领作业（多进程同一作业表、动态分配）")
-    e.add_argument("--oom-retries", type=int, default=0, help="显存不足时整例重跑的次数（缺省 0：与 §82.41 相同，直接记报错）")
-    e.add_argument("--oom-wait", type=float, default=60.0, help="显存不足后等待多少秒再重跑")
+    e.add_argument("--choice", type=Path, default=CHOICE, help="File containing selected σ values for --sigmas choice")
+    e.add_argument("--claim", action="store_true", help="Claim task by <arm>/claims/<uid> atom (multi-process same task table, dynamic allocation)")
+    e.add_argument("--oom-retries", type=int, default=0, help="Number of times to rerun the entire case when GPU memory is insufficient (default 0: same as §82.41, directly record error)")
+    e.add_argument("--oom-wait", type=float, default=60.0, help="How many seconds to wait after out-of-memory before retrying")
     e.add_argument("--fp32-only", action="store_true",
-                   help="§82.42.55：只跑浮点训练段，存 fp32 权重与原样解码的掩膜；不 QAT、不量化、不熵编码、不做 keep_components（缺省关）")
+                   help="§82.42.55: Run only floating-point training stage, store fp32 weights and original-decoded mask; no QAT, no quantization, no entropy coding, no keep_components (default off)")
     c = sub.add_parser("choose")
     c.add_argument("--select-template", default=str(OUT / "inr_select/sigma{sigma}/inr_w{w}"))
-    c.add_argument("--grid", default=",".join(f"{s:g}" for s in GRID), help="逗号分隔的 σ 网格（缺省 §82.41 的 4,8,16）")
+    c.add_argument("--grid", default=",".join(f"{s:g}" for s in GRID), help="comma-separated σ-grid (default §82.41’s 4,8,16)")
     c.add_argument("--out", type=Path, default=CHOICE)
     r = sub.add_parser("redecode")
     r.add_argument("--arm-dir", type=Path, nargs="+", required=True); r.add_argument("--threads", type=int, default=4)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""§82.42.37 臂 2：官方微调结束时 accelerator.save(model, <run>/model.pt) 存的是整个模型对象（最后一轮的权重）。
-这里取它的 state_dict 包成 {"state_dict": …}（官方 init_from_ckpt 读的格式；官方 finetune 文档的排错提示同此做法），供 mv_run.py 的 4x_ft 档使用。
-conda 环境 medvae，CPU。用法：mv_ft_export.py <run 目录>/model.pt [输出，缺省 = mv_common.MODELS['4x_ft']['ckpt']]"""
+"""Arm 2: At official fine-tuning end, accelerator.save(model, <run>/model.pt) saves the entire model object (last round's weights).
+Here we package its state_dict as {"state_dict": ...} (the official init_from_ckpt format; same as the troubleshooting hint in the official fine-tune documentation) for mv_run.py's 4x_ft tier usage.
+conda environment medvae, CPU. Usage: mv_ft_export.py <run directory>/model.pt [output, default = mv_common.MODELS['4x_ft']['ckpt']]"""
 import hashlib, json, os, sys
 from pathlib import Path
 
@@ -16,7 +16,7 @@ m = torch.load(src, map_location="cpu", weights_only=False)
 sd = {k: v.detach().cpu() for k, v in m.state_dict().items()}
 from medvae.utils.factory import build_model
 ref = build_model("medvae_4_1_3d", str(C.MODELS["4x"]["cfg"]), str(C.MODELS["4x"]["ckpt"])).state_dict()
-assert set(sd) == set(ref) and all(sd[k].shape == ref[k].shape for k in ref), "键或形状与官方 4× 档模型不一致"
+assert set(sd) == set(ref) and all(sd[k].shape == ref[k].shape for k in ref), "Key or shape inconsistent with official 4× tier model"
 changed = sum(int(not torch.equal(sd[k], ref[k])) for k in ref)
 dst.parent.mkdir(parents=True, exist_ok=True); torch.save({"state_dict": sd}, dst)
 h = hashlib.sha256(dst.read_bytes()).hexdigest()

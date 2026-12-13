@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""正常形态规则 v1（EXPERIMENT_LOG §78.5 / §79）：对全部病例（含 test）算分量结构并判定纳入 / 剔除。
+"""Normal morphology rules v1 (EXPERIMENT_LOG §78.5 / §79): Calculate component structures for all cases (including test) and determine inclusion/exclusion.
 
-判据：保留分量（≥ max(100 体素, 最大分量 1%) 的 26 连通分量）占掩膜 ≥0.90，且「主体分量」
-（占掩膜体素 ≥5%）的个数落在该解剖正常形态允许的范围内。只读掩膜、只算连通分量，
-属「仅 QC 汇总的 test 读取」；规则在读 test 之前已登记。不删除任何文件，只输出名单。
+Criterion: retain component (≥ max(100 voxels, 1% of largest component)) of 26-connected components occupying mask ≥0.90, and "main component"
+(Number of mask voxels ≥5% falls within the allowed anatomy morphology range. Read-only mask, count connected components,
+Belongs to "QC summary test read-only"; rules registered before reading test. No files deleted; only outputs list.
 """
 import argparse, glob, json, sys
 from collections import defaultdict
@@ -14,13 +14,13 @@ import numpy as np
 
 import probe_datasets as P
 
-RULES = {  # 主体分量个数允许范围（肠系膜两行按 ColonVessels 的分段名单改定，见 §79.1）
+RULES = {  # Number of main components allowed (modified according to ColonVessels segmentation list for two rows of mesentery, see §79.1)
     "CrossAir": (1, 1), "ATM22": (1, 1),
     "COSTA": (1, 3), "TopBrain-CT-A": (1, 3), "TopBrain-MR-A": (1, 3),
     "Lung3D-A": (1, 2), "AirRC-A": (1, 2), "HiPaS-A": (1, 2), "PARSE2022": (1, 2),
     "Lung3D-V": (1, 4), "AirRC-V": (1, 4), "HiPaS-V": (1, 4),
     "ImageCAS": (2, 2),
-    "HVM-PV": (1, 1), "HVA-CT-PV": (1, 1), "HVM-HV": (1, 4), "HVA-CT-HV": (1, 4),   # v1.1：肝静脉 1–4（用户 09-25 批准）
+    "HVM-PV": (1, 1), "HVA-CT-PV": (1, 1), "HVM-HV": (1, 4), "HVA-CT-HV": (1, 4),   # v1.1: Hepatic veins 1–4 (approved by user 09-25)
     "TS-Aorta": (1, 1), "AVT": (1, 1),
     "ColonVessels-A": (1, 7), "ColonVessels-V": (1, 3),
 }
@@ -48,9 +48,9 @@ def decide(r):
     lo, hi = RULES[r["ds"]]
     why = []
     if r["kept_frac"] < KEPT_MIN:
-        why.append(f"保留分量占比 {r['kept_frac']:.2f}<{KEPT_MIN}")
+        why.append(f"Keep component ratio {r['kept_frac']:.2f}<{KEPT_MIN}")
     if not (lo <= r["n_major"] <= hi):
-        why.append(f"主体分量 {r['n_major']} 不在 {lo}–{hi}")
+        why.append(f"main component {r['n_major']} not in {lo}–{hi}")
     return why
 
 
@@ -86,23 +86,23 @@ def main():
             continue
         why = decide(r)
         if why:
-            by[r["ds"]]["excluded"].append(dict(case=r["case"], reason="；".join(why), note=r["note"],
+            by[r["ds"]]["excluded"].append(dict(case=r["case"], reason="; ".join(why), note=r["note"],
                                                 n_major=r["n_major"], kept_frac=round(r["kept_frac"], 3)))
         else:
             by[r["ds"]]["included"].append(r["case"])
-    res = dict(rule_version="v1.1（2026-09-25：肝静脉允许范围 1–3 改为 1–4，见 EXPERIMENT_LOG §79.4）", rule=dict(kept_min=KEPT_MIN, major_frac=MAJOR_FRAC, major_range=RULES,
+    res = dict(rule_version="v1.1 (2026-09-25: Hepatic vein allowed range 1–3 changed to 1–4, see EXPERIMENT_LOG §79.4)", rule=dict(kept_min=KEPT_MIN, major_frac=MAJOR_FRAC, major_range=RULES,
                          keep_components="max(100 voxels, 1% of largest), 26-connected"),
                errors=[e["key"] for e in errs], datasets=by)
     dst = P.ROOT / "configs/experiments/data_curation_v1.json"
     json.dump(res, open(dst, "w"), ensure_ascii=False, indent=1)
-    print(f"读取出错 {len(errs)}；写入 {dst}")
-    print("| 数据集 | 允许主体分量数 | 全部 | 纳入 | 剔除 | 剔除例（原因） |"); print("|---|---|---:|---:|---:|---|")
+    print(f"read error {len(errs)}; wrote {dst}")
+    print("| dataset | Number of allowed subject components | all | included | excluded | Exclude case (reason) |"); print("|---|---|---:|---:|---:|---|")
     for ds in RULES:
         if ds not in by:
             continue
         inc, exc = by[ds]["included"], by[ds]["excluded"]
         lo, hi = RULES[ds]
-        ex = "；".join(f"{e['case']}（{e['reason']}；{e['note']}）" for e in exc[:6]) + ("……" if len(exc) > 6 else "")
+        ex = "; ".join(f"{e['case']} ({e['reason']}; {e['note']})" for e in exc[:6]) + ("……" if len(exc) > 6 else "")
         print(f"| {ds} | {lo}–{hi} | {len(inc) + len(exc)} | {len(inc)} | {len(exc)} | {ex} |")
 
 

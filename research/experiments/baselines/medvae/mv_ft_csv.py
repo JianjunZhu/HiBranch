@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""写官方 GenericDataset 用的划分 CSV（列 image_uuid, split；只含 Train → train、Val → val；Test 不写入）。
-用法：mv_ft_csv.py <输出.csv> [--n-train N] [--n-val N]（小批量时取各划分名单的前 N 例）"""
+"""Write the GenericDataset split CSV (image_uuid, split) with Train mapped to train, Val to val and Test excluded.
+Usage: mv_ft_csv.py <output.csv> [--n-train N] [--n-val N] (take first N cases from each split list for small batches)"""
 import argparse, sys
 from pathlib import Path
 
@@ -18,4 +18,4 @@ with open(a.out, "w") as fh:
         fh.write(f"{u},train\n")
     for u in va:
         fh.write(f"{u},val\n")
-print(f"{a.out}：train {len(tr)}，val {len(va)}")
+print(f"{a.out}: train {len(tr)}, val {len(va)}")

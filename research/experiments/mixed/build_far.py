@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""读出的离表面监督（EXPERIMENT_LOG §81.7）：每个 Train / Val 病例一个旁路文件 `<uid>.far.npz`。
+"""Output of surface supervision (EXPERIMENT_LOG §81.7): one sidecar file `<uid>.far.npz` per Train/Val case.
 
-主库的监督点只在 |SDF| < 2 体素的薄壳里（prep_treebank.build）。读出在整个锚点支撑球（半径 2r）上求值，
-粗管（主动脉、门静脉）的管腔深处与壳外大片区域因此没有任何监督，可能自由翻号（MEMORY: sdf-needs-offsurface-supervision）。
-这里在支撑区内 |SDF| >= 2 体素的体素上均匀取点，存 EDT-SDF 与覆盖补丁；读出训练对它们只加符号约束（铰链，间隔 2 体素）。
-细管的支撑区几乎全在薄壳里，取不到点是正常的。可与主构建并行跑：只处理主库已写好的病例，`--wait` 时轮询到全部完成。
+The supervisory points in the main bank are only in |SDF| < 2 voxel thin shell (prep_treebank.build). Evaluate over the anchor-support sphere (radius 2r),
+The lumen deep within large vessels (aorta, portal vein) and the shell exterior large regions thus receive no supervision and may freely flip (MEMORY: sdf-needs-offsurface-supervision).
+Here in the support zone |SDF| Sample uniformly on voxels with >= 2 voxels, store EDT-SDF and coverage patches; during training, apply symbol constraints (hinges, every 2 voxels) only.
+The support region of the fine tube is almost entirely within the thin shell; it's normal to not obtain points. Can run in parallel with the main structure: processes only cases already written in the main bank, and when `--wait` is specified, polls until completion.
 """
 import argparse, hashlib, os, sys, time, traceback
 from pathlib import Path
@@ -56,14 +56,14 @@ def main():
                 out = one(u, a.n_far, seed=int(hashlib.sha1(u.encode()).hexdigest()[:8], 16))
                 tmp = BANK / f"{u}.far.{os.getpid()}.tmp.npz"
                 np.savez_compressed(tmp, **out); tmp.replace(dst)
-                print(f"{u} 离表面点 {len(out['y'])}（候选 {int(out['n_cand'])}）{time.monotonic()-t0:.0f}s", flush=True)
+                print(f"{u} off-surface points {len(out['y'])}(candidates {int(out['n_cand'])}){time.monotonic()-t0:.0f}s", flush=True)
             except Exception:
                 (BANK / f"FAILED_far_{u}.txt").write_text(traceback.format_exc())
                 print(f"{u} FAILED", flush=True)
         if not (a.wait and pending):
             break
         time.sleep(60)
-    print(f"done, 未就绪 {pending}", flush=True)
+    print(f"done, not ready {pending}", flush=True)
 
 
 if __name__ == "__main__":

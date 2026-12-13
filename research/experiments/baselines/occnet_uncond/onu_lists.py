@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""§82.42.86 OccNet 无条件生成基线：按解剖的训练名单（本机运行，只读 Train 划分）。
+"""§82.42.86 OccNet unconditional baseline generation: anatomy-based training list (native execution, read-only Train split).
 
-训练集 = outputs/repr/g1/split.json 的 train（G1 训练集 3,561 例，与本方法生成器 D 相同：
-g5_diff.load_sets → g4_diff.load_sets → g1_common.load_split()["train"]）。
-每个解剖：train.lst = 该解剖全部 G1 训练例；val.lst = 训练集内按 uid 排序等间隔 8 例（仍在训练集内，
-只为让官方训练循环运行，不参与任何选择）；test.lst = val.lst（不读本项目 Val / Test）。
-输出 <out>/<解剖>/{train,val,test}.lst 与 <out>/manifest.json。
+training set = outputs/repr/g1/split.json's train (G1 training set, 3,561 cases, same as generator D in this method):
+g5_diff.load_sets → g4_diff.load_sets → g1_common.load_split()["train"]).
+Each anatomy: train.lst = all G1 training cases; val.lst = 8 evenly spaced cases by uid within training set (still within training set),
+(only for official training loop to run, no participation in any selection); test.lst = val.lst (no reading of this project's Val / Test).
+output <out>/<anatomy>/{train,val,test}.lst and <out>/manifest.json.
 """
 import argparse, hashlib, json, sys
 from pathlib import Path
@@ -43,7 +43,7 @@ def main():
         val = [tr[(i * n) // count] for i in range(count)]
         d = a.out / an; d.mkdir(parents=True, exist_ok=True)
         for name, ids in (("train", tr), ("val", val), ("test", val)):
-            (d / f"{name}.lst").write_text("\n".join(ids))                              # 官方按 '\n' 切分，末尾不留空行
+            (d / f"{name}.lst").write_text("\n".join(ids))                              # Official by '\n' split, no trailing blank line
         man["anat"][an] = dict(n_train=n, iters_per_epoch=-(-n // 64), val=val,
                                sha256_train=hashlib.sha256("\n".join(tr).encode()).hexdigest())
         tot += n; print(an, n, -(-n // 64))

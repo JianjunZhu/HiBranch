@@ -1,34 +1,34 @@
 #!/usr/bin/env python3
-"""E3 子树补全的输入构造（reports/paper_design_cvpr2027.md §3 E3a；EXPERIMENT_LOG「E3」各节）。新文件，不改任何冻结文件。
+"""Input construction for E3 subtree completion (reports/paper_design_cvpr2027.md §3 E3a; EXPERIMENT_LOG"E3"sections). New file, do not modify any frozen files.
 
-规则（预登记 EXPERIMENT_LOG §E3 预登记；随机数与切断点清单冻结在 outputs/e3/cut/<split>/plan.json）：
-  树 = os2s2 表征（码流编号 = 码库 B4 的 par；s_b = nr_common.s_b_of 过 float32）。深度：根分支 = 0。
-  候选切断点 = 内部分支（有子分支）且深度 ≥ 2 且 s_b < 本树 s_b 的中位数。
-  切断 = 删去该分支的全部后代（该分支本身保留为截桩，成为叶）。被删叶数 = 该分支子树内的叶数 lc；缺失比例 f = Σ lc / L。
-  三档目标带：t10 = [5 %, 15 %]，t25 = [15 %, 35 %]，t50 = [35 %, 65 %]。每档：rng = default_rng([E3_SEED, 档号, 例序号])；
-    目标 f* ~ U(带下沿, 带上沿)；候选随机排列后逐个尝试：与已选切断点无祖孙关系、且加入后 f ≤ 带上沿，则加入；f ≥ f* 即停。
-    扫完仍 f < 带下沿 → 本例本档不可行（计数报告，不放宽规则）。单棵树常需多个切断点（气道 / 肺的远端细支很小）。
-  掩膜：库中预处理后的掩膜 L（裁剪框）每个前景体素归到「到管面距离」d − r 最小的分支锚点（decode_graph_meta(os2s2 表征)，
-    每体素取最近 8 个分支锚点比较；拼接锚点不参与），归属于被删分支的体素删去 → 残缺掩膜 Oraw；V_H = L ∧ 被删体素。
-    残缺掩膜随后经与建库相同的预处理（keep_components → binary_fill_holes）得 O（实际输入）；预处理删掉的体素数单独记录。
-  残缺例写入私有库（环境变量 ARBOR_BANK = data/e3_bank，不碰共享库）：<uid>~e3t<档>.npz（同 build_bank.one 的字段，
-    裁剪框 = 原例的裁剪框，不重新裁剪）与 .rep_os2s2.npz（同 reencode_rep.one_os2s 的分解参数：configs/surface_split*.json 里的解剖按 (d, κ)，
-    其余按 build_bank 的 DEG / KAPPA；oversample 2）。
-  截桩在新分解里的识别：新树的叶分支中，远端点（r12n 曲线 D[b, 0]，病人系 = 裁剪框 mm）到原截桩中心线（三次 Bézier，64 点）距离最近者
-    （同一叶不重复使用）；距离 ≤ 2·s_b(原截桩) + 1 体素才算识别成功，否则记 stub_fail（该截桩丢失：截桩在残缺掩膜的分解里消失，
-    如与父分支合并或被骨架剪除；不进补全，计数报告）。近端点不要求一致（截桩可能与父段合并成更长的叶）。
-    （10-29 小批量后改：原规则「远端点对远端点」因删去分叉区后骨架端点回缩，大量误判失败；改在建库全量之前、读任何补全结果之前。）
-子命令：
-  plan  --split sel_ref|val          切断点清单（只用码流 par 与 s_b，CPU）→ outputs/e3/cut/<split>/plan.json
-  build --split ... [--workers N]   掩膜删除 + 私有库写入 + 截桩识别 → outputs/e3/cut/<split>/cases/<cid>.npz、cases.jsonl
-  check --uids ...                  不切（f = 0）时私有库表征与共享库逐位相同的核对（等级 3）
-解释器 nnunet_v4（CPU）。sel_ref ⊂ Train；Val 只在冻结之后读一次；不读 Test。
+Rule (pre-registration EXPERIMENT_LOG §E3 pre-registration; random numbers and cutpoints list frozen in outputs/e3/cut/<split>/plan.json):
+  tree = os2s2 characterization(bitstream_id = bank B4.par; s_b = nr_common.s_b_of as float32).depth: root_branch = 0.
+  Candidate cut points = internal branches (with child branches) and depth ≥ 2 and s_b < median of s_b in this tree.
+  Cut = remove all descendants of the branch (the branch itself is retained as a stub, becoming a leaf). Number of removed leaves = number of leaves in the subtree of the branch, lc; missing ratio f = Σ lc / L.
+  Three-tier target bands: t10 = [5 %, 15 %], t25 = [15 %, 35 %], t50 = [35 %, 65 %]. Each tier: rng = default_rng([E3_SEED, tier, case_index]);
+    Target f* ~ U(lower_band, upper_band); for each candidate random permutation: add if no ancestral relationship with selected cut points and f ≤ upper_band; stop if f ≥ f*.
+    Scan still f < lower margin → this case in this tier is infeasible (count report, no rule relaxation). A single tree often requires multiple cut points (distal airways/bronchi are very fine).
+  Mask: The preprocessed mask L (cropped bounding box) assigns each foreground voxel to the anchor of the branch with the minimum distance d − r (decode_graph_meta(os2s2 representation)),
+    For each voxel, compare with the 8 nearest branch anchors (junction anchors are excluded); voxels belonging to deleted branches are removed → missing mask Oraw; V_H = L ∧ deleted voxels.
+    The incomplete mask is then subjected to the same preprocessing as the bank (keep_components → binary_fill_holes) to obtain O (actual input); the number of voxels removed by preprocessing is recorded separately.
+  Incomplete case written to private bank (environment variable ARBOR_BANK = data/e3_bank, no shared bank): <uid>~e3t<tier>.npz (same fields as build_bank.one),
+    cropping_box = cropping_box_of_original_case (no re-cropping) with .rep_os2s2.npz (same decomposition parameters as reencode_rep.one_os2s: anatomy from configs/surface_split*.json) by (d, κ),
+    The rest according to build_bank's DEG / KAPPA; oversample 2).
+  Stub identification in the newly decomposed tree: the endpoint (r12n curve D[b, 0], patient set = clip box mm) closest to the original stub centerline (cubic Bézier, 64 points) among the leaf branches of the new tree
+    (Same leaf shall not be reused); recognition is successful only if distance ≤ 2·s_b (original stub) + 1 voxel; otherwise record stub_fail (the stub is lost: the stub disappears in the decomposition of the incomplete mask),
+    If merged with parent branch or pruned by skeleton; no completion, count reported). Distal endpoints need not match (stubs may merge with parent segment to form a longer leaf).
+    (10-29 Small batch revision: Original rule "endpoint to endpoint" failed due to misjudgment from endpoint retraction after fork region deletion; changed to apply before full library construction and before reading any completion results
+Subcommands:
+  plan  --split sel_ref|val → cut point list (using bitstream par and s_b, CPU) → outputs/e3/cut/<split>/plan.json
+  build --split ... [--workers N] mask deletion + private bank write + stub recognition → outputs/e3/cut/<split>/cases/<cid>.npz, cases.jsonl
+  check --uids ...                  verify private bank table representation matches shared bank bit-by-bit when not sliced (f = 0) (level 3)
+Interpreter nnunet_v4 (CPU). sel_ref ⊂ Train; Val reads once after freezing; does not read Test.
 """
 import argparse, json, os, sys, time
 from pathlib import Path
 
 E3_BANK = str(Path(__file__).resolve().parents[2] / 'data' / 'e3_bank')
-os.environ["ARBOR_BANK"] = E3_BANK                                         # 必须在 import nr_common / common 之前
+os.environ["ARBOR_BANK"] = E3_BANK                                         # Must be before import nr_common / common
 for _v in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
     os.environ.setdefault(_v, "1")
 import numpy as np                                                                   # noqa: E402
@@ -57,7 +57,7 @@ def uids_of(split):
         import g0_common as G
         sp = G.by_anat("Val")
     else:
-        raise SystemExit("只允许 sel_ref / val（不读 Test）")
+        raise SystemExit("Only allow sel_ref / val (do not read Test)")
     return [(an, u) for an in C1.AN_ORDER for u in sp[an]]
 
 
@@ -66,7 +66,7 @@ def tree_info(par):
     for i in range(n):
         dep[i] = dep[par[i]] + 1 if par[i] >= 0 else 0
     nch = np.bincount(par[par >= 0], minlength=n); lc = (nch == 0).astype(np.int64)
-    for i in range(n - 1, -1, -1):                                                   # 码流编号父 < 子
+    for i in range(n - 1, -1, -1):                                                   # bitstream index parent < child
         if par[i] >= 0:
             lc[par[i]] += lc[i]
     return dep, nch, lc
@@ -74,7 +74,7 @@ def tree_info(par):
 
 def descendants(par, roots):
     par = np.asarray(par, np.int64); n = len(par); mark = np.zeros(n, bool); rs = set(int(r) for r in roots)
-    for i in range(n):                                                               # 父 < 子：一遍即可
+    for i in range(n):                                                               # parent < child: once only
         p = par[i]
         if p >= 0 and (mark[p] or int(p) in rs):
             mark[i] = True
@@ -115,7 +115,7 @@ def cmd_plan(a):
         for tier in TIERS:
             r = plan_one(par, sb, tier, idx); r.update(uid=u, an=an, idx=idx, tier=tier, cid=f"{u}~e3{tier}", nb=int(len(par))); rows.append(r)
     o = OUT / a.split; o.mkdir(parents=True, exist_ok=True)
-    meta = dict(rule=__doc__.split("子命令：")[0], seed=E3_SEED, tiers=TIERS, split=a.split, n_uid=len(lst), time=time.strftime("%F %T"),
+    meta = dict(rule=__doc__.split("Subcommands:")[0], seed=E3_SEED, tiers=TIERS, split=a.split, n_uid=len(lst), time=time.strftime("%F %T"),
                 script_sha256=sha(__file__), rows=rows)
     (o / "plan.json").write_text(json.dumps(meta, indent=0, ensure_ascii=False))
     for tier in TIERS:
@@ -123,7 +123,7 @@ def cmd_plan(a):
         by = {}
         for r in rs:
             by.setdefault(r["an"], [0, 0]); by[r["an"]][0] += 1; by[r["an"]][1] += r["feasible"]
-        print(tier, f"可行 {len(ok)}/{len(rs)}", "均缺失比例 %.3f" % np.mean([r["frac"] for r in ok]), "切断点中位 %.0f" % np.median([len(r["cuts"]) for r in ok]),
+        print(tier, f"Feasible {len(ok)}/{len(rs)}", "Proportion of missing values %.3f" % np.mean([r["frac"] for r in ok]), "Median cutpoint %.0f" % np.median([len(r["cuts"]) for r in ok]),
               {k: f"{v[1]}/{v[0]}" for k, v in by.items()}, flush=True)
 
 
@@ -142,8 +142,8 @@ def os2s2_params(an):
 
 
 def build_from_mask(mk_raw, sp, uid, ds, an, base, n_pts=60000):
-    """= build_bank.one 第 69–101 行（掩膜已在原例裁剪框内；不重新裁剪）+ reencode_rep.one_os2s 的分解（不做与基准版本的断言）。
-    → (主 npz dict, os2s2 旁路 dict, 预处理后掩膜)。"""
+    """= build_bank.one lines 69–101 (mask already within original case crop; no re-crop) + reencode_rep.one_os2s decomposition (no assertion against baseline version).
+    → (main npz dict, os2s2 sidecar dict, preprocessed mask)."""
     from scipy import ndimage as ndi
     from skimage.morphology import skeletonize
     from skimage.measure import marching_cubes
@@ -189,14 +189,14 @@ def build_from_mask(mk_raw, sp, uid, ds, an, base, n_pts=60000):
 
 
 def spacing64(uid, d):
-    """建库实际用的 float64 间距（foundation_check.orig_spacing；库里只存 float32，差 ~1e-8 就会改变锚点并列判定）。"""
+    """Actual float64 spacing used in building the bank (foundation_check.orig_spacing; the bank only stores float32, a difference of ~1e-8 alters the anchor alignment judgment)."""
     import foundation_check as FC
     sp = np.asarray(FC.orig_spacing(uid), np.float64); assert np.allclose(sp, d["spacing"].astype(np.float64), rtol=1e-5), (sp, d["spacing"])
     return sp
 
 
 def shared_rep(uid):
-    """共享库的 os2s2 表征（不经 common.load_rep：本进程的 ARBOR_BANK 指向私有库）。"""
+    """OS2S2 characterization of shared bank (without common.load_rep: this process's ARBOR_BANK points to private bank)."""
     from common import REP_KEYS
     d = np.load(SHARED / f"{uid}.npz"); r = {k: d[k] for k in REP_KEYS}; s = np.load(SHARED / f"{uid}.rep_os2s2.npz")
     if "order_fix" in s and bool(s["order_fix"]):
@@ -209,7 +209,7 @@ def shared_rep(uid):
 
 
 def branch_owner(L, sp, rep):
-    """每个前景体素 → 分支号（到管面距离 d − r 最小的分支锚点；取最近 8 个锚点比较）。"""
+    """Each foreground voxel → branch index (anchor with minimum distance d − r to the tube surface; compare closest 8 anchors)."""
     from graph_rep import decode_graph_meta
     from scipy.spatial import cKDTree
     C, R, own, _ = decode_graph_meta(rep, K=2.0); m = own >= 0; C, r, own = C[m], R[m] / 2.0, own[m]
@@ -221,7 +221,7 @@ def branch_owner(L, sp, rep):
 
 
 def r12_curve(rep, an):
-    """os2s2 曲线经 r12ns 编码后的解码曲线（病人系 = 裁剪框 mm）：(n, 4, 3)，D[:, 0] = 远端点。"""
+    """Decoded curve of os2s2 after r12ns encoding (patient coordinate system = clip box mm): (n, 4, 3), D[:, 0] = endpoint."""
     import r12n_common as RN
     n = int(rep["n_branch"]); par = np.asarray(rep["parent_idx"])[:n].astype(np.int64); curve = np.asarray(rep["curve"], np.float64)[:n]
     sb = NC.s_b_of(rep).astype(np.float32).astype(np.float64); z, D, _ = RN.encode(curve, par, sb, an, "r12ns")
@@ -236,7 +236,7 @@ def build_case(args):
         u, an, cid = row["uid"], row["an"], row["cid"]
         rep, d = shared_rep(u); L = load_mask(d); sp = spacing64(u, d)
         n = int(rep["n_branch"]); par = np.asarray(rep["parent_idx"])[:n].astype(np.int64)
-        b4 = np.load(BANK_B4[split] / f"{u}.npz"); assert np.array_equal(b4["par"].astype(np.int64), par), "B4 码库与 os2s2 父指针不一致"
+        b4 = np.load(BANK_B4[split] / f"{u}.npz"); assert np.array_equal(b4["par"].astype(np.int64), par), "Inconsistency between B4 code bank and os2s2 parent pointer"
         cuts = row["cuts"]; rem = descendants(par, cuts)
         vox, own = branch_owner(L, sp, rep); hid = rem[own]
         H = np.zeros_like(L); H[tuple(vox[hid].T)] = True; Oraw = L & ~H
@@ -245,14 +245,14 @@ def build_case(args):
         Ebank = Path(os.environ["ARBOR_BANK"]); Ebank.mkdir(parents=True, exist_ok=True)
         for nm, obj in ((f"{cid}.npz", out), (f"{cid}.rep_os2s2.npz", side)):
             tmp = Ebank / (nm[:-4] + ".tmp.npz"); np.savez_compressed(tmp, **obj); os.replace(tmp, Ebank / nm)
-        # 截桩识别
+        # Stub recognition
         D0, _, sb0 = r12_curve(rep, an)
         nrep = {k: side[k] for k in side}; nrep.update(rdeg=side["rdeg"], basis=side["basis"])
         D1, par1, sb1 = r12_curve(nrep, an); n1 = len(par1); leaf1 = np.bincount(par1[par1 >= 0], minlength=n1) == 0
         stubs = []; fails = []
         tt = np.linspace(0, 1, 64)[:, None]
         for c in cuts:
-            B = D0[c]; Q = (1 - tt) ** 3 * B[0] + 3 * (1 - tt) ** 2 * tt * B[1] + 3 * (1 - tt) * tt ** 2 * B[2] + tt ** 3 * B[3]   # 原截桩中心线（远端 → 近端）
+            B = D0[c]; Q = (1 - tt) ** 3 * B[0] + 3 * (1 - tt) ** 2 * tt * B[1] + 3 * (1 - tt) * tt ** 2 * B[2] + tt ** 3 * B[3]   # Original stub centerline (distal → proximal)
             dist = np.linalg.norm(D1[:, 0][:, None, :] - Q[None], axis=2).min(1); dist[~leaf1] = np.inf
             if stubs:
                 dist[[x for x in stubs if x >= 0]] = np.inf
@@ -288,7 +288,7 @@ def cmd_build(a):
                 rr.append(r); seen[k] = seen.get(k, 0) + 1
         rows = rr
     o = OUT / a.split / "cases"; rows = [r for r in rows if not (o / f"{r['cid']}.npz").exists()]
-    print(f"build {len(rows)} 例（{a.split}）", flush=True)
+    print(f"build {len(rows)} Example ({a.split})", flush=True)
     with Pool(a.workers) as pool, open(OUT / a.split / "cases.jsonl", "a", encoding="utf-8") as fh:
         for rec in pool.imap_unordered(build_case, [(r, a.split, False) for r in rows], chunksize=1):
             fh.write(json.dumps(rec, ensure_ascii=False) + "\n"); fh.flush()
@@ -296,7 +296,7 @@ def cmd_build(a):
 
 
 def cmd_check(a):
-    """不切：私有库重建的表征与共享库逐位相同（裁剪框与预处理相同；L 已是预处理后的掩膜）。"""
+    """Untrimmed: The characterization of privately reconstructed tables is bit-wise identical to that of shared libraries (same crop box and preprocessing; L is the preprocessed mask)."""
     from common import load_mask
     for u in a.uids.split(","):
         rep, d = shared_rep(u); L = load_mask(d); sp = spacing64(u, d); an = str(d["anatomy"])

@@ -10,9 +10,9 @@ def inner_points(control, count, interval):
     return torch.einsum("mk,btkc->btmc", basis, control)
 
 def main_bif(gpar):
-    """生成顺序父指针 (n + 1,) → (c1, c2) 主分叉的两个子分支位置；无分叉 → (-1, -1)。"""
+    """Generation order parent pointer (n + 1,) → (c1, c2) main fork's two child branch positions; no fork → (-1, -1)."""
     gpar = np.asarray(gpar, np.int64); n1 = len(gpar); size = np.ones(n1, np.int64); size[0] = 0
-    for j in range(n1 - 1, 0, -1):                                                   # 广度优先：子在父之后
+    for j in range(n1 - 1, 0, -1):                                                   # Breadth-first: child after parent
         if gpar[j] > 0:
             size[gpar[j]] += size[j]
     kids = [[] for _ in range(n1)]
@@ -31,7 +31,7 @@ def main_bif(gpar):
 
 
 def attrs_geom(Pl, sb, br, isroot, c12):
-    """Pl (B, T, 4, 3) 根坐标系控制点，sb (B, T)，br / isroot (B, T) bool，c12 (B, 2) long（-1 = 无）→ dict 名 → (B,)。"""
+    """Pl (B, T, 4, 3) root coordinate system control points, sb (B, T), br / isroot (B, T) bool, c12 (B, 2) long (-1 = none) → dict name → (B,)."""
     f = br.to(Pl.dtype); X = inner_points(Pl, NPTS, (0.0, 1.0))                  # (B, T, m, 3)
     seg = torch.linalg.vector_norm(X[:, :, 1:] - X[:, :, :-1], dim=-1) * f[..., None]  # (B, T, m − 1)
     Lb = seg.sum(-1); length = Lb.sum(1)
@@ -50,7 +50,7 @@ def attrs_geom(Pl, sb, br, isroot, c12):
     return dict(size=size, rootr=rootr, length=length, tort=tort, angle=ang)
 
 def attribute_step(dec, b, x0, em, names, gamma, cap=0.5):
-    """x0 (B, T, D) 标准化 → 属性引导后的 x0（同形状）。b 带 e4_tgt (B, k) 原值目标、e4_sd (B, k)、e4_c (B, 2)。"""
+    """x0 (B, T, D) normalized → attribute-guided x0 (same shape). b with e4_tgt (B, k) original target, e4_sd (B, k), e4_c (B, 2)."""
     k = len(names); tgt = b["e4_tgt"].double(); sd = b["e4_sd"].double(); ok = torch.isfinite(tgt)
     if not bool(ok.any()):
         return x0

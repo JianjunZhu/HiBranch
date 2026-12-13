@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""§82.42.49 不量化版几何层：geo_bitstream.honest_geometry 原样执行（头部、拓扑、补边、位姿、体素网格照旧走真实码流并全字段核对），
-只把「几何潜码取整后解码」换成「连续潜码 y（fp32）直接解码」：out = codec.decode(y, g = 0, …)。
-数学上 decode(yq, g) = head(embed + from_pb(yq · exp(−g)))，不取整时 yq · exp(−g) = y，增益不再起作用——所以不量化版解码只需要 y 的 24 × 分支数个 fp32；
-增益符号（每分支 1 个整数）在不量化版里是冗余的，参数个数仍按预登记口径把它计在几何层里（25 × 分支数），另报不计它的数。
-用法：import nq_geo; nq_geo.install()（之后 encode_shape.codec_tree(..., geo=...) 得到的就是不量化几何）。info 里另记 mae_nq（系数级误差，管半径单位）与 _y（连续潜码）。
-Transformer fast path 关（mixed_codec 的缺省，另在此显式关）。"""
+"""§82.42.49 Unquantized geometry layer: geo_bitstream.honest_geometry executes literally (head, topology, edge filling, pose, voxel grid follow real bitstream with full field validation),
+Replace "decode geometry latent code after rounding" with "directly decode continuous latent code y (fp32)": out = codec.decode(y, g = 0, ...).
+mathematically, decode(yq, g) = head(embed + from_pb(yq · exp(−g))), without quantization, yq · exp(−g) = y, gain no longer takes effect — thus, the non-quantized decode requires only y's 24 × branch count in fp32;
+Gain symbol (one integer per branch) is redundant in the non-quantified version; parameter count is still counted in the geometry layer according to the pre-registered protocol (25 × branch number), and the number excluding it is separately reported.
+Usage: import nq_geo; nq_geo.install() (after encode_shape.codec_tree(..., geo=...) yields unquantized geometry). Note mae_nq (coefficient-level error, in radius units) and _y (continuous latent code) in info.
+Transformer fast path disabled (mixed_codec default, explicitly disabled here)."""
 import sys
 from pathlib import Path
 
@@ -18,7 +18,7 @@ import geo_bitstream as GB  # noqa: E402
 
 _honest, _cv = GB.honest_geometry, GB.codec_variants
 INSTALLED = False
-LAST_Y = {}                                              # uid → 连续潜码 y（fp32，(分支数, 24)）；调用方取走后自行清理
+LAST_Y = {}                                              # uid → continuous latent code y (fp32, (branch_count, 24)); caller retains and cleans up afterward
 
 
 def nq_geometry(codec, stats, cfg, P64, r, dev):

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""E3 × IF-Net 推理（EXPERIMENT_LOG E3-IF-Net 预登记节）：E3 残缺输入的 128³ 网格（ifn_data.py inputs）→ 官方 ShapeNetPoints 前向
-（官方 forward 原样调用，按块喂查询点）→ 在原例裁剪框的**每个体素中心**查询 → logit > 0（= 官方阈值 0.5）→ 掩膜。
-确定性方法，K = 1（文件名 k0）。输出 outputs/e3/runs/<split>/<arm>/masks/<cid>_k0.npz（bits / shape，与其余臂同格式）与 rows_s<shard>.jsonl。
-解释器 nnunet_v4；CUDA_VISIBLE_DEVICES 由调用方设。
+"""E3 × IF-Net inference (EXPERIMENT_LOG E3-IF-Net pre-registration node): E3 missing input 128³ grid (ifn_data.py inputs) → official ShapeNetPoints forward
+(Official forward calls original, query points by block → query at center of each voxel within original case bounding box → logit > 0 (= official threshold 0.5) → mask.
+Deterministic method, K = 1 (filename k0). Output outputs/e3/runs/<split>/<arm>/masks/<cid>_k0.npz (bits / shape, same format as other arms) and rows_s<shard>.jsonl.
+Interpreter nnunet_v4; CUDA_VISIBLE_DEVICES set by caller.
 """
 import argparse, json, os, sys, time
 from pathlib import Path
@@ -46,7 +46,7 @@ def main():
     cids = cids[a.shard::a.nshard]
     if a.reverse:
         cids = cids[::-1]
-    meta = dict(ckpt=a.ckpt, ckpt_sha256=IC.sha256(a.ckpt), epoch=int(c["epoch"]), threshold="logit > 0 (p > 0.5)", query="裁剪框全部体素中心", K=1)
+    meta = dict(ckpt=a.ckpt, ckpt_sha256=IC.sha256(a.ckpt), epoch=int(c["epoch"]), threshold="logit > 0 (p > 0.5)", query="center of all voxels within clipping box", K=1)
     (O / f"meta_s{a.shard}.json").write_text(json.dumps(meta, indent=1, ensure_ascii=False))
     with open(O / f"rows_s{a.shard}.jsonl", "a") as fh:
         for cid in cids:

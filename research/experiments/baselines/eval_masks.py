@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""§82.41 统一评估：任何一臂的重建掩膜 → 六项指标 + 解耦拓扑指标，各臂同一口径。
+"""§82.41 Unified Assessment: Reconstruction mask for any arm → six metrics + decoupled topology metric, same protocol across all arms.
 
-一臂的目录（--arm-dir）约定：
-  masks/<uid>.npz   bits = np.packbits(重建掩膜.ravel())，shape = 掩膜形状（与库中预处理后掩膜同形状、同 C 序）
-  bytes.jsonl       每行 {uid, bytes, ok, …}：真实码流 / 文件字节，ok = 解码核对通过
-输出 metrics.jsonl，每行：
-  六项（与项目主口径逐位相同：参照 = 库中预处理掩膜及其 Lee 骨架，metrics_full.score_full）；
-  解耦拓扑指标：TD_k / BD_k / clDice_k（参照骨架改用 kimimaro TEASAR，与编码器用的 Lee 骨架无关）；
-  β0 / β1 / β2 及其与参照之差（β0：前景 26 连通分量数；β2：封闭空腔数（背景 6 连通、不触边界）；β1 = β0 + β2 − χ）。
-kimimaro 骨架与其分支解析缓存在 --cache（不写库目录）。须在 conda 环境 baselines 中运行（kimimaro、cc3d）。
+Directory convention for one arm (--arm-dir):
+  masks/<uid>.npz   bits = np.packbits(mask.ravel()), shape = mask.shape. Match the preprocessed bank mask shape and C order
+  bytes.jsonl       each line {uid, bytes, ok, ...}: real bitstream / file bytes, ok = decoding verification passed
+output metrics.jsonl, one per line:
+  Six (matching project main protocol bit by bit: reference = mask from bank after preprocessing and Lee skeleton, metrics_full.score_full);
+  Decoupled topological metrics: TD_k / BD_k / clDice_k (refer to kimimaro TEASAR skeleton, independent of Lee skeleton used in encoder);
+  β0 / β1 / β2 and their differences from the reference (β0: number of foreground 26-connected components; β2: number of closed cavities (background 6-connected, not touching boundary); β1 = β0 + β2 − χ).
+Parse kimimaro skeleton and its branches from --cache (without specifying bank directory). Must be run in conda environment baselines (kimimaro, cc3d).
 
-§82.42.39 第 1 条（2026-10-10）：--no-inner-kc = 「全程不做连通域处理」口径。缺省（不给该开关）行为与输出逐键不变。
-  给了开关：metrics.jsonl 里的 TD / BD / precision / recall / TD_k / BD_k 改为对**原始预测**直接算（不再先做 keep_components），
-  每行带 inner_kc = false；Dice / clDice / clDice_k / β 本来就用原始预测，不变。同一遍计算里把原口径（评估内部先做 KC）的
-  同一行另写到 --innerkc-out（缺省 <臂>/metrics_innerkc.jsonl，每行带 inner_kc = true），备查。
+§82.42.39 Item 1 (2026-10-10): --no-inner-kc = "no inner-kc domain connectivity processing" protocol. Default (omitting this switch) behavior is unchanged output per key.
+  Switch: calculate TD / BD / precision / recall / TD_k / BD_k directly on the original predictions, without first applying keep_components,
+  Each line carries inner_kc = false; Dice / clDice / clDice_k / β originally use raw predictions, unchanged. Within the same pass, compute KC for original protocol (evaluation) first
+  Write another line to --innerkc-out (default <arm>/metrics_innerkc.jsonl, each line with inner_kc = true), for reference.
 """
 import argparse, json, os, sys, time
 from multiprocessing import Pool
@@ -28,14 +28,14 @@ from metrics_full import reference_full, score_full                        # noq
 from atm_metrics import skeleton_parsing, tree_parsing                     # noqa: E402
 
 K6 = ("DSC", "clDice", "TD", "BD", "precision", "recall")
-TEASAR = dict(scale=1.5, const=1.0, pdrf_scale=100000, pdrf_exponent=4)     # 物理单位 mm；运行前定死（§82.41）
+TEASAR = dict(scale=1.5, const=1.0, pdrf_scale=100000, pdrf_exponent=4)     # physical unit mm; fixed before runtime (§82.41)
 CACHE = None
-NO_INNER_KC = False                                                         # --no-inner-kc；缺省 False = 原口径
-KCDEP = ("TD", "BD", "precision", "recall")                                 # score_full 里先对预测做 keep_components 再算的四项
+NO_INNER_KC = False                                                         # --no-inner-kc; default False = original protocol
+KCDEP = ("TD", "BD", "precision", "recall")                                 # in score_full, keep_components is applied to the predictions before the four terms are calculated
 
 
 def lee_skeleton(uid, mk):
-    """参照的 Lee 骨架：只读库里已有的缓存（项目主口径）；没有则现算、不写库。"""
+    """Reference Lee skeleton: read cached data from existing bank (project protocol); if not available, recalculate, do not write to bank."""
     p = BANK / f"{uid}.refskel.npz"
     if p.is_file():
         return np.unpackbits(np.load(p)["bits"])[: mk.size].reshape(mk.shape).astype(bool)
@@ -44,7 +44,7 @@ def lee_skeleton(uid, mk):
 
 
 def kimi_reference(uid, mk, sp):
-    """kimimaro（TEASAR）骨架体素化 + ATM 分支解析（同 metrics_full.reference_full 的做法），缓存到 CACHE。"""
+    """kimimaro (TEASAR) skeleton voxelization + ATM branch parsing (same as metrics_full.reference_full), cached to CACHE."""
     f = CACHE / f"{uid}.kimi.npz"
     if f.is_file():
         z = np.load(f); sk = np.unpackbits(z["bits"])[: mk.size].reshape(mk.shape).astype(bool); ids_on = z["ids"]
@@ -55,7 +55,7 @@ def kimi_reference(uid, mk, sp):
         sk = np.zeros(mk.shape, bool)
         for s in skels.values():
             v = np.round(s.vertices / np.asarray(sp)).astype(np.int64)
-            for a, b in s.edges:                                          # 边两端之间按体素直线补全，保证 26 连通
+            for a, b in s.edges:                                          # Complete edge ends with voxel straight line to ensure 26-connectivity
                 p, q = v[a], v[b]; n = int(np.abs(q - p).max()) + 1
                 for t in np.linspace(0.0, 1.0, n):
                     x = np.round(p + t * (q - p)).astype(np.int64)
@@ -98,7 +98,7 @@ def one(args):
         out.update({k: s[k] for k in K6})
         rk = kimi_reference(uid, L, sp); sk = score_full(P, rk, with_raw=NO_INNER_KC)
         out.update(TD_k=sk["TD"], BD_k=sk["BD"], clDice_k=sk["clDice"], n_branch_k=sk["n_branch_ref"])
-        if NO_INNER_KC:                                                       # 主键换成不做内部 KC 的值；原口径的值放 _innerkc，由 main 另写一行
+        if NO_INNER_KC:                                                       # primary key changed to value without internal KC; original protocol value placed in _innerkc, assigned by main in a separate line
             out["_innerkc"] = dict({k: s[k] for k in KCDEP}, TD_k=sk["TD"], BD_k=sk["BD"])
             out.update({k: s[k + "_raw"] for k in KCDEP}, TD_k=sk["TD_raw"], BD_k=sk["BD_raw"], inner_kc=False)
         bp, br = betti(P), betti(L)
@@ -114,11 +114,11 @@ def main():
     global CACHE
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--arm-dir", type=Path, required=True)
-    ap.add_argument("--uids-file", type=Path, default=None, help="缺省：masks/ 下全部")
+    ap.add_argument("--uids-file", type=Path, default=None, help="Default: masks/ below all")
     ap.add_argument("--cache", type=Path, default=ROOT / "outputs/baselines/refcache")
     ap.add_argument("--workers", type=int, default=16); ap.add_argument("--out", type=Path, default=None)
-    ap.add_argument("--no-inner-kc", action="store_true", help="全程不做连通域处理：TD / BD / precision / recall / TD_k / BD_k 对原始预测算（§82.42.39）")
-    ap.add_argument("--innerkc-out", type=Path, default=None, help="--no-inner-kc 时原口径的同一行另写到这里（缺省 <臂>/metrics_innerkc.jsonl）")
+    ap.add_argument("--no-inner-kc", action="store_true", help="No connected component processing throughout: TD / BD / precision / recall / TD_k / BD_k on original predictions (§82.42.39)")
+    ap.add_argument("--innerkc-out", type=Path, default=None, help="When --no-inner-kc is specified, write the original protocol’s same row here (default <arm>/metrics_innerkc.jsonl)")
     a = ap.parse_args()
     global NO_INNER_KC
     NO_INNER_KC = bool(a.no_inner_kc)
@@ -129,13 +129,13 @@ def main():
         want = {l.strip() for l in open(a.uids_file) if l.strip()}; uids = [u for u in uids if u in want]
     done = {json.loads(l)["uid"] for l in open(out) if "error" not in json.loads(l)} if out.exists() else set()
     todo = [u for u in uids if u not in done]
-    print(f"{a.arm_dir}：{len(uids)} 例，待算 {len(todo)}", flush=True)
+    print(f"{a.arm_dir}: {len(uids)} cases, pending {len(todo)}", flush=True)
     alt = (a.innerkc_out or (a.arm_dir / "metrics_innerkc.jsonl")) if NO_INNER_KC else None
     have = {json.loads(l)["uid"] for l in open(alt) if "error" not in json.loads(l)} if (alt and alt.exists()) else set()
     with Pool(a.workers) as pool, open(out, "a") as fh:
         for r in pool.imap_unordered(one, [(u, a.arm_dir) for u in todo]):
             ik = r.pop("_innerkc", None)
-            if ik is not None and r["uid"] not in have:                       # 原口径的同一行（已有的不重复写）
+            if ik is not None and r["uid"] not in have:                       # Original protocol's same row (existing ones not duplicated)
                 with open(alt, "a") as fa:
                     fa.write(json.dumps(dict(r, **ik, inner_kc=True)) + "\n")
             fh.write(json.dumps(r) + "\n"); fh.flush()

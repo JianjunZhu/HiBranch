@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""§82.42.69 追加：左右 / 深层的不对称（只用 Train：sel_ref 真实 vs G1.2 τ 0.5 / τ 1 拓扑 vs G4 选择阶段样本的几何）。
-- 拓扑层：① 主分叉（从根往下第一个「第二大子树 ≥ 该结点后代 10 %」的结点，气道即隆突）两大子树的分支数占比（大者 / 两者之和）；
-         ② 逐代不对称：各代、子树 ≥ 5 支且 ≥ 2 子的结点，最大子树占比（按树平均再取中位）；③ 按子树大小分档的同一量。
-- 几何层（G4 tau_s50 样本，几何 = G4 扩散；真实 = R12n-s 解码）：主分叉两大子树的中心线总长占比、外框体积占比。
-写 outputs/gen5/topo_asym_train.json。"""
+"""§82.42.69 Add: left-right / deep asymmetry (using Train: sel_ref real vs G1.2 τ 0.5 / τ 1 topology vs G4 selected stage sample geometry).
+- Topological layer: ① Main bifurcation (the first node from root where one of the two major subtrees has ≥10% of the descendants of the node; airway i.e. carina) ratio of branch counts between the two major subtrees (larger / sum);
+         ② Tier-wise asymmetry: for nodes with ≥5 branches and ≥2 children per generation/subtree, median of maximum subtree proportion (tree-averaged); ③ same measure stratified by subtree size tier.
+- Geometry layer (G4 tau_s50 sample, geometry = G4 diffusion; real = R12n-s decode): total central length ratio of the two main branch subtrees, outer boundary volume ratio.
+write outputs/gen5/topo_asym_train.json."""
 import glob, json, sys
 from pathlib import Path
 import numpy as np
@@ -70,7 +70,7 @@ def geo_share(par, C, own, tt):
             if mk.sum() >= 2:
                 P = C[mk][np.argsort(tt[mk])]; tot += float(np.linalg.norm(np.diff(P, axis=0), axis=1).sum())
         L.append(tot); P = C[m]; V.append(float(np.prod(np.ptp(P, 0) + 1.0)) if len(P) else 0.0)
-    return (max(L) / sum(L) if sum(L) > 0 else np.nan), (max(V) / sum(V) if sum(V) > 0 else np.nan)          # 两子树都没有锚点（解码缺失）记 NaN、另计数
+    return (max(L) / sum(L) if sum(L) > 0 else np.nan), (max(V) / sum(V) if sum(V) > 0 else np.nan)          # Record NaN and count separately when both subtrees lack anchors
 
 
 def agg(rows):
@@ -110,11 +110,11 @@ def main():
     for an, d in out.items():
         print(f"\n== {an}")
         for k in ("real", "G12_t0.5", "G12_t1"):
-            s = d[k]; print(f"  {k:9s} 主分叉大子树占比 p10/50/90 {s['main_share']}（主分叉所在代中位 {s['main_depth']:.0f}）")
-            print(f"            逐代最大子树占比 {s['bydepth']}")
-            print(f"            按子树大小 {s['bysize']}")
+            s = d[k]; print(f"  {k:9s} main fork subtree proportion p10/50/90 {s['main_share']}(Median generation of the main bifurcation {s['main_depth']:.0f})")
+            print(f"            Maximum subtree proportion per generation {s['bydepth']}")
+            print(f"            by subtree size {s['bysize']}")
         if "geo_main_share" in d:
-            print("  几何（主分叉两大子树）", d["geo_main_share"])
+            print("  Geometry (main fork into two subtrees)", d["geo_main_share"])
 
 
 if __name__ == "__main__":

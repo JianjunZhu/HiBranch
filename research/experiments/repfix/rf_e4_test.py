@@ -1,29 +1,29 @@
 #!/usr/bin/env python3
-"""修正表示 E4 的冻结 Test 一次（EXPERIMENT_LOG §82.42.201 第 2 项；用户 11-07 授权）：Test 闸门外壳。由 experiments/repfix/rf_e4.py 改写，
-冻结文件一律不改；方法、γ*、旋钮、臂、种子规则、读数口径全部沿用 configs/experiments/freeze_e4_repfix.json（Val 冻结），只把参照 / 条件集合换成 Test。
-用法：ARBOR_BANK=data/mixed_bank_v1_fix python rf_e4_test.py <子命令> [参数…]
-要求 configs/experiments/freeze_e4_repfix_test.json 已存在，且本文件 sha256 与其中记录一致（每个进程启动时核对）。
+"""Correct frozen Test once for E4 (EXPERIMENT_LOG §82.42.201, item 2; user 11-07 authorized): Test gate outer shell. Rewritten from experiments/repfix/rf_e4.py,
+Freeze file unchanged; methods, γ*, settings, arm, seed rules, reading protocol all inherited from configs/experiments/freeze_e4_repfix.json (Val frozen); only replace reference/condition set with Test.
+Usage: ARBOR_BANK=data/mixed_bank_v1_fix python rf_e4_test.py <subcommand> [parameters...]
+The config file configs/experiments/freeze_e4_repfix_test.json must exist and its SHA256 must match the one recorded in it (verified by each process at startup).
 
-Test 闸门（进程内补丁，不改源码）：
-  g0_common.by_anat("Test") 显式放行（allow_test=True）；g0_common.strata(an, "test") 由此可用（Test 各数据集计数）。
-  g5_sample.stage_of：s ∈ 300..315 → "test"（种子 seed_of("test", 300, i, m) = SEED_BASE["test"] + …，与 §89 修正链 Test s300 同规则）。
-  argparse：冻结脚本里 --stage 的 choices 含 "val" 时追加 "test"（只影响 sid 前缀 test_<解剖>_t1_<i> 与上面的种子 / 分层分支）。
-与 rf_e4.py 相同的替换：码库 outputs/gen4/bank_R12s_B4 → outputs/repfix/gen/bank_R12s_B4；e4_attr.OUT / STATS、e4_read.RD / stats / real_attrs、
-  e4_vt_rej.OUT / RD → outputs/repfix/e4（σ 仍为 Train 池，attr_stats.json / vt/mattr_stats.json 不变）。
-子命令：
-  e4_chain <原参数>         冻结 e4_chain.main()；断言 --stage test、--s 300、--topo-dir outputs/repfix/gen/test/topo/s300、TA03′ / 位姿′、输出在 outputs/repfix/e4/test 下。
-  e4_read <原参数>          冻结 e4_read.main()（control / compose；--real-set test 读 attrs_real_test.json）。
-  attr_real                 码层真实属性（Test，4 主解剖）→ outputs/repfix/e4/attrs_real_test.json。
-                            --source rep：由修正视图的 os2s2 旁路按 g4_bank.build_one 同一算式现算 z、s_b（float32，同码库 tok 前 13 维；属性只用这 13 维），
-                                          Test 码库（需表面码）尚未汇编时用；--source bank：读 outputs/repfix/gen/bank_R12s_B4/Test（e4_attr._real_one 原样）。
-                            --check：两种来源逐例逐属性完全相等的核对（不写目标）。
-  attr_targets              码层目标：同 e4_attr cmd_targets 的 val 分支（pair_slots 按数据集分层配对），集合换 Test → targets_test.json / targets_test_src.json。
-  mreal                     掩膜层真实属性（冻结 CMP 测量，e4_vt_rej.mask_attrs）→ vt/mattrs_real_test.json；目标 vt/mtargets_test.json（配对 = targets_test_src.json）。
-  vt_control <同 e4_vt_rej control 参数>   e4_vt_rej.cmd_control 的 Test 版（只把 mode / 样本位集合换成 test；control_table / reject / arm_attrs 原函数）。
-  vt_copy <同 e4_vt_rej copy 参数>         e4_vt_rej.cmd_copy 原样。
-  cross --dirs 名=目录 …    码层穿插（e4_read.crossing 原函数）；Test 真实参照取 attr_real 同源 token（--source rep|bank）→ read/cross_real_test.json、cross_<名>.json。
-  bank                      Test 码库汇编：g4_bank.build_one 原函数（关 G1 符号库核对，同 g4_bank_nog1），表面码取重建 Test 链的 R12s_B4 (c) 码
-                            （outputs/repfix/recon_full/Test/arms），几何旁存逐位核对、n_geo 与运行记录核对 → outputs/repfix/gen/bank_R12s_B4/Test。
+Test Gate (process-level patch, no source code modification):
+  g0_common.by_anat("Test"); explicit release (allow_test=True); g0_common.strata(an, "test") thus available (Test dataset counts).
+  g5_sample.stage_of: s ∈ 300..315 → "test" (seed_of("test", 300, i, m) = SEED_BASE["test"] + ..., follows the same rule as §89 correction chain Test s300).
+  argparse: when "--stage" choices in the freeze script contain "val", append "test" (only affects sid prefix test_<anatomy>_t1_<i> and the seed/layer branch above it).
+Replace as in rf_e4.py: code bank outputs/gen4/bank_R12s_B4 → outputs/repfix/gen/bank_R12s_B4; e4_attr.OUT / STATS, e4_read.RD / stats / real_attrs,
+  e4_vt_rej.OUT / RD → outputs/repfix/e4 (σ remains Train pool, attr_stats.json / vt/mattr_stats.json unchanged).
+Subcommands:
+  e4_chain <original parameters> freeze e4_chain.main(); assert --stage test --s 300 --topo-dir outputs/repfix/gen/test/topo/s300 TA03' pose' output in outputs/repfix/e4/test.
+  e4_read <original parameters> freeze e4_read.main() (control / compose; --real-set test read attrs_real_test.json).
+  attr_real                 code level real attributes (Test, 4 main anatomy) → outputs/repfix/e4/attrs_real_test.json.
+                            --source rep: computed z, s_b (float32, first 13 dims of tok code bank) via g4_bank.build_one from os2s2 sidecar view,
+                                          Test code bank (requires surface code) used before assembly; --source bank: read outputs/repfix/gen/bank_R12s_B4/Test (e4_attr._real_one unchanged).
+                            --check: complete equality per case and per attribute between two sources (no target specified).
+  attr_targets              code level targets: same as e4_attr cmd_targets' val branch (pair_slots paired by dataset level), set swap Test → targets_test.json / targets_test_src.json.
+  mreal                     mask layer real attributes (freeze CMP measurement, e4_vt_rej.mask_attrs) → vt/mattrs_real_test.json; target vt/mtargets_test.json (pair = targets_test_src.json).
+  vt_control <same as e4_vt_rej control parameters> e4_vt_rej.cmd_control's test version (only replace mode / sample with test; keep original functions for control_table / reject / arm_attrs).
+  vt_copy <same as e4_vt_rej copy parameters>         e4_vt_rej.cmd_copy original.
+  cross --dirs name=directory ... code level crossing (e4_read.crossing original function); Test real reference take attr_real same-source token (--source rep)|bank) → read/cross_real_test.json, cross_<name>.json.
+  bank                      Test surface code assembly: g4_bank.build_one original function (disable G1 symbol bank verification, same as g4_bank_nog1), surface code taken from reconstructed Test chain R12s_B4 (c)
+                            (outputs/repfix/recon_full/Test/arms), geometry offload bit-by-bit verification, n_geo and run log verification → outputs/repfix/gen/bank_R12s_B4/Test.
 """
 import argparse, hashlib, json, os, sys, time
 from pathlib import Path
@@ -31,14 +31,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]; NEW = ROOT / "outputs/repfix/e4"; GEN = ROOT / "outputs/repfix/gen"
 FZ = ROOT / "configs/experiments/freeze_e4_repfix_test.json"
 sys.path.insert(0, str(ROOT / "experiments/repr"))
-assert os.environ.get("ARBOR_BANK", "").rstrip("/").endswith("_fix"), "ARBOR_BANK 须指向修正视图"
-assert FZ.exists(), "Test 闸门：冻结记录 freeze_e4_repfix_test.json 不存在，不得读 Test"
+assert os.environ.get("ARBOR_BANK", "").rstrip("/").endswith("_fix"), "ARBOR_BANK must point to the corrected bank view"
+assert FZ.exists(), "Test gate: freeze_e4_repfix_test.json record does not exist, cannot read Test"
 _me = "experiments/repfix/rf_e4_test.py"
-assert hashlib.sha256((ROOT / _me).read_bytes()).hexdigest() == json.loads(FZ.read_text())["sha256"][_me], "rf_e4_test.py 与冻结记录不一致"
+assert hashlib.sha256((ROOT / _me).read_bytes()).hexdigest() == json.loads(FZ.read_text())["sha256"][_me], "rf_e4_test.py inconsistent with frozen record"
 MAIN = ["airway", "pulmonary", "coronary", "liver"]
 S_TEST = 300; TOPO = "outputs/repfix/gen/test/topo/s300"
 
-# ---------------------------------------------------------------- argparse：--stage 放行 test
+# argparse: --stage release test
 import argparse as _ap                                                 # noqa: E402
 _add = _ap.ArgumentParser.add_argument
 
@@ -54,9 +54,9 @@ _ap.ArgumentParser.add_argument = _add_argument
 target = sys.argv.pop(1)
 TARGETS = ("e4_chain", "e4_read", "attr_real", "attr_targets", "mreal", "vt_control", "vt_copy", "cross", "bank")
 assert target in TARGETS, target
-if target == "e4_chain":                                               # GPU 绑卡：g5_sample 的 import 链在 import torch 之前按 --gpu 设卡
+if target == "e4_chain":                                               # GPU binding: g5_sample's import chain binds to --gpu before importing torch
     g = sys.argv[sys.argv.index("--gpu") + 1]
-    assert os.environ.get("CUDA_VISIBLE_DEVICES") == g, f"CUDA_VISIBLE_DEVICES={os.environ.get('CUDA_VISIBLE_DEVICES')} 与 --gpu {g} 不一致"
+    assert os.environ.get("CUDA_VISIBLE_DEVICES") == g, f"CUDA_VISIBLE_DEVICES={os.environ.get('CUDA_VISIBLE_DEVICES')} with --gpu {g} mismatch"
 
 
     def val(k):
@@ -73,7 +73,7 @@ if target == "e4_chain":                                               # GPU 绑
     for k in ("--from", "--out"):
         v = val(k)
         assert v is None or v.startswith("outputs/repfix/e4/test/"), (k, v)
-    import g5_sample                                                   # noqa: F401,E402（先完成绑卡）
+    import g5_sample                                                   # # noqa: F401,E402 (complete card binding first)
 
 import g0_common as G0                                                 # noqa: E402
 _by_anat = G0.by_anat
@@ -97,7 +97,7 @@ def load_tree(path):
     p = str(path) if str(path).startswith("/") else str(ROOT / path)
     if p.startswith(OLDB):
         p = p.replace(OLDB, NEWB, 1)
-    assert not p.startswith(str(ROOT / "outputs/gen4")), f"修正链不读原码库：{path}"
+    assert not p.startswith(str(ROOT / "outputs/gen4")), f"The corrected pipeline cannot read the original code bank: {path}"
     assert p.startswith(NEWB) and Path(p).exists(), p
     return _load_tree(p)
 
@@ -112,7 +112,7 @@ rep = dict(ARBOR_BANK=os.environ["ARBOR_BANK"], bank=NEWB, e4_attr_OUT=str(EA.OU
 
 
 def test_uids():
-    """{解剖: [Test uid…]}（splits_v2 顺序；4 主解剖）。"""
+    """{anatomy: [Test uid...]} (splits_v2 order; 4 main anatomy)."""
     T = G0.by_anat("Test", allow_test=True)
     return {an: list(T[an]) for an in MAIN}
 
@@ -121,14 +121,14 @@ def _sha(p):
     return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 
 
-# ---------------------------------------------------------------- 码层真实属性
+# Code level real attributes
 def tok_from_rep(u):
-    """= g4_bank.build_one 的几何部分（同一算式、同一 float32 取整）：→ (tok (n + 1, 13) float32，gpar, n)。表面码 u 不参与属性，不需要。"""
+    """= g4_bank.build_one's geometry part (same formula, same float32 rounding): → (tok (n + 1, 13) float32, gpar, n). surface code u does not participate in attributes, not needed."""
     r = GB.load_rep(u, "os2s2"); n = int(r["n_branch"]); par = np.asarray(r["parent_idx"])[:n].astype(np.int64)
     curve = np.asarray(r["curve"], np.float64)[:n]; assert curve.shape == (n, 12), curve.shape
     sb = GB.NC.s_b_of(r).astype(np.float32).astype(np.float64); an = r["anatomy"]
     z, D, n_geo = GB.RN.encode(curve, par, sb, an, GB.VARIANT)
-    assert np.array_equal(D, GB.RN.decode(z, par, sb, an, GB.VARIANT)), "编码端与解码端还原不一致"
+    assert np.array_equal(D, GB.RN.decode(z, par, sb, an, GB.VARIANT)), "Encoding end and decoding end reconstruction inconsistency"
     g = GB.C1.stream_to_gen(par); order = g["order"]
     tok = np.zeros((n + 1, GB.ZD + 1), np.float32)
     tok[1:, :GB.ZD] = z[order]; tok[1:, GB.ZD] = np.log(sb[order]).astype(np.float32)
@@ -169,18 +169,18 @@ def cmd_attr_real(argv):
         diff = [(an, u, k, ref["attrs"][an][u][k], v) for an in out for u, r in out[an].items() for k, v in r.items()
                 if not (ref["attrs"][an][u][k] == v or (isinstance(v, float) and np.isnan(v) and np.isnan(ref["attrs"][an][u][k])))]
         rpt = dict(time=time.strftime("%F %T"), ref_source=ref.get("source"), check_source=a.source, n=sum(len(v) for v in out.values()), bad=bad, n_diff=len(diff), diff=diff[:50])
-        (NEW / "read/attrs_real_test_check.json").write_text(json.dumps(rpt, indent=1, ensure_ascii=False)); print("核对", rpt["n"], "例；不等", len(diff), "；失败", len(bad))
+        (NEW / "read/attrs_real_test_check.json").write_text(json.dumps(rpt, indent=1, ensure_ascii=False)); print("Verify", rpt["n"], "Example; unequal", len(diff), "; failure", len(bad))
         assert not diff and not bad
         return
-    f = NEW / "attrs_real_test.json"; assert not f.exists(), f"{f} 已存在（Test 只读一次）"
+    f = NEW / "attrs_real_test.json"; assert not f.exists(), f"{f} Already exists (Test read once)"
     f.write_text(json.dumps(dict(set="test", split="Test", source=a.source, time=time.strftime("%F %T"), script_sha256=_sha(EA.__file__), gate_sha256=_sha(ROOT / _me),
                                  bad=bad, attrs=out), indent=0))
-    print("test", {an: len(v) for an, v in out.items()}, "失败", len(bad), bad[:3])
-    assert not bad, "真实属性有失败（配对会错位）"
+    print("test", {an: len(v) for an, v in out.items()}, "failure", len(bad), bad[:3])
+    assert not bad, "Real attributes have failure (pairing misalignment)"
 
 
 def cmd_attr_targets(argv):
-    """= e4_attr.cmd_targets 的 val 分支，集合换 Test（sid 前缀 test、分层 strata(an, 'test')）。"""
+    """= e4_attr.cmd_targets' val branch, set union Test (sid prefix test, strata(an, 'test'))."""
     R = json.loads((NEW / "attrs_real_test.json").read_text())["attrs"]; tg = {}; src = {}
     for an in MAIN:
         for i, ds, u in EA.pair_slots(an, "test", list(R[an].keys())):
@@ -191,7 +191,7 @@ def cmd_attr_targets(argv):
     print("targets_test", len(tg), {an: sum(s.split("_")[1] == an for s in tg) for an in MAIN})
 
 
-# ---------------------------------------------------------------- 掩膜层
+# mask layer
 def _vr():
     import e4_vt_rej as VR
     VR.OUT = NEW / "vt"; VR.RD = VR.OUT / "read"
@@ -214,7 +214,7 @@ def cmd_mreal(argv):
     print("test", {an: (len(v), sum(r["ok"] for r in v.values())) for an, v in res.items()})
     src = json.loads((NEW / "targets_test_src.json").read_text()); flat = {u: r for d in res.values() for u, r in d.items()}
     tg = {sid: {n: flat[u][n] for n in VR.ATTRS} for sid, u in src.items()}
-    (VR.OUT / "mtargets_test.json").write_text(json.dumps(tg, indent=0)); print("mtargets_test", len(tg), "目标非有限：", {n: sum(not np.isfinite(t[n]) for t in tg.values()) for n in VR.ATTRS})
+    (VR.OUT / "mtargets_test.json").write_text(json.dumps(tg, indent=0)); print("mtargets_test", len(tg), "Objective is not finite: ", {n: sum(not np.isfinite(t[n]) for t in tg.values()) for n in VR.ATTRS})
 
 
 def slots_test():
@@ -222,7 +222,7 @@ def slots_test():
 
 
 def cmd_vt_control(argv):
-    """= e4_vt_rej.cmd_control，只把 mode / 样本位集合换成 test（其余逐行相同，原函数 control_table / reject / arm_attrs）。"""
+    """= e4_vt_rej.cmd_control, only replace mode / sample set with test (all other lines remain identical, original function control_table / reject / arm_attrs)."""
     VR = _vr()
     ap = argparse.ArgumentParser(); ap.add_argument("--stage", default="test", choices=["test"]); ap.add_argument("--arms", nargs="*", default=[])
     ap.add_argument("--cands", nargs="*", default=[]); ap.add_argument("--K", default="2,4,8"); ap.add_argument("--tag", default="test"); a = ap.parse_args(argv)
@@ -241,7 +241,7 @@ def cmd_vt_control(argv):
             if not (ROOT / d).exists():
                 break
             C.append(VR.arm_attrs(d, S))
-        print(nm, "候选", len(C), [sum(r["ok"] for r in c.values()) for c in C], flush=True)
+        print(nm, "candidates", len(C), [sum(r["ok"] for r in c.values()) for c in C], flush=True)
         res[f"{nm}_cand_ok"] = dict(per_m=[sum(r["ok"] for r in c.values()) for c in C])
         for n in ATTRS:
             for K in map(int, a.K.split(",")):
@@ -254,8 +254,8 @@ def cmd_vt_control(argv):
     (RD / f"control_{a.tag}.json").write_text(json.dumps(dict(time=time.strftime("%F %T"), script_sha256=_sha(VR.__file__), gate_sha256=_sha(ROOT / _me), stage="test", arms=res),
                                                           indent=1, ensure_ascii=False))
     (RD / f"choice_{a.tag}.json").write_text(json.dumps(choices))
-    L = [f"# E4-VT 掩膜层控制读数 {a.tag}（stage test；目标 mtargets_test；σ = 池真实掩膜）", "",
-         "| 臂 | 属性 | 有效测量 | " + " | ".join(f"{an} ρ / 误差÷σ" for an in MAIN) + " | 未控属性 KS 均值（气 / 肺 / 冠 / 肝） |", "|---|---|---:|" + "---|" * 5]
+    L = [f"# E4-VT mask layer control reading {a.tag}(stage test; target mtargets_test; σ = (pool true mask)", "",
+         "| arm| attribute| Effective measurement| " + " | ".join(f"{an} ρ / error ÷ σ" for an in MAIN) + " | Uncontrolled attribute KS mean (airway / pulmonary / coronary / hepatic) |", "|---|---|---:|" + "---|" * 5]
     for nm, r in res.items():
         if "table" not in r:
             continue
@@ -267,7 +267,7 @@ def cmd_vt_control(argv):
     (RD / f"control_{a.tag}.md").write_text("\n".join(L) + "\n"); print("\n".join(L))
 
 
-# ---------------------------------------------------------------- 穿插
+# interpenetration
 def _cross_job(args):
     kind, key, an, src = args
     import e4_read as ER
@@ -286,7 +286,7 @@ def _cross_job(args):
 
 
 def cmd_cross(argv):
-    """= e4_read.cmd_cross 的 Test 版：真实参照换 Test（token 同 attr_real 的来源），生成臂同原式。"""
+    """= e4_read.cmd_cross's test version: real reference swapped to test (token from same source as attr_real), generate arm with original expression."""
     from multiprocessing import Pool
     import torch
     ap = argparse.ArgumentParser(); ap.add_argument("--dirs", nargs="*", default=[]); ap.add_argument("--workers", type=int, default=12)
@@ -310,7 +310,7 @@ def cmd_cross(argv):
         print(nm, {an: float(np.mean([100 * c / n for c, n in (v for v in dd.values() if not isinstance(v, str))])) for an, dd in d.items()})
 
 
-# ---------------------------------------------------------------- Test 码库
+# ---------------------------------------------------------------- Test code bank
 def cmd_bank(argv):
     from multiprocessing import Pool
     ap = argparse.ArgumentParser(); ap.add_argument("--code-root", default="outputs/repfix/recon_full/Test/arms"); ap.add_argument("--workers", type=int, default=16)
@@ -323,14 +323,14 @@ def cmd_bank(argv):
         res = pool.map(GB.build_one, jobs, chunksize=4)
     err = [r for r in res if "error" in r]; ok = [r for r in res if "error" not in r]
     rr = GB.load_runrec(str(ROOT / a.runrec)); ng_bad = [(r["uid"], r["n_geo"], rr[r["uid"]]) for r in ok if r["uid"] in rr and rr[r["uid"]] != r["n_geo"]]
-    man = dict(section="EXPERIMENT_LOG §82.42.201 E4 Test：Test 码库汇编（g4_bank.build_one 原函数，关 G1 符号库核对）", split="Test", arm="R12s_B4", code_root=a.code_root,
+    man = dict(section="EXPERIMENT_LOG §82.42.201 E4 Test: Test code bank assembly (g4_bank.build_one original function, G1 symbol bank verification disabled)", split="Test", arm="R12s_B4", code_root=a.code_root,
                n_requested=len(jobs), n_ok=len(ok), n_error=len(err), errors=err[:50], n_geo_side_checked=sum(bool(r.get("geo_side")) for r in ok),
                n_geo_checked=sum(r["uid"] in rr for r in ok), n_geo_mismatch=ng_bad[:50], runrec=a.runrec, anat=a.anat, sec=round(time.monotonic() - t0, 1),
                time=time.strftime("%F %T"), gate_sha256=_sha(ROOT / _me))
     (od / f"manifest_{time.strftime('%Y%m%d_%H%M%S')}.json").write_text(json.dumps(man, indent=1, ensure_ascii=False))
-    print(f"[bank Test] 成功 {len(ok)}，报错 {len(err)}；n_geo 核对 {man['n_geo_checked']}、不符 {len(ng_bad)}；旁存几何逐位 {man['n_geo_side_checked']}；{man['sec']}s", flush=True)
+    print(f"[bank Test] Success {len(ok)}, Error {len(err)}; n_geo verification {man['n_geo_checked']}, mismatch {len(ng_bad)}; Bitwise geometry sidecar checks {man['n_geo_side_checked']}; {man['sec']}s", flush=True)
     for r in err[:5]:
-        print("  报错", r["uid"], r["error"], flush=True)
+        print("  Error", r["uid"], r["error"], flush=True)
     assert not err and not ng_bad and man["n_geo_side_checked"] == len(ok)
 
 

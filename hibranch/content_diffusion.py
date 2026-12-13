@@ -66,7 +66,7 @@ class Cfg:
 
 
 def sincos(x, n, base=5000.0):
-    """整数量 → 2n 维正弦特征（频率 1 … 1/base）。"""
+    """Integer → 2n-dimensional sine features (frequencies 1 ... 1/base)."""
     f = torch.exp(
         -math.log(base)
         * torch.arange(n, device=x.device, dtype=torch.float32)
@@ -77,7 +77,7 @@ def sincos(x, n, base=5000.0):
 
 
 def fourier(x, nf):
-    """实数量 → [x, sin(2^f x), cos(2^f x)]，f = 0..nf−1。"""
+    """Real values → [x, sin(2^f x), cos(2^f x)], f = 0..nf−1."""
     x = x.float().clamp(-Z_CLIP, Z_CLIP)
     out = [x[..., None]]
     for f in range(nf):
@@ -213,7 +213,7 @@ class G1(nn.Module):
 
 
 def bfs_order(par):
-    """→ 码流编号的数组，按生成顺序排列（根按编号升序；逐层；层内按父分支顺序、再按兄弟序）。"""
+    """array of bitstream indices ordered by generation order (root sorted by ascending index; level by level; within level, by parent branch order, then by sibling order)."""
     par = np.asarray(par, np.int64)
     nb = len(par)
     kids = [[] for _ in range(nb)]
@@ -224,14 +224,14 @@ def bfs_order(par):
     while i < len(order):
         order += kids[order[i]]
         i += 1
-    assert len(order) == nb, "父指针里有环或悬空"
+    assert len(order) == nb, "Cycle or dangling reference in parent indices"
     return np.asarray(order, np.int64)
 
 
 def stream_to_gen(par, k=None, yq=None):
-    """码流编号的 (par, k, yq) → 生成顺序的数组（长度 nb + 1，位置 0 = 超根）。
-    gpar：父分支的生成位置（根的父 = 0）；nchild：子分支数（位置 0 = 根数）；depth：超根 0、根 1、…；sib：兄弟序（根 = 第几个根）；
-    rootid：所属的根是第几个根；order：生成位置 i ≥ 1 对应的码流编号 order[i − 1]。"""
+    """bitstream index (par, k, yq) → ordered array (length nb + 1, position 0 = root).
+    gpar: generation position of the parent branch (parent of root = 0); nchild: number of child branches (position 0 = root count); depth: 0 for supra-root, 1 for root, ...; sib: sibling order (root = which root);
+    rootid: the index of the parent root; order: the bitstream index corresponding to generation position i ≥ 1, order[i − 1]."""
     par = np.asarray(par, np.int64)
     nb = len(par)
     order = bfs_order(par)
@@ -266,11 +266,11 @@ def stream_to_gen(par, k=None, yq=None):
 
 
 def gen_to_stream(nchild):
-    """生成顺序的子分支数（位置 0 = 根数）→ (码流编号的 par, sidx)；sidx[i] = 生成位置 i ≥ 1 的码流编号（sidx[0] = −1）。
-    编号规则与 geo_bitstream.topo_decode 相同：栈空时新开一个根；弹出 b 时其子分支取连续编号、按升序入栈。"""
+    """Number of child branches in generation order (position 0 = root) → (bitstream index par, sidx); sidx[i] = bitstream index at generation position i ≥ 1 (sidx[0] = -1).
+    Branch numbering rule identical to geo_bitstream.topo_decode: when stack is empty, create a new root; when popping b, its child branches take consecutive numbers and are pushed onto stack in ascending order."""
     nchild = np.asarray(nchild, np.int64)
     nb = len(nchild) - 1
-    assert int(nchild.sum()) == nb, "子分支数之和必须等于分支数（广度优先队列恰好排空）"
+    assert int(nchild.sum()) == nb, "The sum of child branch counts must equal the total branch count (the breadth-first queue is exactly emptied)"
     start = 1 + np.concatenate([[0], np.cumsum(nchild)[:-1]])
     sidx = np.full(nb + 1, -1, np.int64)
     par = np.full(nb, -1, np.int64)
@@ -328,7 +328,7 @@ def addr_matrix(par):
 
 
 def addr_gen(par):
-    """码流编号的父指针 → 生成顺序的地址矩阵 (nb + 1, 6) float32。"""
+    """bitstream index parent pointer → address matrix ordered by generation (nb + 1, 6) float32."""
     par = np.asarray(par, np.int64)
     nb = len(par)
     A = addr_matrix(par)[:, :6]
@@ -340,13 +340,13 @@ def addr_gen(par):
 
 
 def addr_from_nchild(nchild):
-    """生成顺序的子分支数（位置 0 = 根数）→ 地址矩阵（与 addr_gen 相同）。"""
+    """Number of child branches in generation order (position 0 = root count) → address matrix (same as addr_gen)."""
     par, _ = gen_to_stream(np.asarray(nchild, np.int64))
     return addr_gen(par)
 
 
 def feats10(A):
-    """A (..., 6) torch → (..., 10)：与 MixedCodec.embed 相同的 10 个量。"""
+    """A (..., 6) torch → (..., 10): same 10 quantities as MixedCodec.embed."""
     import torch
 
     d, s, ar, sz, i, n = [A[..., k] for k in range(6)]
@@ -410,7 +410,7 @@ class Geo(G1):
         self._se_x = self._f10 = self._an = self._cur = None
 
     def set_topology(self, nchild, an, ds, addr=None):
-        """nchild (B, T)：生成顺序的子分支数（位置 0 = 根数，补齐处 0）。算出每个位置的拓扑编码与地址特征并存起来，供随后的 forward / sample 用。"""
+        """nchild(B, T): number of child branches in generation order (position 0 = root count, padded with 0). Compute and store topological encoding and address features for each position for subsequent forward/sample usage."""
         c = self.cfg
         B, T = nchild.shape
         dev = nchild.device
@@ -465,7 +465,7 @@ class Geo(G1):
 
 
 class Sched:
-    """余弦噪声表。下标 t = 0..T（t = 0 即无噪：ᾱ_0 = 1）；全部 float64，放在 dev 上。"""
+    """Cosine noise table. subscript t = 0..T (t = 0 means no noise: α_0 = 1); all float64, placed on dev."""
 
     def __init__(self, dev, T=TD, s=0.008):
         x = np.arange(T + 1, dtype=np.float64) / T
@@ -575,8 +575,8 @@ class Denoiser(Geo):
 
 
 def frame0(t):
-    """= tree_codec._frame0（torch，可成批）。t (..., 3) 根弦方向（不必单位长）→ (Fr (..., 3, 3)，行 = [t̂, u, t̂ × u]；
-    sw (...) bool：|t̂·e_z| > 0.9 时参考轴由 e_z 换成 e_x（切换标志，§1.2 的条件之一）)。切换处不连续，这是约定本身的性质。"""
+    """= tree_codec._frame0(torch, batchable).t (..., 3) root string direction (not necessarily unit length) → (Fr (..., 3, 3), row = [t̂, u, t̂ × u]);
+    sw (...) bool: |t̂·e_z| At 0.9, the reference axis is changed from e_z to e_x (switch flag, one of the conditions in §1.2). The discontinuity at the switch is a property of the convention itself."""
     tn = t / torch.linalg.vector_norm(t, dim=-1, keepdim=True).clamp_min(1e-09)
     sw = tn[..., 2].abs() > 0.9
     ez = torch.zeros_like(tn)
@@ -589,7 +589,7 @@ def frame0(t):
 
 
 def gen_depth(gpar, br):
-    """(B, T) 生成顺序父指针 → 深度（超根 0、根 1；补齐处 0）。指针跳跃，与 g1_common.stream_to_gen 的 depth 相同。"""
+    """(B, T) generation order parent pointer → depth (super-root 0, root 1; padded position 0). pointer jump, same as g1_common.stream_to_gen's depth."""
     d = br.long()
     A = gpar
     for _ in range(max(1, math.ceil(math.log2(max(gpar.shape[1], 2))))):
@@ -639,7 +639,7 @@ class R12Decoder(nn.Module):
         )
 
     def raw(self, x, clamp=True, dtype=torch.float64):
-        """标准化 x (…, D) → (z (…, 12), log s_b (…), u (…, k))，原值（= TokCodec.inv；clamp 时先截到 ±clip，同 g4_diff.ddim）。"""
+        """Standardize x (..., D) → (z (..., 12), log s_b (...), u (..., k)), original value (= TokCodec.inv; clamp first to ±clip, same as g4_diff.ddim)."""
         x = x.to(dtype)
         if clamp and self.clip is not None:
             c = self.clip.to(dtype)
@@ -651,10 +651,10 @@ class R12Decoder(nn.Module):
     def geometry(
         self, z, logsb, b, Fr=None, o=None, t=None, mode="jump", f32=False, check=False
     ):
-        """原值 z (B, T, 12)、log s_b (B, T) + 批 b（gpar、valid、an；depth 可选）→ dict：
-          P (B, T, 4, 3)：控制点 [P0, P1, P2, P3]，给了 Fr 或 t 时为病人坐标（裁剪框 mm），否则为根坐标系；超根与补齐处 0。
-          Pl：根坐标系的控制点；sb (B, T)；br：分支掩码；isroot；Fr (B, 3, 3) 或 None；sw：frame0 的切换标志（只在由 t 建系时给）。
-        mode：jump（指针跳跃）| level（按代，逐位同 r12n_common.decode）。f32：z、s_b 过 float32（模拟 split_tok）。check：断言指针已全部跳到超根。
+        """original_z (B, T, 12), log_s_b (B, T) + batch b (gpar, valid, an; depth optional) → dict:
+          P (B, T, 4, 3): control points [P0, P1, P2, P3], in patient coordinate system (clip box mm) if Fr or t is given, otherwise in root coordinate system; 0 at beyond root and padding.
+          Pl: control point of root coordinate system; sb (B, T); br: branch mask; isroot; Fr (B, 3, 3) or None; sw: switch flag of frame0 (provided only when t is used to establish coordinate system).
+        mode: jump (pointer jump)| level (by generation, bit-by-bit same as r12n_common.decode). f32: z, s_b passed through float32 (simulating split_tok). check: assert all pointers have reached the root node.
         """
         gpar, valid, an = (b["gpar"], b["valid"], b["an"])
         B, T = gpar.shape
@@ -691,7 +691,7 @@ class R12Decoder(nn.Module):
             if check:
                 assert bool(
                     (A == 0).all()
-                ), "指针跳跃未收敛到超根（depth 与 gpar 不一致？）"
+                ), "Pointer jump not converged to super-root (depth inconsistent with gpar?)"
             P0 = S
             P3 = torch.where(
                 isroot[..., None],
@@ -756,7 +756,7 @@ class R12Decoder(nn.Module):
         dtype=torch.float64,
         check=False,
     ):
-        """x (B, T, D) 标准化 token（G4 collate 布局）→ geometry() 的 dict，另加原值 z、logsb、u。"""
+        """x (B, T, D) normalized token (G4 collate layout) → geometry() dict, additionally include original z, logsb, u."""
         z, logsb, u = self.raw(x, clamp, dtype)
         out = self.geometry(
             z, logsb, b, Fr=Fr, o=o, t=t, mode=mode, f32=f32, check=check
@@ -766,15 +766,15 @@ class R12Decoder(nn.Module):
 
 
 def struct_feats(nchild, gpar, valid=None):
-    """生成顺序（位置 0 = 超根）的拓扑 → 结构特征 dict（numpy；形状同输入，超根与补齐处 0）。
-    nchild、gpar：(n + 1,) 单棵，或 (B, T) 补齐批（G4 collate 布局）；valid 缺省 = 位置 ≤ Σ nchild。
-    新特征（与切段无关；单子链上的结点取链头的值，链序号 / 链长除外）：
-      leaves 子树叶数；strahler（叶 1；子中最大阶出现 ≥ 2 次则 +1；单子结点取子的阶）；bif_depth 祖先中 ≥ 2 子的个数（根 0）；
-      bif_height 向下到叶的路径上 ≥ 2 子结点（含自身）个数的最大值（叶 0）；chain_idx 在单子链中的序号（链头 0）；chain_len 链长；
-      sib_rank_leaf 链头在父分叉的子中按叶数从大到小的名次（并列按生成位置；根在各根中排）；log_leaf_share log(链头叶数 / 父分叉叶数)
-      （根：对全部叶）；n_sib_anat 父分叉的子数（根：根数）。chain_head 为链头的生成位置（辅助量，非特征）。
-    旧特征（对照；受切段影响）：depth（超根 0、根 1）、depth_rel（÷ 该树最大深度）、size 子树分支数、height 到叶的最长结点数、sib 兄弟序、
-      nsib 兄弟数、rootid、sib_rank_size 按子树大小的兄弟名次、log_size_share log(size / 父的 size)（根：÷ n）、nchild。
+    """Topological → structural feature dict (numpy; same shape as input, 0 at root and padded positions).
+    nchild, gpar: (n + 1,) per tree, or (B, T) padded for batch (G4 collate layout); valid default = position ≤ Σ nchild.
+    New feature (independent of segmentation; node takes chain head value, except chain index / chain length):
+      leaves: number of leaf nodes; strahler: leaf = 1; if maximum order of subtrees ≥ 2 appears twice, +1; single child node takes the order of its child; bif_depth: number of ancestors with ≥ 2 children (root = 0);
+      bif_height: maximum number of nodes (including itself) from root to leaf with at least 2 child nodes (leaf count 0); chain_idx: index in a single chain (head at 0); chain_len: chain length;
+      sib_rank_leaf rank of leaf head among siblings in parent fork by leaf count descending (ties by generation position; root ranked among roots); log_leaf_share log(leaf count of leaf head / leaf count of parent fork)
+      (Root: for all leaves); n_sib_anat number of siblings of the parent fork (root: number of roots). chain_head is the generation position of the chain head (auxiliary quantity, not a feature).
+    Old features (control; affected by cut): depth (0 for beyond root, 1 for root), depth_rel (÷ tree maximum depth), size (number of child branches), height (longest node count to leaf), sib (sibling order),
+      nsib, brother count, rootid, sib_rank_size rank of sibling by subtree size, log_size_share log(size / parent's size) (root: ÷ n), nchild.
     """
     nchild = np.asarray(nchild, np.int64)
     gpar = np.asarray(gpar, np.int64)
@@ -835,7 +835,7 @@ def struct_feats(nchild, gpar, valid=None):
     np.maximum.at(clen, head[bv], ci[bv] + 1)
 
     def rank_by(key):
-        """兄弟（同一 gp）间按 key 从大到小、再按生成位置的名次。"""
+        """Among siblings (same gp), sort by key in descending order, then by generation order name."""
         oo = np.lexsort((pf[bv], -key[bv], gp[bv]))
         g = gp[bv][oo]
         st = np.r_[0, np.flatnonzero(g[1:] != g[:-1]) + 1]
@@ -883,7 +883,7 @@ def struct_feats(nchild, gpar, valid=None):
 
 
 def inner_weights(m=8, t_range=SURF_T, dtype=torch.float64, device="cpu"):
-    """(m, 4) Bernstein 3 阶在 t = linspace(t_range, m) 上的权重，列序 [P0, P1, P2, P3]（= curve_basis.design(t, 3, "bern")）。"""
+    """(m, 4) Bernstein 3rd-order weights on t = linspace(t_range, m), column order [P0, P1, P2, P3] (= curve_basis.design(t, 3, "bern"))."""
     from .geometry import design, BERN
 
     return torch.as_tensor(
@@ -894,14 +894,14 @@ def inner_weights(m=8, t_range=SURF_T, dtype=torch.float64, device="cpu"):
 
 
 def inner_points(P, m=8, t_range=SURF_T):
-    """P (B, T, 4, 3) 控制点 → (B, T, m, 3) 内段点。"""
+    """P (B, T, 4, 3) control point → (B, T, m, 3) inner segment point."""
     return torch.einsum(
         "mk,btkc->btmc", inner_weights(m, t_range, P.dtype, P.device), P
     )
 
 
 def _excluded(gp, T, grand):
-    """gp (Bc, T) 生成顺序父指针 → (Bc, T, T) bool：j 是 i 自身 / 父 / 子 / 兄弟（同一真实父；超根不算）[/ 祖父 / 孙]。"""
+    """gp(Bc, T) → (Bc, T, T) bool: j is i self / parent / child / sibling (same real parent; exclude root) [/ grandparent / grandchild]."""
     Ii = torch.arange(T, device=gp.device)[None, :, None]
     Jj = torch.arange(T, device=gp.device)[None, None, :]
     pi = gp[:, :, None]
@@ -918,8 +918,8 @@ def _excluded(gp, T, grand):
 
 
 def _pdist(a, b_):
-    """(…, n, 3) × (…, k, 3) → (…, n, k) 欧氏距离，直接求差的平方和（不用矩阵乘的近似式，与 numpy 暴力参照同精度）。
-    CPU 用 cdist 的直接算法；GPU 用广播（cdist 的直接算法在 GPU 上慢约 60 倍，B1 实测 30 ms 对 0.5 ms）。"""
+    """(..., n, 3) × (..., k, 3) → (..., n, k) Euclidean distance, compute sum of squared differences directly (without matrix multiplication approximation, same precision as numpy brute-force reference).
+    CPU uses cdist's direct algorithm; GPU uses broadcasting (cdist's direct algorithm is about 60x slower on GPU, B1 measured 30 ms vs 0.5 ms)."""
     if a.is_cuda:
         return torch.linalg.vector_norm(
             a[..., :, None, :] - b_[..., None, :, :], dim=-1
@@ -929,7 +929,7 @@ def _pdist(a, b_):
 
 @torch.no_grad()
 def _nearest(X, br, gp, grand, max_cells, max_pairs, tol):
-    """X (B, T, m, 3) 内段点 → (dmin (B, T)（无可比分支 = inf），nn (B, T) 最近分支的生成位置（无 = −1）)。"""
+    """X (B, T, m, 3) branch point → (dmin (B, T) (no comparable branch = inf), nn (B, T) nearest branch generation position (no = -1))."""
     B, T, m, _ = X.shape
     dev = X.device
     dt = X.dtype
@@ -996,9 +996,9 @@ def crowding(
     max_pairs=200000,
     tol=1e-06,
 ):
-    """每分支的拥挤度 ratio = 内段点到可比分支（非自身 / 父 / 子 / 兄弟 [/ 祖父 / 孙]）内段点的最近距离 ÷ 本分支 s_b。
-    P (B, T, 4, 3) 控制点（任一刚体坐标系）；sb (B, T)；gpar、valid (B, T)。→ dict(ratio (B, T)，dmin (B, T) mm，nn (B, T) 最近分支的生成位置)；
-    无可比分支的分支 ratio = dmin = inf、nn = −1；超根与补齐处同。grad=True：最近对搜索不求导，再对选中的对重算距离（对 P、sb 可微）。
+    """branch crowding ratio = min distance from segment point to comparable branch (not self / parent / child / sibling [/ grandparent / grandchild]) segment point ÷ branch s_b.
+    P (B, T, 4, 3) branch point (in any rigid body coordinate system); sb (B, T); gpar, valid (B, T) → dict(ratio (B, T), dmin (B, T) mm, nn (B, T) position of nearest branch generation);
+    branch with no comparable branch: ratio = dmin = inf, nn = −1; same as superroot and padding. grad=True: nearest pair search is not differentiable, and distance is recomputed for selected pairs (differentiable for P, sb).
     """
     B, T = gpar.shape
     pos = torch.arange(T, device=gpar.device)[None].expand(B, T)
@@ -1021,12 +1021,12 @@ def crowding(
 
 
 def crowd_feat(ratio, cap=32.0):
-    """有界的网络输入：log1p(min(ratio, cap))（inf → log1p(cap)）。"""
+    """Bounded network input: log1p(min(ratio, cap)) (inf → log1p(cap))."""
     return torch.log1p(torch.clamp(ratio, max=cap))
 
 
 def sf_raw(nchild, gpar):
-    """生成顺序的拓扑 → (n + 1, 9) 原始结构特征（计数取 log1p）、子树大小 (n + 1,)、其余 struct_feats 量。"""
+    """Topological generation order → (n + 1, 9) original structural features (count with log1p), subtree size (n + 1,), remaining struct_feats amount."""
     f = struct_feats(nchild, gpar)
     X = np.stack(
         [np.log1p(f[k]) if k != "log_leaf_share" else f[k] for k in SF_KEYS], -1
@@ -1036,7 +1036,7 @@ def sf_raw(nchild, gpar):
 
 
 class GEnc(nn.Module):
-    """A2 的轻编码器：拓扑编码器输出（_se_x）+ 干净码的傅里叶特征 → 2 层自注意力 → 学到的查询做注意力池化 → (μ, log σ²)。"""
+    """A2's light encoder: topology encoder output (_se_x) + Fourier features of clean code → 2-layer self-attention → learned queries for attention pooling → (μ, log σ²)."""
 
     def __init__(self, d, D, nfq, d_e=192, d_g=16, layers=2, heads=4, drop=0.1):
         super().__init__()
@@ -1068,7 +1068,7 @@ class GEnc(nn.Module):
 
 
 class DenoiserD(Denoiser):
-    """G4 Denoiser + G5 框架 D 的条件（见模块说明）。gcfg：pose_cond、struct_feats、self_cond、arm、d_g、geo_drop。"""
+    """G4 Denoiser + G5 Block D's conditional (see module description). gcfg: pose_cond, struct_feats, self_cond, arm, d_g, geo_drop."""
 
     def __init__(
         self, cfg, D, clip, gcfg, te_d=256, te_layers=4, te_heads=4, nfq=NFQ, t_sin=64
@@ -1125,15 +1125,15 @@ class DenoiserD(Denoiser):
         self.set_topology(b["nchild"], b["an"], b["ds"], b.get("addr"))
 
     def encode_g(self, b, x0):
-        """A2：→ (μ, log σ²) (B, d_g)；须先 set_topo(b)。"""
+        """A2: → (μ, log σ²) (B, d_g); must first set_topo(b)."""
         B, T = b["nchild"].shape
         pos = torch.arange(T, device=x0.device)[None].expand(B, T)
         return self.genc(self._se_x, x0, b["em"], b["valid"], pos)
 
     def forward(self, b, xt, t, sc=None, cv=None, geo_known=None, topo_ready=False):
-        """b：collate_g5 的批（张量）；xt (B, T, D)；t (B,)；sc (B, T, D + 14) 自条件特征或 None；cv (B, nc) 条件向量或 None；
-        geo_known (B,) bool 或 None；topo_ready：本批已 set_topo（同一批多次前向时省掉拓扑编码器）。→ v̂ (B, T, D)（fp32，掩码外为 0）。
-        所有新输入为 None / 0 时与 G4 Denoiser.forward 相同。"""
+        """b: batch of collate_g5 (tensor); xt (B, T, D); t (B,); sc (B, T, D + 14) self-condition features or None; cv (B, nc) condition vector or None;
+        geo_known (B,) bool or None; topo_ready: topo has been set_topo (skipped in forward passes within the same batch); → v̂ (B, T, D) (fp32, 0 outside mask).
+        All newly input None / 0 are identical to G4 Denoiser.forward."""
         c = self.cfg
         nchild, gpar, valid, em = (b["nchild"], b["gpar"], b["valid"], b["em"])
         B, T = nchild.shape
@@ -1218,7 +1218,7 @@ def build_cv(model, b, g=None, gpres=None, geo_known=None):
 
 @torch.no_grad()
 def sc_feats(dec, b, xh):
-    """x̂0（标准化）→ 自条件特征 (B, T, D + 14)：[x̂0 截到 clip（掩码外 0）, asinh(病人系 P / 50)（12）, 拥挤度特征（1）, 1]。"""
+    """x̂0 (normalized) → conditional features (B, T, D + 14): [x̂0 clipped (0 outside mask), asinh(patient P / 50) (12), congestion feature (1), 1]."""
     em = b["em"]
     emf = em.float()
     B, T = em.shape[:2]
@@ -1264,10 +1264,10 @@ def ddim(
     keps=None,
     geo_exact=False,
 ):
-    """DDIM（η ∈ [0, 1]）。xT (B, T, D) 标准正态 → 标准化 x̂_0 (B, T, D) float64；每步 x̂_0 截到 ±clip。
-    zs：η > 0 时每步的噪声 (S, B, T, D)。自条件：特征取上一步的 x̂_0（第一步为 0）。
-    known / kmask：替换法（同 g4_diff.ddim；已知根 token 用它）。geo_exact：几何维（z、log s_b）每步直接置为 known 的干净值并打开「几何已知」标志
-    （须以 --geo-drop > 0 训练；即 p(u | 几何) 的精确条件采样）。"""
+    """DDIM (η ∈ [0, 1]). xT (B, T, D) standard normal → normalized x̂_0 (B, T, D) float64; clip each step x̂_0 to ±clip.
+    zs: noise (S, B, T, D) at each step when η > 0. Conditional: feature takes x̂_0 from previous step (0 at first step).
+    known / kmask: replace method (same as g4_diff.ddim; use known root token). geo_exact: set geometry dimension (z, log s_b) to known clean values step-by-step and enable "geometry known" flag
+    (Must train with --geo-drop > 0; i.e. p(u | Exact condition sampling) of geometry)."""
     dev = xT.device
     m = b["em"].double()
     x = xT.double() * m
@@ -1287,7 +1287,7 @@ def ddim(
     if geo_exact:
         assert (
             known is not None and model.geo_tok is not None
-        ), "geo_exact 需要 known 与以 --geo-drop 训练的模型"
+        ), "geo_exact requires known and a model trained with --geo-drop"
         gmask = gd.expand_as(known) & b["em"]
         kmask = kmask & ~gmask
         gk = torch.ones(B, dtype=torch.bool, device=dev)

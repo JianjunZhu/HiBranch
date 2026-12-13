@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""E3 次读数「穿插比」的参照：原例完整树与残缺输入树的穿插（g5_eval_l2.crossing：中段锚点 t ∈ [0.15, 0.85]，非相邻分支锚点距离 < 0.5·(r_i + r_j)
-的卷入分支比例），解码口径同渲染链（g4_common.build_rr，本例量化位姿 + 真实补边，R12s_B4 码库 token）。穿插比 = 臂的平均 / 原例完整树的平均。
-→ outputs/e3/eval/<split>/crossref.jsonl。解释器 nnunet_v4（CPU）。"""
+"""Reference for E3 second reading "crossing ratio": intersection between complete tree of original case and incomplete input tree (g5_eval_l2.crossing: mid-anchor t ∈ [0.15, 0.85], distance between non-adjacent branch anchors < 0.5·(r_i + r_j))
+Involvement branch ratio), decoding protocol same as rendering chain (g4_common.build_rr, this case quantized pose + real padding, R12s_B4 code bank token). Interlacing ratio = arm average / original case complete tree average.
+→ outputs/e3/eval/<split>/crossref.jsonl. interpreter nnunet_v4 (CPU)."""
 import argparse, json, os, sys
 from pathlib import Path
 

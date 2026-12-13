@@ -1,40 +1,40 @@
 #!/usr/bin/env python3
-"""阶数自适应的逐分支神经编码器：三种「学会用多少阶」的机制，同口径对照。
+"""Adaptive-order branch-wise neural encoder: three mechanisms for "learning how many orders", compared by protocol.
 
-## 为什么要有这个脚本
+Why do we need this script
 
-EXPERIMENT_LOG 41.1 测得**逐分支动态阶**在三种解剖上全面优于任何固定阶，且更省比特；
-EVIDENCE 63.1 又在 VesselTok 的任务上测得本方法唯一输掉的解剖是 COSTA（脑血管）——
-而 COSTA 恰恰是阶数需求最高的那一类（deg 2 残差 0.20 个管半径，气道只有 0.11）。
-但这两处的动态阶都来自**显式 RDO 的穷举搜索**，学习码的码宽恒为 16 维、
-增益单元只调精度不调阶（EXPERIMENT_LOG 36）。本脚本把阶数放进**学习**的部分。
+EXPERIMENT_LOG 41.1 Measured dynamic stage per branch outperforms any fixed stage across three anatomies and is more bit-efficient;
+EVIDENCE 63.1 Another anatomy lost on VesselTok task is COSTA (cerebrovascular)——
+COSTA is exactly the type with the highest degree requirement (deg 2 residual 0.20 tube radius, airway only 0.11).
+But the dynamic orders at these two locations come from the exhaustive search of explicit RDO, and the learned codeword dimension is fixed at 16-dimensional,
+Gain unit adjusts only precision, not order (EXPERIMENT_LOG 36). This script places the order into the *learning* section.
 
-前置条件是换基：单项式基下 deg 8 的系数幅度是 Bernstein 的 1187 倍（实测，20 例 6028 分支），
-量化会摧毁高阶项之间的抵消，于是编码器只会（正确地）拒绝用高阶。Bernstein 是单位分解，
-误差逐点不放大，且控制点同量纲——见 `curve_basis.py`。
+Prerequisite is basis change: under monomial basis, the coefficient magnitude of deg 8 is 1187 times that of Bernstein (empirical, 20 cases, 6028 branches),
+Quantization destroys cancellations among higher-order terms, so the encoder correctly rejects higher-order terms. Bernstein is unit decomposition,
+Error is point-wise non-amplifying and control points are dimensionally consistent — see `curve_basis.py`.
 
-## 三种机制（预注册于 EXPERIMENT_LOG 41.4，此处实现）
+Three mechanisms (pre-registered in EXPERIMENT_LOG 41.4, implemented here)
 
-码被切成 `G` 组，第 k 组负责「从 d(k-1) 阶到 d(k) 阶」的细节（`LADDER` 是阶数梯子）。
+The code is divided into G groups, with the k-th group responsible for details from d(k-1)th to d(k)th order (LADDER is the order ladder).
 
-| 模式 | 谁决定用几组 | 结构 | 边信息 |
+| pattern | Who decides how many groups | structure | edge information |
 |---|---|---|---|
-| `A` | 编码器的一个小头，端到端学（Gumbel 直通） | **前缀**（用 0..o 组） | 阶数符号，树上下文分类熵模型 |
-| `B` | **解码端在测试时按率失真搜索**，不学 | **前缀** | 同上，但熵模型在码本冻结后单独拟合 |
-| `C` | 编码器的一个小头 | **任意子集**（逐组开关） | G 个 Bernoulli，同样树上下文 |
-| `fixed` | 不决定，全开（或 `--fixed-level` 固定一个前缀） | — | 无 |
+| `A` | A small head of an encoder, end-to-end learning (Gumbel routing) | **Prefix** (using 0..o group) | Order symbol, tree context classification entropy model |
+| `B` | Decoder performs rate-distortion search during testing, no learning | **prefix** | As above, but the entropy model is fitted separately after the codebook is frozen |
+| `C` | a small head of encoder | **Arbitrary subset** (group-wise switching) | G Bernoulli trials, same tree context |
+| `fixed` | not determined, fully open (or --fixed-level fix a prefix) | — | none |
 
-`A` vs `B` 问的是「编码器预测」还是「解码端搜索」；`A` vs `C` 问的是「前缀（真·阶数）」
-还是「自由子集（只是稀疏）」。`fixed` 是同基同阶下的对照。
+`A` vs `B` asks about "encoder prediction" or "decoder search"; `A` vs `C` asks about "prefix (true order)"
+Still "free subset (sparse only)". `fixed` is the counterpart under the same base and degree.
 
-**更正 41.4 的一处说法**：该表写 B「阶数无需额外边信息」。不成立——逐分支的截断点仍须让
-解码端知道。只有当截断是**全局**的（整棵树同一个 k）才免边信息，而那就失去了逐分支自适应。
-B 的真正区别是决策发生在**测试时**、不需要重训就能换 λ，不是免费。本脚本按实际做法计费。
+Correction to statement in 41.4: The table states B "level does not require additional edge information." This is incorrect—truncation points per branch still require
+The decoding end knows: edge information is avoided only when truncation is global (same k across the entire tree), at the cost of losing branch-wise adaptive capability.
+The real difference is that decisions occur at test time, λ can be changed without retraining, but it's not free. This script charges according to actual practice.
 
-## 纪律
+Discipline
 
-`basis`、`deg`、`ladder`、`mode` 全部随 rep 或 checkpoint args 走，没有模块级开关——
-EVIDENCE 56 记录了模块级可变状态在 import 边界静默退回默认值的八处实例。
+`basis`, `deg`, `ladder`, `mode` all follow rep or checkpoint args — no module-level switches —
+EVIDENCE 56 records eight instances of module-level variable state silently reverting to defaults at import boundaries.
 """
 from __future__ import annotations
 
@@ -48,8 +48,8 @@ from pathlib import Path
 import numpy as np
 import torch
 import torch.nn as nn
-import os as _os                                                # §82.42.43：缺省关掉 Transformer fast path（CUDA + eval + no_grad 下它与训练时的函数不同，§82.42.42.1）
-if _os.environ.get("ARBOR_FASTPATH", "0") != "1":              # ARBOR_FASTPATH=1 复现旧行为（不在此处动开关）
+import os as _os                                                # §82.42.43: Default disable Transformer fast path (under CUDA + eval + no_grad it differs from training functions, §82.42.42.1)
+if _os.environ.get("ARBOR_FASTPATH", "0") != "1":              # ARBOR_FASTPATH=1 Replay previous behavior (do not toggle here)
     torch.backends.mha.set_fastpath_enabled(False)
 import torch.nn.functional as F
 
@@ -58,41 +58,41 @@ from tree_codec_net2 import (FactorizedPrior, TreeContextPrior, addresses,   # n
                              quantise)
 from curve_basis import BERN, design                                          # noqa: E402
 
-LADDER = (0, 1, 2, 3, 5, 8)          # 与 `vt_rdo.MODES` 的阶数梯子一致，便于与显式 RDO 对照
+LADDER = (0, 1, 2, 3, 5, 8)          # Aligned with the order of the ladder in `vt_rdo.MODES`, for direct comparison with explicit RDO
 LN2 = math.log(2.0)
 
 
 # =================================================================================================
-# 数据
+# data
 # =================================================================================================
 def load_rep(f):
-    """读 `prep_graph_bank.py --basis bern --ladder ...` 产出的 npz。"""
+    """Read the npz output from running `prep_graph_bank.py --basis bern --ladder ...`."""
     d = np.load(f)
     r = {k: d[k] for k in d.files}
     r["deg"], r["rdeg"], r["n_branch"] = int(r["deg"]), int(r["rdeg"]), int(r["n_branch"])
     r["basis"] = str(r["basis"])
-    # 阶梯只有逐级监督（`--aux-nest > 0`）、mode B 的前缀语义、`--target-level` 才用得到。
-    # 固定阶臂（本文最终配置）完全不需要，故这里不强制要求——消融里要比较 deg 2 的库，
-    # 而 deg 2 的库装不下 (0,1,2,3,5,8) 这套阶梯。是否真的需要由 main() 按模式断言。
+    # Ladder is only used with hierarchical supervision (`--aux-nest > 0`), prefix semantics in mode B, and `--target-level`.
+    # Fixed arm (final configuration in this paper) is unnecessary, thus no mandatory requirement—ablation requires comparing bank deg 2,
+    # The bank cannot hold ladder (0,1,2,3,5,8) at deg 2. Is it truly necessary to assert by main() according to pattern?.
     r["ladder"] = tuple(int(x) for x in r["ladder"]) if "curve_ladder" in r else None
     r["_file"] = f
     return r
 
 
 def rows(r):
-    """一棵树的逐分支特征矩阵 (n_branch, feat)：曲线块 + 对数半径块。"""
+    """Tree's branch-wise feature matrix (n_branch, feat): curve_block + log_radius_block."""
     return np.concatenate([r["curve"], r["rprof"]], 1)
 
 
 def ladder_rows(r, k):
-    """第 k 级的同形状特征：曲线取该级，**半径块不随阶梯变**（rdeg 恒为 1）。"""
+    """Level k shape feature: curve takes this level, **radius block does not change with ladder** (rdeg remains 1)."""
     return np.concatenate([r["curve_ladder"][:, k, :], r["rprof"]], 1)
 
 
 def precompute(r, mu, sd, deg, rdeg, n_level):
-    """一次算好逐树的归一化特征、阶梯目标、地址与毫米权重，训练时只做拼接。
+    """Normalize features, ladder targets, addresses, and millimeter weights for each tree in one pass; during training, only concatenate.
 
-    每步重算这些会让 Python 侧成为瓶颈（每步 ~2700 行的 numpy 循环）。
+    Recomputing this at each step will make the Python side the bottleneck (approximately 2700 lines of NumPy loops per step).
     """
     n = r["n_branch"]
     r["_x"] = ((rows(r) - mu) / sd).astype(np.float32)
@@ -112,10 +112,10 @@ def precompute(r, mu, sd, deg, rdeg, n_level):
 
 
 def pack(reps, dev, levels=()):
-    """(x, xl, A, mask, w)。`x` 恒为最高阶目标；`xl` 是 (B, len(levels), L, feat)，空则为 None。
+    """(x, xl, A, mask, w). x is always the highest-order target; xl is (B, len(levels), L, feat), None if empty.
 
-    `x` 与 `xl` 分开：**评估永远对最高阶目标测**，否则固定低阶臂会被拿它自己的低阶拟合
-    当真值，报出一个与其他臂不可比的漂亮数字。
+    x and xl are separated: evaluation is always performed on the highest-order target, otherwise the lower-order arm will be fitted with its own lower-order fit
+    When ground truth, report a pretty number incomparable to other arms.
     """
     B = len(reps); L = max(r["n_branch"] for r in reps); D = reps[0]["_x"].shape[1]
     x = torch.zeros(B, L, D); A = torch.zeros(B, L, 7); w = torch.zeros(B, L, D)
@@ -131,13 +131,13 @@ def pack(reps, dev, levels=()):
 
 
 # =================================================================================================
-# 边信息的熵模型
+# Entropy model of edge information
 # =================================================================================================
 class SymbolPrior(nn.Module):
-    """p(符号 | 地址, 父分支的符号)。`kind="cat"` 是 G 选 1，`kind="bern"` 是 G 个独立开关。
+    """p(symbol) | address, parent_branch_symbol). 'kind="cat"' is G select 1, 'kind="bern"' is G independent switches.
 
-    上下文与 `TreeContextPrior` 同构（父分支先于子分支出现在 DFS 序里，教师强制一次并行算完），
-    所以阶数符号与码走同一套树上下文，不是拿一个更弱的模型给边信息打折。
+    Context is isomorphic to `TreeContextPrior` (parent branches appear before child branches in DFS order; teacher enforces parallel computation once),
+    The order symbol and code follow the same tree context; they do not apply a weaker model to edge information.
     """
 
     def __init__(self, G, d_addr, kind, hidden=128):
@@ -164,13 +164,13 @@ class SymbolPrior(nn.Module):
 
 
 # =================================================================================================
-# 编解码器
+# codec
 # =================================================================================================
 class OrderCodec(nn.Module):
-    """逐分支码分成 G 组；`mode` 决定哪些组被传输。
+    """Divide each branch into G groups; `mode` determines which groups are transmitted.
 
-    躯干与 `tree_codec_net2.Codec2` 的 per-branch 臂同构（集合编码器 -> 逐分支码 ->
-    地址条件解码器），只有两处不同：特征宽度来自参数而非模块常量，以及多出来的门控与其熵模型。
+    Trunk is isomorphic to per-branch arm of tree_codec_net2.Codec2 (set encoder -> branch code ->
+    Address condition decoder), differs in only two aspects: feature width comes from parameters rather than module constants, and an additional gate along with its entropy model.
     """
 
     def __init__(self, feat, d=256, layers=4, heads=8, drop=0.1, G=6, grp=4,
@@ -192,7 +192,7 @@ class OrderCodec(nn.Module):
         self.prior = FactorizedPrior(self.P)
         self.ctx_prior = TreeContextPrior(self.P, d)
         self.sym_prior = SymbolPrior(G, d, "bern" if mode == "C" else "cat")
-        # 前缀掩码 PRE[k] = 前 k+1 组为 1，(G, P)
+        # Prefix mask PRE[k] = first k+1 groups as 1, (G, P)
         pre = torch.zeros(G, self.P)
         for k in range(G):
             pre[k, : (k + 1) * grp] = 1.0
@@ -207,12 +207,12 @@ class OrderCodec(nn.Module):
              torch.sin(i / 32.0), torch.cos(i / 32.0)], -1))
 
     def encode(self, x, A, mask):
-        """返回 (码, 逐分支对数增益, 阶数 logits)。量化**不在这里做**——门控要先定。"""
+        """return (code, log_gain_per_branch, logits)."""
         h = self.enc(self.geo_in(x) + self.embed_addr(A), src_key_padding_mask=~mask)
         y = self.to_pb(h) * mask[..., None]
-        # 增益单元本身就是一种**逐分支率分配**（Cui et al. CVPR 2021），与阶数门控是两条
-        # 互相替代的路径。`use_gain=False` 的消融臂把它关掉，才能分清「自适应阶数有没有用」
-        # 与「已经有一条更好训的连续分配通道所以门控多余」。
+        # The gain unit itself is a kind of **branch-wise rate allocation** (Cui et al. CVPR 2021), distinct from order gating
+        # Alternative paths. Turn off ablation arm when use_gain=False to clarify whether adaptive order is useful
+        # There is already a better-trained continuous allocation path, so the gate is redundant.
         g = self.gain(h).clamp(-4.0, 4.0) if self.use_gain else torch.zeros_like(y[..., :1])
         return y, g, self.to_ord(h)
 
@@ -220,19 +220,19 @@ class OrderCodec(nn.Module):
         return quantise(y * torch.exp(g), self.training) * mask[..., None]
 
     def decode(self, yq, g, dim_mask, A, mask):
-        zc = (yq * dim_mask) * torch.exp(-g)          # 门控在**除回增益之前**：没传的组就是 0
+        zc = (yq * dim_mask) * torch.exp(-g)          # Gating before **except back gain**: groups not passed are 0
         h = self.embed_addr(A) + self.from_pb(zc)
         for sa in self.dec_self:
             h = sa(h, src_key_padding_mask=~mask)
         return self.head(h)
 
     def code_bits(self, yq, A, mask, dim_mask):
-        """**只用解码端拿得到的东西做上下文。**
+        """Only use information available to the decoder as context
 
-        `TreeContextPrior` 用 `gather(y, parent)` 取父分支的码做上下文。若传入完整的 `yq`，
-        上下文里就含有父分支**没有被传输**的那些维——解码端根本没有它们，于是这个码率
-        是用解码端不存在的信息压出来的，系统性偏低。传 `yq * dim_mask` 之后，
-        被传输的维数值不变（掩码处为 1），未传输的维在上下文里归零，与解码端一致。
+        `TreeContextPrior` uses `gather(y, parent)` to obtain the code of the parent branch as context. If the complete `yq` is provided,
+        The context contains parent branches not transmitted — the decoder has none of them, thus this bitrate
+        Generated using information not present at the decoding side, systematic bias is low. After passing `yq * dim_mask`,
+        The transmitted dimensional values remain unchanged (mask is 1); dimensions not transmitted are set to zero in the context, consistent with the decoder.
         """
         ad = self.embed_addr(A)
         tx = yq * dim_mask
@@ -242,9 +242,9 @@ class OrderCodec(nn.Module):
 
     # ---------------------------------------------------------------------------------------
     def gate(self, ord_logits, A, mask, tau=1.0, force=None):
-        """返回 (逐维掩码 (B,L,P), 边信息比特, 符号张量)。
+        """return (per_dimension_mask (B, L, P), edge_info_bits, symbol_tensor).
 
-        训练用直通估计：前向是硬的（真的把组关掉），反向走软的梯度。
+        Training with straight-through estimation: forward is hard (actually turns off the groups), backward follows soft gradients.
         """
         ad = self.embed_addr(A)
         if self.mode == "fixed":
@@ -254,7 +254,7 @@ class OrderCodec(nn.Module):
             return m, z, torch.zeros_like(ord_logits)
         if self.mode in ("A", "B"):
             if self.mode == "B":
-                # 训练时每个分支随机抽一个前缀长度，逼出嵌套性质；测试时由 RD 搜索给 force
+                # During training, randomly sample a prefix length for each branch to induce nesting properties; during testing, use RD search to determine force
                 if force is None:
                     idx = torch.randint(0, self.G, ord_logits.shape[:2], device=ord_logits.device)
                 elif torch.is_tensor(force):
@@ -272,9 +272,9 @@ class OrderCodec(nn.Module):
                 sym = F.gumbel_softmax(ord_logits, tau=tau, hard=True, dim=-1)
             else:
                 sym = F.one_hot(ord_logits.argmax(-1), self.G).to(ord_logits.dtype)
-            m = sym @ self.PRE                                   # 前缀掩码，梯度经 sym 回流
+            m = sym @ self.PRE                                   # Prefix mask, gradient via sym backflow
             return m, self.sym_prior.bits(sym, A, ad, mask), sym
-        # mode C：逐组独立开关，任意子集
+        # mode C: independent switching per group, any subset
         if force is not None:
             sym = (force.to(ord_logits.dtype) if torch.is_tensor(force)
                    else self.PRE[int(force)].view(1, 1, -1).expand(*ord_logits.shape[:2], -1))
@@ -287,10 +287,10 @@ class OrderCodec(nn.Module):
 
 
 # =================================================================================================
-# 训练
+# training
 # =================================================================================================
 def wl1(pred, tgt, w, mask):
-    """毫米口径的逐维加权 smooth-l1。"""
+    """millimeter protocol per dimension weighted smooth-l1."""
     e = (pred - tgt) * w
     return (F.smooth_l1_loss(e, torch.zeros_like(e), beta=0.05, reduction="none")
             * mask[..., None]).sum() / mask.sum().clamp(min=1)
@@ -299,8 +299,8 @@ def wl1(pred, tgt, w, mask):
 
 
 def _rd_force(model, rep, dev, G, lam):
-    """训练期就能用的逐分支 RD 选阶：与训练后 `rd_choose` 同一判据，
-    只是包成模块级函数，好让 `evaluate` 在选检查点时也能用（`--b-select rd`）。"""
+    """Branch-wise RD stage selection during training: same criterion as post-training rd_choose,
+    Just package into module-level functions so that `evaluate` can use them when selecting checkpoints (`--b-select rd`)."""
     x, _, A, mk, w = pack([rep], dev)
     was = model.training; model.eval()
     with torch.no_grad():
@@ -320,7 +320,7 @@ def _rd_force(model, rep, dev, G, lam):
 
 
 def _per_branch_bits(model, yq, A, ad, mask, dim_mask):
-    """逐分支比特 (B, L)：RD 搜索必须逐分支比较，整树求和会把所有分支绑在一起选同一个阶。"""
+    """Bit-by-branch (B, L): RD search must compare bit-by-branch; summing over the entire tree would bind all branches together and select the same order."""
     if model.entropy == "tree-context":
         par = A[..., 6].long(); has = par >= 0
         idx = par.clamp(min=0)[..., None].expand(-1, -1, model.P)

@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""锚点排序修正与锚点图重建（EXPERIMENT_LOG §82.42.190；问题见 §82.42.189）。CPU，可分片、可续跑；主库与已有旁路一律不改。
+"""Anchor sorting correction and anchor graph reconstruction (EXPERIMENT_LOG §82.42.190; issue see §82.42.189). CPU, shardable, resumable; main bank and existing sidecar unchanged.
 
-问题：tree_reconstruct._ordered 对度 2 骨架段「从欧氏最远点对之一起步 + 贪心最近邻」排序；C / U 形段起点不在端点，
-排序走到一端后整段跳回，锚点图多出穿过空白的长跳边，分解后成为假长血管。
-修正 ordered_fix：段内 26 邻接图上，起点 = 段内端点（段内邻居 ≤ 1）中图距离双扫描最远者（无端点的闭环取最小下标体素并在此切开）；
-  从起点沿邻接逐点走（每步取未访问邻居中欧氏最近者）；走不到的剩余体素（26 邻接下的角点）逐个插到与其相邻的路径体素之后。
-  每段输出后断言相邻两点都是 26 邻居（步长 ≤ √3 体素）。
-流程（与 build_bank.one + reencode_rep.one_os2s 逐步相同，只换排序）：
-  库中预处理后掩膜 mk（mask_bits）→ EDT（sampling = spacing）→ Lee 骨架 → tree_graph.build_anchor_graph(…, 1.0, 2.0)
-  → graph_rep.encode_anchor_graph(C, R / 2, E_all, deg, rdeg = 1, basis = bern, split_len_r = κ, oversample = 2)，
-  (deg, κ) 按 os2s2（configs/surface_split.json + configs/surface_split_airway.json，其余解剖 build_bank.DEG / KAPPA）。
-模式：
-  --mode both  同一次运行先原排序、再修正排序，分别写 <BANK>/<uid>.rep_os2s2orig.npz 与 <uid>.rep_os2s2fix.npz（os2s2 旁路的全部表征字段
-               + 锚点 C / R / E_all + 最长边统计）；orig 版另记 reproduces_bank（是否逐位复现主库锚点与 rep_os2s2 旁路）。两版只差排序，
-               供修正前后对照（部分解剖的主库在别的环境建成、Lee 骨架不能逐位复现，故以同环境重建的 orig 版为对照基准）。
+tree_reconstruct._ordered sorts degree-2 skeletal segments "starting from Euclidean farthest point pairs + greedy nearest neighbor"; C/U segment start point is not at endpoint,
+After sorting reaches one end, the entire segment jumps back; the anchor diagram gains a long jump edge crossing blank space, which decomposes into a pseudo-long vessel.
+correct ordered_fix: within segment, endpoint = the endpoint in segment (segment neighbors ≤ 1) with maximum graph distance from double-scan; if no endpoint in cycle, take the minimum voxel index and cut there;
+  From start, walk step-by-step along adjacent voxels (at each step, select the unvisited neighbor closest in Euclidean distance); insert remaining voxels (26-adjacent corner voxels not reached) sequentially after adjacent path voxels.
+  After each output, assert that adjacent points are 26-neighbors (step length ≤ √3 voxels).
+Process (identical to build_bank.one + reencode_rep.one_os2s step by step, only different in ordering):
+  preprocessed mask mk (mask_bits) in bank → EDT (sampling = spacing) → Lee skeleton → tree_graph.build_anchor_graph(..., 1.0, 2.0)
+  → graph_rep.encode_anchor_graph(C, R / 2, E_all, deg, rdeg = 1, basis = bern, split_len_r = κ, oversample = 2),
+  (deg, κ) according to os2s2 (configs/surface_split.json + configs/surface_split_airway.json, rest anatomy build_bank.DEG / KAPPA).
+pattern:
+  --mode both  Run both original and corrected sorting sequentially in one execution, separately save as <BANK>/<uid>.rep_os2s2orig.npz and <uid>.rep_os2s2fix.npz (all characterization fields in the os2s2 sidecar)
+               + anchor C / R / E_all + longest edge statistics); orig version also records reproduces_bank (whether each bit of the main bank anchor is reproduced with rep_os2s2 sidecar). Only difference is sorting,
+               For correction before-and-after comparison (partially anatomical main bank built in other environments; Lee skeleton cannot be reproduced position by position, thus using the orig version reconstructed in the same environment as the reference baseline).
 """
 import argparse, json, os, sys, time, traceback
 from pathlib import Path
@@ -31,7 +31,7 @@ CHOICE = {}
 for f in ("configs/surface_split.json", "configs/surface_split_airway.json"):
     CHOICE.update(json.loads((ROOT / f).read_text()))
 import tree_graph as _TG0                                    # noqa: E402
-ORIG_ORDERED = _TG0._ordered                                  # 导入时保存原排序函数
+ORIG_ORDERED = _TG0._ordered                                  # Save original sorting function during import
 OFFS = np.array([(a, b, c) for a in (-1, 0, 1) for b in (-1, 0, 1) for c in (-1, 0, 1) if (a, b, c) != (0, 0, 0)])
 
 
@@ -53,24 +53,24 @@ def ordered_fix(coords):
     ends = np.flatnonzero(deg <= 1)
     if len(ends):
         d0 = bfs(int(ends[0])); s = int(ends[np.argmax(d0[ends])]) if len(ends) > 1 else int(ends[0])
-        d1 = bfs(s); s2 = int(ends[np.argmax(d1[ends])])                 # 双扫描：取图距离最远的一对端点之一
+        d1 = bfs(s); s2 = int(ends[np.argmax(d1[ends])])                 # Use a double sweep to find an endpoint at maximum graph distance
         s = s2 if d1[s2] >= 0 else s
     else:
-        s = 0                                                             # 闭环：在最小下标体素处切开
+        s = 0                                                             # Closed loop: cut at the voxel with minimum index
     order, vis = [s], np.zeros(n, bool); vis[s] = True; cur = s
     while True:
         cand = [y for y in nb[cur] if not vis[y]]
         if not cand:
             break
         cur = min(cand, key=lambda y: float(((coords[y] - coords[cur]) ** 2).sum())); order.append(cur); vis[cur] = True
-    for y in np.flatnonzero(~vis):                                        # 剩余角点：插到相邻的路径体素之后
+    for y in np.flatnonzero(~vis):                                        # Remaining corner points: inserted after adjacent path voxels
         pos = {v: k for k, v in enumerate(order)}
         hosts = [pos[x] for x in nb[y] if x in pos]
         k = min(hosts) if hosts else len(order) - 1
         order.insert(k + 1, int(y)); vis[y] = True
     out = coords[order]
     steps = np.abs(np.diff(out, axis=0)).max(1) if len(out) > 1 else np.zeros(0)
-    assert (steps <= 1).all() or not len(ends), f"修正排序仍有非邻接步：{int(steps.max())}"
+    assert (steps <= 1).all() or not len(ends), f"Nonadjacent steps remain after correcting the order: {int(steps.max())}"
     return out
 
 
@@ -79,7 +79,7 @@ def build(uid, mode):
     from scipy import ndimage as ndi
     from skimage.morphology import skeletonize
     from graph_rep import encode_anchor_graph, extra_edge_bits
-    TG._ordered = ORIG_ORDERED if mode == "orig" else ordered_fix            # 每次显式设定（不能沿用上一次留下的模块状态）
+    TG._ordered = ORIG_ORDERED if mode == "orig" else ordered_fix            # Each explicit setting (cannot inherit the previous block state)
     d = np.load(BANK / f"{uid}.npz"); an = str(d["anatomy"]); sp = d["spacing"].astype(np.float64); mk = load_mask(d)
     ein = ndi.distance_transform_edt(mk, sampling=sp)
     skel = skeletonize(mk, method="lee").astype(bool)
@@ -101,7 +101,7 @@ def build(uid, mode):
                C=C.astype(np.float32), R=R.astype(np.float32), E_all=E.astype(np.int32),
                edge_max_mm=np.float64(L.max() if len(L) else 0), edge_med_mm=np.float64(np.median(L) if len(L) else 0),
                order_fix=np.int64(mode == "fix"))
-    if mode == "orig":                                                    # 流程等价性：是否逐位复现主库锚点与 os2s2 旁路（记录，不断言）
+    if mode == "orig":                                                    # Equivalence in flow: does each bit reproduce the anchor from the main bank and the sidecar from os2s2 (record, no assertion)
         ok = np.array_equal(C.astype(np.float32), d["C"]) and np.array_equal(R.astype(np.float32), d["R"]) and np.array_equal(E.astype(np.int32), d["E_all"])
         if ok:
             b = np.load(BANK / f"{uid}.rep_os2s2.npz")
@@ -125,7 +125,7 @@ def main():
             msg = []
             for m in ("orig", "fix"):
                 out = build(u, m); tmp = BANK / f"{u}.rep_os2s2{m}.{os.getpid()}.tmp.npz"; np.savez_compressed(tmp, **out); tmp.replace(BANK / f"{u}.rep_os2s2{m}.npz")
-                msg.append(f"{m}: 分支 {int(out['n_branch'])} 锚点 {len(out['C'])} 最长边 {float(out['edge_max_mm']):.1f}" + (f" 复现主库 {int(out['reproduces_bank'])}" if m == "orig" else ""))
+                msg.append(f"{m}: branch {int(out['n_branch'])} anchors {len(out['C'])} longest edge {float(out['edge_max_mm']):.1f}" + (f" matches native bank {int(out['reproduces_bank'])}" if m == "orig" else ""))
             print(f"{u} | " + " | ".join(msg) + f" | {time.monotonic() - t0:.1f}s", flush=True)
         except Exception:                                                 # noqa: BLE001
             (BANK / f"FAILED_os2s2fix_{u}.txt").write_text(traceback.format_exc()); print(f"{u} FAILED", flush=True)

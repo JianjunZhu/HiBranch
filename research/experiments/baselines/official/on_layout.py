@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""B8 OccNet 官方臂：把官方 scripts/sample_mesh.py 的输出摆成官方数据集布局（相当于官方 install.sh 的那一步）。
+"""B8 OccNet official arm: arrange the output of official scripts/sample_mesh.py into the official dataset layout (equivalent to the step in official install.sh).
 
-  <data>/mixed/<uid>/points.npz、pointcloud.npz（符号链接到 sample_mesh.py 的输出）
-  <data>/mixed/{train,val,test}.lst：train = 训练名单；val = 官方训练循环用的验证划分（取自 Train，不是本项目的 Val）；
-                                    test = 本项目的 Val（只给收尾的编码 / 解码用，官方训练循环不读它）。
-名单行尾不留空行（官方 Shapes3dDataset 按 '\n' 切分，空行会变成一个读不到的空模型）。
+  /data/mixed/<uid>/points.npz, pointcloud.npz (symbolic link to output of sample_mesh.py)
+  <data>/mixed/{train,val,test}.lst: train = training list; val = official validation split for training loop (taken from Train, not this project's Val);
+                                    test = this project's Val (only used for final encoding/decoding; official training loop does not read it).
+No blank lines at the end of the list (official Shapes3dDataset by '\n' split, newlines will become an unreadable empty model).
 """
 import argparse, os
 from pathlib import Path
@@ -28,7 +28,7 @@ def main():
             else:
                 ok.append(u)
         (cat / f"{split}.lst").write_text("\n".join(ok))
-        print(split, len(ids), "可用", len(ok))
+        print(split, len(ids), "available", len(ok))
 
 
 if __name__ == "__main__":

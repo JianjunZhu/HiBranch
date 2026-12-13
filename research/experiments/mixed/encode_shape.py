@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""形状码的编码（按例拟合）与端到端评估（EXPERIMENT_LOG §82.7）。只读 Val（Test 须冻结后另行登记）。
+"""Encoding of shape codes (case-fitted) and end-to-end evaluation (EXPERIMENT_LOG §82.7). Read-only Val (Test must be frozen before further registration).
 
-两条流程（`--arms`）：
-  shape_rep    表征（os2s2）直接解码的锚点 + 形状码 → 读出           （rb2 旁路里已有监督点的补丁）
-  shape_codec  表征 → 编解码器（量化）→ 解码的锚点 + 形状码 → 读出  （闭环：形状码在压缩后的几何上拟合，
-               能顺带补偿几何压缩误差；监督点补丁按新锚点现算）
-形状码按例拟合（冻结读出网络，同 shape_readout.fit_codes），再按 --q 列表的步长量化（0 = 不量化），
-每个步长重建 {Phi<0} 并打六项指标；码率按「离散 Laplace、逐维尺度取自本批全部病例」估计（开发集口径，略乐观）。
+two processes (--arms):
+  shape_rep: anchors + shape code decoded directly (os2s2) → output (sidecar rb2 already contains supervised patch points)
+  shape_codec representation → codec (quantization) → decoded anchor + shape code → output (closed loop: shape code fits on compressed geometry),
+               Compensate for geometry compression errors; supervised patch recalculated based on new anchors)
+Shape code fitted by case (freeze readout network, same as shape_readout.fit_codes), then quantized by step size in --q list (0 = no quantization),
+Reconstruct at each step size {Phi<0} and evaluate six metrics; bitrate estimated using "discrete Laplace, per-dimensional scale drawn from all cases in this batch" (development set protocol, slightly optimistic).
 
-§82.16 编码端选项（缺省全关，与原行为相同；网络不动，只改「怎么拟合码」——编码器本来就看得到整张掩膜）：
-  --sched cos       拟合学习率余弦退火到 0（原为恒定 1e-2，末态带 Adam 噪声）
-  --dense-band N    支撑内全体表层体素（|EDT-SDF| < 2 体素，至多 N 个）加内外号铰链（边距 sign_m）
-  --dense-far N     离表面点改为支撑内 |SDF| >= 2 体素的体素中心至多 N 个（原为 rb2 里的 12000 个）
-  --mine R          拟合完重建一遍，把错判体素加进内外号监督，接着拟合 --mine-steps 步；重复 R 轮
+§82.16 Coding End Options (default fully off, same as original behavior; network unchanged, only modifies "how to fit the code" — the encoder already sees the full mask):
+  --sched cos       cosine annealing schedule to 0 (originally constant 1e-2, final stage with Adam noise)
+  --dense-band N    support contains all surface voxels (|EDT-SDF| < 2 voxels, at most N of them) plus inner and outer hinge (clearance sign_m)
+  --dense-far N     change surface point to support inner |SDF| >= 2 voxel centers at most N (originally 12000 in rb2) voxels
+  --mine R          Fit completed, reconstruct once, add misclassified voxels to inner/outer supervision, then fit --mine-steps steps; repeat R rounds
 """
 import argparse, json, sys, time
 from pathlib import Path
@@ -30,7 +30,7 @@ from learned_local import Decoder                                               
 from train_b1 import blend                                                                        # noqa: E402
 
 
-QW = 2                                                     # query_patches 的 kd-tree 线程数（--workers；结果与线程数无关）
+QW = 2                                                     # number of threads for kd-tree in query_patches (--workers; result is independent of thread count)
 import entropy_model as EM                                                                          # noqa: E402
 from build_bank import ANATOMY as ANAT_OF                                                           # noqa: E402
 
@@ -45,8 +45,8 @@ def load_shape(path, dev):
 
 
 def cap_basis(t, own, n_branch, deg_c):
-    """§82.36 可辨识封顶：分支 b 的码曲线阶数 d_b = min(deg_c, n_b − 1)（n_b 为该分支自身的锚点数，0 个锚点为 −1、不传码）；
-    锚点基函数取 d_b 阶 Bernstein 基，其余列为 0（多出的控制点梯度为 0，始终为 0，不进码流）。→ (基 (n, deg_c+1), d_b)"""
+    """Identifiable cap: branch b's codeword order d_b = min(deg_c, n_b − 1) (n_b is the number of anchors on this branch; 0 anchors yields −1, no codeword transmission);
+    Anchor basis functions take d_b-th order Bernstein basis, all other columns are 0 (excess control point gradients are 0, always 0, not encoded) → (basis (n, deg_c+1), d_b)"""
     nanc = np.bincount(own[own >= 0], minlength=n_branch); db = np.minimum(deg_c, nanc - 1).astype(np.int64)
     Bm = np.zeros((len(own), deg_c + 1), np.float32)
     for d in range(deg_c + 1):
@@ -57,10 +57,10 @@ def cap_basis(t, own, n_branch, deg_c):
 
 
 def codec_tree(uid, codec, stats, K, keep_b, n_far, dev, deg_c=3, geo=None, deg_cap=False):
-    """编解码器输出 → 解码锚点 → 现算监督点补丁（与 build_rb2.one 同规则），组装成与 rb2 同格式的 dict。
+    """Codec output → decode anchor → compute supervision patch (same rules as build_rb2.one), assemble into dict with same format as rb2.
 
-    geo = (几何码流配置, Prior64)（§82.30）时，几何取自真实码流的解码结果：量化增益、反量化位姿、规范顺序的 junc；
-    几何字节 = 真实码流字节，逐例全字段解码核对，失败即报错。不给则为旧口径（连续增益 + 理想码长）。"""
+    geo = (geometry bitstream configuration, Prior64) (§82.30) when geometry is taken from the decoding result of the real bitstream: quantization gain, dequantized pose, normalized order of junc;
+    geometry_bytes = real_bitstream_bytes, per_case full-field decode verification, fail then error. Not provided then old protocol (continuous gain + ideal code length)."""
     from scipy import ndimage as ndi
     from graph_rep import decode_graph_meta
     from tree_graph import query_patches
@@ -71,7 +71,7 @@ def codec_tree(uid, codec, stats, K, keep_b, n_far, dev, deg_c=3, geo=None, deg_
         from geo_bitstream import honest_geometry
         rr, ginfo = honest_geometry(codec, stats, geo[0], geo[1], r, dev)
         if not ginfo["ok"]:
-            raise RuntimeError(f"几何码流解码核对失败 {ginfo['ok_detail']}")
+            raise RuntimeError(f"Geometry bitstream verification failed {ginfo['ok_detail']}")
         n = rr["n_branch"]; gb = float(ginfo["bytes"])
     else:
         with torch.no_grad():
@@ -103,7 +103,7 @@ def codec_tree(uid, codec, stats, K, keep_b, n_far, dev, deg_c=3, geo=None, deg_
 
 
 def sign_points(sdf, sup, sp, C, R, lo, hi, cap, seed):
-    """支撑内 lo <= |SDF|/体素 < hi 的体素中心（至多 cap 个，随机取）→ 补丁 + SDF 值（符号：+ 在外 / − 在内）。"""
+    """support inner lo <= |SDF|/voxel < hi: randomly sample up to cap voxel centers and return patches and SDF values (positive outside, negative inside)."""
     from tree_graph import query_patches
     vox = float(np.mean(sp)); a = np.abs(sdf)
     cand = np.argwhere(sup & (a >= lo * vox) & (a < hi * vox))
@@ -114,10 +114,10 @@ def sign_points(sdf, sup, sp, C, R, lo, hi, cap, seed):
 
 
 class Support:
-    """一条流程（锚点 C, R）支撑内全部体素中心及其补丁，只查一次（--support-cache，§82.16 提速）。
+    """A flow (anchor C, R) supports all voxel centers and patches inside, checked once (--support-cache, §82.16 speedup).
 
-    重建各 q、回挖、全体素监督都从这里取。候选顺序与 np.argwhere 相同，重建的分块与 rasterise 相同，
-    因此抽样、错判集合与逐次现查逐一相同。
+    Reconstruction of each q, back-dig, and overall primitive supervision is taken from here. Candidate order matches np.argwhere, reconstructed blocks match rasterise,
+    Thus, sampling, misclassification set, and sequential inspection are identical.
     """
 
     def __init__(self, C, R, shape, sp, chunk=500_000):
@@ -129,7 +129,7 @@ class Support:
         self.cov = (self.idx >= 0).any(1)
 
     def sign_points(self, sdf, sp, lo, hi, cap, seed):
-        """同 sign_points：lo <= |SDF|/体素 < hi 的支撑体素，至多 cap 个（同一随机数、同一顺序）。"""
+        """same sign_points: lo <= |SDF|/Voxel < hi's support voxels, at most cap ones (same random number, same order)."""
         vox = float(np.mean(sp)); a = np.abs(sdf[tuple(self.vox.T)])
         cand = np.flatnonzero((a >= lo * vox) & (a < hi * vox))
         if len(cand) > cap:
@@ -147,14 +147,14 @@ class Support:
                 a_ = (T(self.idx[s][cov], torch.int64), T(self.wgt[s][cov]), T(self.off[s][cov]), T(self.rad[s][cov]))
                 if film is None:
                     phi = blend(z, dec, *a_).cpu().numpy()
-                else:                                     # 逐例 FiLM（§82.25）：同一组系数广播到全部点
+                else:                                     # Per case FiLM (§82.25): Same coefficients broadcast to all points
                     n_ = len(a_[0]); phi = blend_film(z, dec, *a_, film[0].expand(n_, *film[0].shape),
                                                       film[1].expand(n_, *film[1].shape)).cpu().numpy()
                 w = self.vox[s][cov][phi < 0]; out[w[:, 0], w[:, 1], w[:, 2]] = True
         return out
 
     def errors(self, pred, L):
-        """支撑内、有补丁覆盖的错判体素 → 补丁 + 内外号（同 argwhere((pred != L) & sup) 再去掉无覆盖的）。"""
+        """support with patch-covered misclassified voxels → patch + innerouter label (same argwhere((pred != L) & sup) then remove uncovered ones)."""
         v = tuple(self.vox.T); e = np.flatnonzero((pred[v] != L[v]) & self.cov)
         return self.idx[e], self.wgt[e], self.off[e], self.rad[e], np.where(L[v][e], -1.0, 1.0), int(((pred != L)[v]).sum())
 
@@ -180,37 +180,37 @@ def main():
     ap.add_argument("--fit-steps", type=int, default=1500); ap.add_argument("--lr-code", type=float, default=1e-2)
     ap.add_argument("--datasets", default=""); ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--shards", type=int, default=1); ap.add_argument("--shard", type=int, default=0)
-    ap.add_argument("--post", default="", choices=["", "keep"], help="keep：预测后保留 >= max(100, 最大分量 1%%) 的连通分量（§82.14）")
+    ap.add_argument("--post", default="", choices=["", "keep"], help="keep: retain connected components of size >= max(100, 1%% of the largest component) after prediction")
     ap.add_argument("--qat-q", type=float, default=0.0); ap.add_argument("--qat-steps", type=int, default=500)
-    ap.add_argument("--lam-code", type=float, default=None, help="覆盖检查点里的形状码 L2 先验")
+    ap.add_argument("--lam-code", type=float, default=None, help="Coverage checkpoint shape code L2 prior")
     ap.add_argument("--sched", default="const", choices=["const", "cos"])
     ap.add_argument("--dense-band", type=int, default=0); ap.add_argument("--dense-far", type=int, default=0)
     ap.add_argument("--dense-pts", type=int, default=16384); ap.add_argument("--dense-w", type=float, default=1.0)
     ap.add_argument("--mine", type=int, default=0); ap.add_argument("--mine-steps", type=int, default=1000)
     ap.add_argument("--mine-lr", type=float, default=3e-3); ap.add_argument("--mine-pts", type=int, default=8192)
-    ap.add_argument("--fit-pts", type=int, default=0, help="拟合每步薄壳点数（0 = 检查点里的训练值）")
+    ap.add_argument("--fit-pts", type=int, default=0, help="Fit number of shell points per step (0 = training value from checkpoint)")
     ap.add_argument("--fit-far-pts", type=int, default=0)
-    ap.add_argument("--deg-code", type=int, default=0, help="形状码曲线阶数（0 = 检查点里的训练值；解码器只见 z，可改）")
-    ap.add_argument("--support-cache", action="store_true", help="支撑体素的补丁每条流程只查一次（结果与现查相同，只提速）")
-    ap.add_argument("--fused", action="store_true", help="拟合时各项 blend 并成一次（同数学、同抽样，只提速）")
-    ap.add_argument("--qref", default="", choices=["", "ste", "sga"], help="§82.17：按目标步长做量化感知的接续拟合（需 --support-cache）")
+    ap.add_argument("--deg-code", type=int, default=0, help="Shape code curve order (0 = training value from checkpoint; decoder sees z, can be modified)")
+    ap.add_argument("--support-cache", action="store_true", help="Each patch of support voxels is checked only once per flow (result identical to current check, only speed-up)")
+    ap.add_argument("--fused", action="store_true", help="Blend terms are combined into a single evaluation (same math, same sampling, only faster)")
+    ap.add_argument("--qref", default="", choices=["", "ste", "sga"], help="§82.17: Quantization-aware continuation fitting based on target step size (requires --support-cache)")
     ap.add_argument("--qref-q", type=float, default=0.1); ap.add_argument("--qref-steps", type=int, default=1000)
     ap.add_argument("--qref-lr", type=float, default=3e-3); ap.add_argument("--qref-rounds", type=int, default=2)
-    ap.add_argument("--batch", type=int, default=0, help="一个进程同时拟合的病例数（多例并成一次前向，§82.16 提速；需 --support-cache）")
-    ap.add_argument("--film", action="store_true", help="§82.25：每例另带解码器隐藏层的 FiLM 系数，随码流传输（需 --batch）")
-    ap.add_argument("--split", default="Val", choices=["Train", "Val", "Test"], help="§82.29：Train 只用于拟合熵模型（配 --no-score）；§82.42.201：Test 须经冻结闸门")
-    ap.add_argument("--no-score", action="store_true", help="只产出量化符号，不重建、不打分（拟合熵模型用）")
-    ap.add_argument("--prior", type=Path, default=None, help="§82.29：熵模型 JSON；评估时按它做真实区间编码并核对解码")
-    ap.add_argument("--rate-lam", type=float, default=0.0, help="§82.29：SGA 阶段的码率权重（每 kB），需 --prior 与 --qref")
-    ap.add_argument("--rate-lams", default="", help="§82.29：多个 λ 共用主拟合与回挖，各接一段 SGA；输出 <out>_lam<λ>.jsonl")
-    ap.add_argument("--film-q", type=float, default=0.02); ap.add_argument("--film-lr", type=float, default=0.1, help="相对形状码学习率的倍数")
+    ap.add_argument("--batch", type=int, default=0, help="Number of cases fitted simultaneously by a process (multiple cases combined in one forward pass, §82.16 speedup; requires --support-cache)")
+    ap.add_argument("--film", action="store_true", help="§82.25: Per-case decoder hidden layer FiLM coefficients transmitted via bitstream (requires --batch)")
+    ap.add_argument("--split", default="Val", choices=["Train", "Val", "Test"], help="§82.29: Train is used only for fitting entropy models (with --no-score); §82.42.201: Test must pass the freeze gate")
+    ap.add_argument("--no-score", action="store_true", help="Output only quantized symbols, no reconstruction, no scoring (for entropy model fitting)")
+    ap.add_argument("--prior", type=Path, default=None, help="§82.29: Entropy model JSON; encode true interval as specified during evaluation and verify decoding")
+    ap.add_argument("--rate-lam", type=float, default=0.0, help="§82.29: Rate weight for SGA stage (per kB), requires --prior and --qref")
+    ap.add_argument("--rate-lams", default="", help="§82.29: Multiple λ share the main fit and back-dig, each connected to a segment of SGA; output <out>_lam<λ>.jsonl")
+    ap.add_argument("--film-q", type=float, default=0.02); ap.add_argument("--film-lr", type=float, default=0.1, help="multiple of relative shape code learning rate")
     ap.add_argument("--film-lam", type=float, default=1e-3)
-    ap.add_argument("--workers", type=int, default=2, help="kd-tree 查询线程数")
-    ap.add_argument("--geo-cfg", type=Path, default=None, help="§82.30：几何码流配置（geo_bitstream select 产出）；给了则几何取自真实码流的解码结果")
-    ap.add_argument("--deg-cap", action="store_true", help="§82.36：分支码曲线阶数按该分支锚点数封顶 d_b = min(阶, n_b − 1)")
-    ap.add_argument("--amp", default="", choices=["", "bf16"], help="§82.38：拟合时解码器前向用 bf16 自动混合精度（缺省 fp32）")
-    ap.add_argument("--rate-ctx", type=Path, default=None, help="§82.37：SGA 码率项的分支码部分改用这个形状码上下文熵模型（ctx_entropy / ctx_entropy_deg 的检查点）")
-    ap.add_argument("--uids-file", type=Path, default=None, help="§82.40：只编码名单里的病例（每行一个 uid）")
+    ap.add_argument("--workers", type=int, default=2, help="kd-tree query thread count")
+    ap.add_argument("--geo-cfg", type=Path, default=None, help="§82.30: Geometry bitstream configuration (geo_bitstream select output); if provided, geometry is taken from the decoded result of the real bitstream")
+    ap.add_argument("--deg-cap", action="store_true", help="§82.36: Branch curve degree capped by the number of anchors d_b = min(order, n_b − 1)")
+    ap.add_argument("--amp", default="", choices=["", "bf16"], help="§82.38: Forward decoder quantization uses automatic mixed precision bf16 (default fp32)")
+    ap.add_argument("--rate-ctx", type=Path, default=None, help="§82.37: The branch coding part of the SGA rate term uses this shape context entropy model (ctx_entropy / ctx_entropy_deg checkpoint)")
+    ap.add_argument("--uids-file", type=Path, default=None, help="§82.40: Code only cases listed in the list (one uid per line)")
     ap.add_argument("--out", type=Path, required=True); ap.add_argument("--device", default="cuda:6")
     a = ap.parse_args()
     global QW
@@ -225,34 +225,34 @@ def main():
         from geo_bitstream import load_cfg, Prior64
         a.GEO = (load_cfg(a.geo_cfg, codec), Prior64(codec))
     a.CTXRATE = None
-    if a.rate_ctx:                                            # §82.37：码率项用形状码上下文熵模型（需 --geo-cfg、--prior、--rate-lam）
-        assert a.GEO is not None and a.prior and a.rate_lam, "--rate-ctx 需要 --geo-cfg、--prior 与 --rate-lam"
+    if a.rate_ctx:                                            # Section 82.37: Rate term uses shape coders context entropy model (requires --geo-cfg, --prior, --rate-lam)
+        assert a.GEO is not None and a.prior and a.rate_lam, "--rate-ctx requires --geo-cfg, --prior, and --rate-lam"
         from ctx_rate import CtxRate
         a.CTXRATE = CtxRate(a.rate_ctx, codec, stats, a.GEO[0], dev)
-    if a.split == "Test":                                     # §82.42.201：Test 闸门——环境变量 ARBOR_TEST_FREEZE 指向冻结记录，逐个文件 sha256 核对通过才放行
+    if a.split == "Test":                                     # §82.42.201: Test Gate — environment variable ARBOR_TEST_FREEZE points to frozen records; permit passage only after individual file sha256 verification passes
         import hashlib, os
-        fz = os.environ.get("ARBOR_TEST_FREEZE"); assert fz, "读 Test 需要 ARBOR_TEST_FREEZE=<冻结记录>"
+        fz = os.environ.get("ARBOR_TEST_FREEZE"); assert fz, "Read Test requires ARBOR_TEST_FREEZE=<freeze records>"
         bad = [f for f, h in json.load(open(fz))["sha256"].items() if hashlib.sha256(open(f, "rb").read()).hexdigest() != h]
-        assert not bad, ("冻结核对失败", bad)
+        assert not bad, ("Freeze check failed", bad)
     ids = uids(a.split, set(a.datasets.split(",")) if a.datasets else None)
     if a.limit:
         ids = [x for ds in sorted({d for d, _ in ids}) for x in [y for y in ids if y[0] == ds][:a.limit]]
-    if a.uids_file:                                           # §82.40：按名单取病例（顺序同上，名单外的去掉）
+    if a.uids_file:                                           # §82.40: Select cases by list (in the same order as above, remove those not on the list)
         want = {l.strip() for l in open(a.uids_file) if l.strip()}
         ids = [x for x in ids if x[1] in want]
     ids = [u for i, (_, u) in enumerate(ids) if i % a.shards == a.shard]
     qs = [float(x) for x in a.q.split(",")]; arms = a.arms.split(",")
     if a.qref:
-        qs = [a.qref_q]                                       # 码是按这个步长拟合的，其他步长没有意义
+        qs = [a.qref_q]                                       # The code is fitted with this step size; other step sizes are meaningless
     a.out.parent.mkdir(parents=True, exist_ok=True)
     done = {json.loads(l)["uid"] for l in open(a.out)} if a.out.exists() else set()
     if a.rate_lams:
-        assert a.batch and a.support_cache and a.qref and a.prior, "--rate-lams 需要 --batch --support-cache --qref --prior"
+        assert a.batch and a.support_cache and a.qref and a.prior, "--rate-lams requires --batch --support-cache --qref --prior"
         run_lams(a, ids, arms, qs, gen, dec, ck, codec, stats, dev)
         return
-    if a.batch:                                               # 分批路径：出错的行（如显存不足）续跑时重算，汇总按 uid 取最后一行
+    if a.batch:                                               # Batch path: retry calculation on failed lines (e.g., out of GPU memory), summarize by uid taking the last row
         done = {r["uid"] for r in map(json.loads, open(a.out)) if "error" not in r} if a.out.exists() else set()
-        assert a.support_cache, "--batch 需要 --support-cache"
+        assert a.support_cache, "--batch requires --support-cache"
         with open(a.out, "a") as fh:
             run_batched(a, [u for u in ids if u not in done], arms, qs, gen, dec, ck, codec, stats, dev, fh)
         return
@@ -292,7 +292,7 @@ def main():
                     Zs, Zj = fit_codes(tree, gen, dec, a.fit_steps, a.lr_code, PTS, FPTS, A["center_w"], lam, dev,
                                        0, sw, sm, a.qat_q, a.qat_steps if a.qat_q > 0 else 0, sched=a.sched, dense_w=dw, fused=a.fused)
                     info["t_fit"] = round(time.monotonic() - tc, 1); tc = time.monotonic()
-                    for rnd in range(a.mine):                 # 回挖：错判体素（支撑内、有补丁覆盖）加进内外号监督，接着拟合
+                    for rnd in range(a.mine):                 # Back-excavation: Add misclassified voxels (support interior, with patch coverage) to internal/external supervision, then fit
                         if Sup is not None:
                             ie, we, oe, re_, sg, n_err = Sup.errors(Sup.rasterise(tree, gen, dec, Zs, Zj, dev), L)
                             info.setdefault("mine_err", []).append(n_err)
@@ -311,8 +311,8 @@ def main():
                                            1 + rnd, sw, sm, sched="cos", dense_w=a.dense_w, init=(Zs, Zj), fused=a.fused)
                     if a.mine:
                         info["t_mine"] = round(time.monotonic() - tc, 1)
-                    if a.qref:                                # 量化感知接续：按量化后的重建回挖错判，再以量化前向拟合（§82.17）
-                        assert Sup is not None, "--qref 需要 --support-cache"
+                    if a.qref:                                # Quantized perception continuity: reconstructive back-digging of misclassifications after quantization, followed by quantization-precise forward fitting (§82.17)
+                        assert Sup is not None, "--qref needed --support-cache"
                         qq = a.qref_q; tc = time.monotonic()
                         for rnd in range(a.qref_rounds):
                             ie, we, oe, re_, sg, n_err = Sup.errors(Sup.rasterise(tree, gen, dec, torch.round(Zs / qq) * qq,
@@ -336,10 +336,10 @@ def main():
                             from tree_reconstruct import keep_components
                             P = keep_components(P)
                         extra = {}
-                        if sym is not None:                   # 量化符号另存，码率在汇总时按全体病例的离散 Laplace 估
+                        if sym is not None:                   # Quantize symbol and rate allocation during summarization using discrete Laplace estimation over all cases
                             sdir = a.out.parent / (a.out.stem + "_sym"); sdir.mkdir(exist_ok=True)
                             fn = sdir / f"{u}__{arm}__q{q:g}.npz"; np.savez_compressed(fn, sym=sym.astype(np.int16))
-                            extra.update({"sym_file": str(fn), "n_sym": int(len(sym))})           # 与原写法等价
+                            extra.update({"sym_file": str(fn), "n_sym": int(len(sym))})           # Equivalent to the original formulation
                         res[str(q)] = score_full(P, ref) | extra
                     info["t_raster"] = round(time.monotonic() - tc, 1)
                     row[arm] = dict(res=res, band_err=tree.band_err(tree.latent(gen, Zs, Zj), dec), geo_bytes=geo_bytes, geo_info=raw.get("geo_info"),
@@ -351,7 +351,7 @@ def main():
 
 
 def run_batched(a, todo, arms, qs, gen, dec, ck, codec, stats, dev, fh):
-    """--batch：每 a.batch 例一组，组内全部（病例, 流程）的形状码一起拟合（fit_codes_multi），其余步骤逐例同单例路径。"""
+    """--batch: every a.batch cases as a group, fit_codes_multi for all (cases, processes) in the group; other steps per case follow single-case paths."""
     K = float(ck["K"]); D = ck["latent_dim"]; A = ck["args"]; DEGC = a.deg_code or ck.get("deg_code", 3)
     PTS, FPTS = a.fit_pts or A["pts"], a.fit_far_pts or A["far_pts"]
     lam = a.lam_code if a.lam_code is not None else A["lam_code"]; sw, sm = A.get("sign_w", 0.0), A.get("sign_m", 0.25)
@@ -362,7 +362,7 @@ def run_batched(a, todo, arms, qs, gen, dec, ck, codec, stats, dev, fh):
     a.DEGC, a.D = DEGC, D
     for g0 in range(0, len(todo), a.batch):
         group = todo[g0:g0 + a.batch]; items = []; rows = {}
-        for u in group:                                           # 逐例准备：参照、锚点、支撑缓存、全体素监督集
+        for u in group:                                           # Per-case preparation: reference, anchor, support cache, full primitive supervision set
             t0 = time.monotonic(); row = dict(uid=u, ds=u.split("__")[0]); rows[u] = [row, t0]
             try:
                 d = np.load(BANK / f"{u}.npz"); sp = d["spacing"].astype(np.float64); L = load_mask(d)
@@ -393,14 +393,14 @@ def run_batched(a, todo, arms, qs, gen, dec, ck, codec, stats, dev, fh):
                 row["error"] = repr(ex)[:300]
         if items:
             try:
-                for it in items:                                  # 拆组重试时从同一初始监督集重来
+                for it in items:                                  # Retry grouping from the same initial supervision set
                     it["sets0"] = list(it["tree"].sign_sets)
                 codes = fit_split(items, a, gen, dec, A, PTS, FPTS, lam, sw, sm, dw, dev)
             except Exception as ex:
                 codes = None
                 for it in items:
                     rows[it["u"]][0]["error"] = repr(ex)[:300]
-            for it, c in zip(items, codes or []):               # 逐例评估：显存不足只影响该例，清缓存、改小分块重试
+            for it, c in zip(items, codes or []):               # Per-case evaluation: out-of-memory only affects this case; clear cache, reduce block size, and retry
                 if isinstance(c, BaseException):
                     rows[it["u"]][0]["error"] = repr(c)[:300]; continue
                 Zs, Zj = c[0], c[1]; fl = (c[2], c[3]) if len(c) == 4 else None; err = None
@@ -419,7 +419,7 @@ def run_batched(a, todo, arms, qs, gen, dec, ck, codec, stats, dev, fh):
         for u in group:
             row, t0 = rows[u]
             if not any(x in row for x in arms) and "error" not in row:
-                row["error"] = "未产出"
+                row["error"] = "no output"
             row["sec"] = round(time.monotonic() - t0, 1)
             fh.write(json.dumps(row) + "\n"); fh.flush()
         del items
@@ -427,8 +427,8 @@ def run_batched(a, todo, arms, qs, gen, dec, ck, codec, stats, dev, fh):
 
 
 def evaluate_item(it, Zs, Zj, a, qs, gen, dec, dev, DEGC, chunk=250_000, film=None):
-    """一例一条流程：各 q 量化 → 重建 → KC → 六项指标；量化符号另存（码率在汇总时估）。
-    film=(g, b)（§82.25）：q > 0 时 FiLM 系数按 --film-q 量化，符号另存为 sym_film。"""
+    """One case, one process: each q quantized → reconstruction → KC → six metrics; quantization symbols saved separately (bitrate estimated during aggregation).
+    film=(g, b) (§82.25): FiLM coefficient quantized by --film-q when q > 0, symbol saved as sym_film."""
     tc = time.monotonic(); res = {}; tree = it["tree"]; u = it["u"]
     for q in qs:
         symf = None
@@ -437,13 +437,13 @@ def evaluate_item(it, Zs, Zj, a, qs, gen, dec, dev, DEGC, chunk=250_000, film=No
             sym = torch.cat([torch.round(Zs / q).flatten(), torch.round(Zj[:tree.n_junc] / q).flatten()]).cpu().numpy()
             if film is not None:
                 qf = a.film_q; fq = (torch.round(film[0] / qf) * qf, torch.round(film[1] / qf) * qf)
-                symf = torch.stack([torch.round(film[0] / qf), torch.round(film[1] / qf)]).cpu().numpy()   # (2, 层数, 宽度)
+                symf = torch.stack([torch.round(film[0] / qf), torch.round(film[1] / qf)]).cpu().numpy()   # (2, layers, width)
             else:
                 fq = None
         else:
             Zq, Jq, sym, fq = Zs, Zj, None, film
         extra = {}
-        if sym is not None and getattr(a, "PRIOR", None) is not None:   # 真实码流（§82.29）
+        if sym is not None and getattr(a, "PRIOR", None) is not None:   # Bitstream (§82.29)
             cls = EM.classes(tree.n_branch, tree.n_junc, DEGC, a.D, None if symf is None else symf.shape)
             ns = len(sym); sc = EM.scales_for(a.PRIOR, it["anatomy"], cls)
             nb_c, ok_c = EM.rc_encode(sym.astype(np.int64), sc[:ns])
@@ -463,15 +463,15 @@ def evaluate_item(it, Zs, Zj, a, qs, gen, dec, dev, DEGC, chunk=250_000, film=No
             arrs = dict(sym=sym.astype(np.int16))
             if symf is not None:
                 arrs["sym_film"] = symf.astype(np.int16)
-            if it.get("geo_sym") is not None:                                    # §82.31：几何码流的整数（潜码 yq、增益符号、父指针）
+            if it.get("geo_sym") is not None:                                    # §82.31: Integer geometry bitstream (latent code yq, gain symbol, parent pointer)
                 arrs.update({"geo_" + k: v for k, v in it["geo_sym"].items()})
-            if it.get("deg_b") is not None:                                      # §82.36：逐分支码曲线阶数（−1 = 不传码）
+            if it.get("deg_b") is not None:                                      # §82.36: Branch-wise curve order coding (−1 = no coding)
                 arrs["sym_deg"] = np.asarray(it["deg_b"], np.int8)
             np.savez_compressed(fn, **arrs)
-            extra.update({"sym_file": str(fn), "n_sym": int(len(sym))})           # 保留上面写入的真实码流信息（§82.29）
+            extra.update({"sym_file": str(fn), "n_sym": int(len(sym))})           # Retain the bitstream information written above (§82.29)
         res[str(q)] = (score_full(P, it["ref"]) if P is not None else {}) | extra
     info = it["info"] | it["timing"] | dict(t_raster=round(time.monotonic() - tc, 1))
-    be = None if film is not None else tree.band_err(tree.latent(gen, Zs, Zj), dec)   # FiLM 时薄壳误差需带调制，这里不报
+    be = None if film is not None else tree.band_err(tree.latent(gen, Zs, Zj), dec)   # FiLM thin shell error requires modulation; not reported here
     extra_f = {} if film is None else dict(film_abs=[float(film[0].abs().mean()), float(film[1].abs().mean())])
     gi = {"geo_info": it["geo_info"]} if it.get("geo_info") else {}
     return dict(res=res, band_err=be, geo_bytes=it["geo"], n_branch=tree.n_branch, n_junc=tree.n_junc, deg_code=DEGC) | info | extra_f | gi
@@ -482,10 +482,10 @@ def _is_oom(ex):
 
 
 def fit_split(items, a, gen, dec, A, PTS, FPTS, lam, sw, sm, dw, dev):
-    """一组的全部拟合阶段，返回与 items 对齐的列表：每项是 (Zs, Zj)，或单例仍显存不足时的异常对象。
+    """A list of all fitting stages, returning a list aligned with items: each item is (Zs, Zj), or an exception object when a singleton remains memory insufficient.
 
-    显存不足（GPU 与他人 / 其他分片共用，峰值在回挖与 SGA 阶段）时，等 20 s，把组对半拆开各自重来
-    （监督集恢复到拆组前）。单例仍不足只标记这一例，不连累同组其余病例（§82.23.1）。"""
+    Insufficient VRAM (GPU shared with others / other shards, peak during back-dig and SGA phases): wait 20s, split group in half and restart separately
+    (The supervision set is restored to its pre-split state). A single case is still insufficient; only mark this one case, without affecting other cases in the same group (§82.23.1)."""
     try:
         return fit_stages(items, a, gen, dec, A, PTS, FPTS, lam, sw, sm, dw, dev)
     except Exception as ex:
@@ -504,7 +504,7 @@ def fit_split(items, a, gen, dec, A, PTS, FPTS, lam, sw, sm, dw, dev):
 
 
 def rate_of(items, a, dev):
-    """§82.29：码率项所需的逐树尺度（按解剖取熵模型的各类尺度）；--rate-lam 为 0 时不加码率项。"""
+    """§82.29: Per-tree scale required for rate term (anatomy-based entropy model scales by tree type); --rate-lam 0 disables rate term."""
     if not a.rate_lam or a.PRIOR is None:
         return None
     nk, D = a.DEGC + 1, a.D; out = dict(lam=a.rate_lam, s=[], j=[], f=[], nj=[], ctx=[], ctxrate=getattr(a, "CTXRATE", None))
@@ -512,18 +512,18 @@ def rate_of(items, a, dev):
         sc = torch.as_tensor(np.asarray(a.PRIOR.get(it["anatomy"], a.PRIOR["_all"]), np.float32), device=dev)
         out["s"].append(sc[:nk * D].reshape(nk, D)); out["j"].append(sc[nk * D:nk * D + D])
         out["f"].append(sc[nk * D + D:].reshape(2, -1) if a.film else None); out["nj"].append(it["tree"].n_junc)
-        if out["ctxrate"] is not None:                    # §82.37：逐树的静态上下文（需几何码流整数）
+        if out["ctxrate"] is not None:                    # §82.37: Per-tree static context (requires geometry bitstream integer)
             out["ctx"].append(out["ctxrate"].tree_ctx(it["u"], it["anatomy"], it["geo_sym"], it.get("deg_b")))
     return out
 
 
 def fit_stages(items, a, gen, dec, A, PTS, FPTS, lam, sw, sm, dw, dev):
-    """主拟合 → 回挖（--mine）→ 量化感知接续（--qref），组内各树同步；返回每树 (Zs, Zj)，计时记到 it["timing"]。"""
+    """Main fit → back-dig (--mine) → quantized perception continuation (--qref), trees synchronized within group; return per-tree (Zs, Zj), record timing to it["timing"]."""
     trees = [it["tree"] for it in items]; tc = time.monotonic(); FILM = getattr(a, "FILM", None)
     codes = fit_codes_multi(trees, gen, dec, a.fit_steps, a.lr_code, PTS, FPTS, A["center_w"], lam, dev, 0, sw, sm,
                             sched=a.sched, dense_w=dw, film=FILM, amp=getattr(a, "amp", None))
     t_fit = round(time.monotonic() - tc, 1); tc = time.monotonic()
-    for rnd in range(a.mine):                         # 回挖（同单例路径；组内各树同步进行）
+    for rnd in range(a.mine):                         # Back-dig (same as single instance path; trees synchronized within group)
         for it, c in zip(items, codes):
             fl = (c[2], c[3]) if len(c) == 4 else None
             ie, we, oe, re_, sg, n_err = it["Sup"].errors(it["Sup"].rasterise(it["tree"], gen, dec, c[0], c[1], dev, film=fl), it["L"])
@@ -533,7 +533,7 @@ def fit_stages(items, a, gen, dec, A, PTS, FPTS, lam, sw, sm, dw, dev):
         codes = fit_codes_multi(trees, gen, dec, a.mine_steps, a.mine_lr, PTS, FPTS, A["center_w"], lam, dev, 1 + rnd,
                                 sw, sm, sched="cos", dense_w=a.dense_w, init=codes, film=FILM, amp=getattr(a, "amp", None))
     t_mine = round(time.monotonic() - tc, 1); tc = time.monotonic()
-    if a.qref and not getattr(a, "QREF_SKIP", False):  # 量化感知接续（§82.17）；--rate-lams 时由 run_lams 按 λ 分支另跑
+    if a.qref and not getattr(a, "QREF_SKIP", False):  # Quantitative perception continuity (§82.17); --rate-lams run by run_lams via λ branch alternative
         qq = a.qref_q
         for rnd in range(a.qref_rounds):
             for it, c in zip(items, codes):
@@ -553,7 +553,7 @@ def fit_stages(items, a, gen, dec, A, PTS, FPTS, lam, sw, sm, dw, dev):
 
 
 def qref_stage(items, codes, a, gen, dec, A, PTS, FPTS, lam, sw, sm, dev):
-    """只跑量化感知接续（SGA 等）这一段：从给定的码出发，按 a.rate_lam 加码率项（§82.29）。"""
+    """Only run the quantization-aware continuation (SGA, etc.): from the given code, add the a.rate_lam rate increment term (§82.29)."""
     trees = [it["tree"] for it in items]; FILM = getattr(a, "FILM", None); qq = a.qref_q; tc = time.monotonic()
     for rnd in range(a.qref_rounds):
         for it, c in zip(items, codes):
@@ -573,8 +573,8 @@ def qref_stage(items, codes, a, gen, dec, A, PTS, FPTS, lam, sw, sm, dev):
 
 
 def run_lams(a, ids, arms, qs, gen, dec, ck, codec, stats, dev):
-    """--rate-lams（§82.29）：每组病例先跑主拟合 + 回挖（共用），再对每个 λ 从同一状态各接一段 SGA、各自评估，
-    写 <out>_lam<λ>.jsonl（量化符号存 <out>_lam<λ>_sym/）。一例在所有 λ 的输出里都无错才算完成（续跑）。"""
+    """--rate-lams (§82.29): For each case, first run main fit + back-dig (shared), then for each λ, attach a segment of SGA from each state separately and evaluate,
+    Write <out>_lam<λ>.jsonl (store quantized symbols in <out>_lam<λ>_sym/). Consider one case correct across all λ outputs as completion (continue running)."""
     import copy
     lams = [float(x) for x in a.rate_lams.split(",")]; base_out = a.out
     outs = {l: base_out.parent / f"{base_out.stem}_lam{l:g}{base_out.suffix}" for l in lams}

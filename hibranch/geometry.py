@@ -16,32 +16,32 @@ V_MIN_ABS, V_MIN_REL = 100, 0.01
 
 
 def design(t, deg, basis=MONO):
-    """(n, deg+1) 设计矩阵。列序与 `np.vander` 一致（高次在前），以便单项式路径逐位不变。"""
+    """(n, deg+1) design matrix. Column order consistent with `np.vander` (higher degrees first) to preserve monomial path alignment bit by bit."""
     t = np.asarray(t, np.float64)
     if basis == MONO:
         return np.vander(t, deg + 1)
     if basis == BERN:
-        # 同样把高次放前面：第 j 列对应 k = deg - j
+        # Put higher orders first: the j-th column corresponds to k = deg - j
         return np.stack([comb(deg, deg - j) * t ** (deg - j) * (1.0 - t) ** j
                          for j in range(deg + 1)], 1)
-    raise ValueError(f"未知的基 {basis!r}，可选 {BASES}")
+    raise ValueError(f"unknown base {basis!r}, optional {BASES}")
 
 
 def elevate(coef, deg_to, basis=MONO):
-    """把 deg_from 阶的系数**精确**改写成 deg_to 阶（deg_to >= deg_from）的同一条曲线。
+    """Rewrite the deg_from degree coefficients exactly as deg_to degree (deg_to >= deg_from) coefficients of the same curve.
 
-    单项式：高次项补零（`np.vander` 高次在前，故在前面补行）。
-    Bernstein：标准升阶递推 b'_k = (k/d') b_{k-1} + (1 - k/d') b_k（此处按 k = deg - j 换算列序）。
+    Monomial: higher-order terms padded with zeros (np.vander has higher orders first, thus pad rows at the front).
+    Bernstein: standard degree recursion b'_k = (k/d') b_{k-1} + (1 - k/d') b_k (here, sequence index is converted as k = deg - j).
     """
     coef = np.atleast_2d(np.asarray(coef, np.float64))
     d = coef.shape[0] - 1
     if deg_to == d:
         return coef
-    assert deg_to > d, f"不支持降阶 {d} -> {deg_to}"
+    assert deg_to > d, f"Degree reduction is unsupported {d} -> {deg_to}"
     if basis == MONO:
         return np.vstack([np.zeros((deg_to - d, coef.shape[1])), coef])
-    for dd in range(d, deg_to):                   # 每次升一阶
-        b = coef[::-1]                            # 换成 k 升序：b[k]
+    for dd in range(d, deg_to):                   # Go up one level each time
+        b = coef[::-1]                            # change to k-th order: b[k]
         nb = np.empty((dd + 2, coef.shape[1]))
         for k in range(dd + 2):
             lo = b[k - 1] if k >= 1 else 0.0
@@ -57,13 +57,13 @@ def fit(P, deg, basis=MONO, oversample=None):
     P = np.asarray(P, np.float64)
     n = len(P)
     if n == 1:
-        # 常数函数：单项式只有常数项非零；Bernstein **所有控制点都等于该常数**（单位分解）。
+        # Constant function: a monomial has only a non-zero constant term; Bernstein: all control points equal this constant (unit decomposition).
         c = np.zeros((1, P.shape[1])); c[0] = P[0]
         return elevate(c, deg, basis), 0.0
     s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
     L = float(s[-1]); t = s / max(L, 1e-9)
-    # 阶数由**不同的 t 的个数**决定，不是锚点数：重合锚点（弧长退化、L ~ 0）让设计矩阵缺秩，
-    # `lstsq` 又会退回最小范数解，而那是随基变的。实测 245 个分支里有 7 个半径剖面因此分叉。
+    # The order is determined by the number of different t values, not the number of anchors: overlapping anchors (arc length degeneration, L ~ 0) cause the design matrix to be rank-deficient,
+    # `lstsq` will fall back to the minimum-norm solution, which varies with the basis. Empirical data from 245 branches show that 7 have radius profiles thus branching.
     n_t = len(np.unique(np.round(t, 12)))
     deg_eff = min(deg, n_t - 1)
     if oversample is not None:
@@ -304,7 +304,7 @@ def query_patches(P, C, R, max_patch=8, k=48, warn=True, workers=-1):
         return (np.full((0, max_patch), -1, np.int32), np.zeros((0, max_patch), np.float32),
                 np.zeros((0, max_patch, 3), np.float32), np.zeros((0, max_patch), np.float32))
     kk = min(k, len(C))
-    d, j = cKDTree(C).query(P, k=kk, workers=workers)          # 缺省全核；多人共用机器上由调用方限流
+    d, j = cKDTree(C).query(P, k=kk, workers=workers)          # Default full core; multiple users sharing machine with flow control by caller
     d = np.asarray(d).reshape(len(P), kk); j = np.asarray(j).reshape(len(P), kk)
     t = d / np.maximum(R[j], 1e-12)
     w = np.where(t < 1.0, (1.0 - t * t) ** 2, 0.0)
@@ -703,27 +703,27 @@ def _t_dense():
 
 
 def s_b_of(rep):
-    """真值（表征）半径沿分支的中位数，每分支 1 个（mm）。t 网格与 decode_graph_meta 相同。"""
+    """Ground truth (representation) median radius along branches, one per branch (mm). t-grid identical to decode_graph_meta."""
     t = _t_dense(); Ar = design(t, int(rep["rdeg"]), rep.get("basis", MONO))
     rp = np.asarray(rep["rprof"], np.float64).reshape(-1, int(rep["rdeg"]) + 1)
     return np.median(np.exp(np.clip(rp @ Ar.T, -6.0, 6.0)), axis=1)
 
 
 def const_rprof(s_b, rdeg, basis):
-    """每分支常数对数半径 log s_b 在 (rdeg, basis) 下的系数；断言重建为常数。"""
+    """log s_b coefficients in (rdeg, basis); assert reconstruction as constant."""
     t = _t_dense(); Ar = design(t, int(rdeg), basis)
     coef, *_ = np.linalg.lstsq(Ar, np.ones(len(t)), rcond=None)
     rp = np.log(np.asarray(s_b, np.float64))[:, None] * coef[None, :]
     err = np.abs(rp @ Ar.T - np.log(np.asarray(s_b, np.float64))[:, None]).max() if len(s_b) else 0.0
-    assert err < 1e-9, f"常数 rprof 残差 {err}"
+    assert err < 1e-9, f"constant rprof residual {err}"
     return rp
 
 
 def encode(curve, par, sb, anatomy, variant, stats):
-    """闭环编码。返回 (z (n, 12) float32；非根分支在 r12ns 下第 9–11 列置 0、不计数), 解码曲线 (n, 12) float64, n_geo)。"""
+    """Closed-loop encoding. Return (z(n, 12) float32; non-root branches in r12ns set 9–11 columns to 0, excluded), decode curve (n, 12) float64, n_geo)."""
     assert variant in ("r12n", "r12ns")
     n = len(par); C = np.asarray(curve, np.float64).reshape(n, 4, 3); S = stats[anatomy]
-    assert np.all(par < np.arange(n)), "父分支序号须小于子分支"
+    assert np.all(par < np.arange(n)), "Parent branch index must be less than child branch"
     D = np.zeros((n, 4, 3)); z = np.zeros((n, 12), np.float32); n_geo = 0
     for i in range(n):
         p = int(par[i]); s = float(sb[i]); st = S["root" if p < 0 else "child"]
@@ -734,7 +734,7 @@ def encode(curve, par, sb, anatomy, variant, stats):
             D[i, 3] = Q
         else:
             zi[3] = ((C[i, 3] - Q) / s - mu[3]) / sd[3]; D[i, 3] = Q + s * (zi[3].astype(np.float64) * sd[3] + mu[3]); n_geo += 3
-        for k in (2, 1, 0):                         # P2、P1、P0：相对已解码的下一个点
+        for k in (2, 1, 0):                         # P2, P1, P0: relative next decoded points
             zi[k] = ((C[i, k] - D[i, k + 1]) / s - mu[k]) / sd[k]
             D[i, k] = D[i, k + 1] + s * (zi[k].astype(np.float64) * sd[k] + mu[k]); n_geo += 3
         z[i] = zi.reshape(12)
@@ -742,7 +742,7 @@ def encode(curve, par, sb, anatomy, variant, stats):
 
 
 def decode(z, par, sb, anatomy, variant, stats):
-    """由 z（float32）还原曲线（float64）；r12ns 下非根分支忽略 z 的第 9–11 列。"""
+    """Reconstruct curve (float64) from z (float32); for non-root branches under r12ns, ignore z columns 9–11."""
     n = len(par); S = stats[anatomy]; D = np.zeros((n, 4, 3)); z = np.asarray(z, np.float32).reshape(n, 4, 3)
     for i in range(n):
         p = int(par[i]); s = float(sb[i]); st = S["root" if p < 0 else "child"]

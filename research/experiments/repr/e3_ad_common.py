@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""E3 × 自解码器对比方法（DeepSDF 官方版 / DGCI 128 维）的公用部分（EXPERIMENT_LOG §82.42.156 预登记）。
+"""Common part of E3 × VAE-based comparison method (DeepSDF official version / DGCI 128-dimensional) (EXPERIMENT_LOG §82.42.156 pre-registered).
 
-观测域 D_obs = O⁺ \\ H⁺（O⁺ / H⁺ = O / H 的 26 邻接膨胀 2 次，与 e3_eval.py 同一定义）。拟合点只取 D_obs 内。
-坐标约定：库掩膜数组序 (z, y, x)，体素 i 的中心在 i × 间距（mm），与 off_common.voxel_centers_mm、prep_mix_dgci 一致。
+Observation domain D_obs = O⁺ \\ H⁺ (O⁺ / H⁺ = O / H with 26-neighbor dilation twice, same definition as in e3_eval.py). Fitting points are only selected within D_obs.
+Coordinate convention: bank mask array index (z, y, x), voxel i center at i × spacing (mm), consistent with off_common.voxel_centers_mm, prep_mix_dgci.
 """
 import json, os, zlib
 from pathlib import Path
@@ -27,7 +27,7 @@ def unpack(z, key, shape):
 
 
 def cases(split, only=""):
-    assert split in SPLITS, "只允许 sel_ref / val（不读 Test）"
+    assert split in SPLITS, "Only allow sel_ref / val (do not read Test)"
     cs = [json.loads(l) for l in open(OUT / "cut" / split / "cases.jsonl")]
     if only:
         keep = set(only.split(","))
@@ -36,7 +36,7 @@ def cases(split, only=""):
 
 
 def load_case(split, cid):
-    """返回 O、H、D_obs（bool，数组序）、间距、形状、截桩信息。"""
+    """return O, H, D_obs (bool, array idx), spacing, shape, stub information."""
     z = np.load(OUT / "cut" / split / "cases" / f"{cid}.npz")
     sh = tuple(int(x) for x in z["shape"]); sp = z["spacing"].astype(np.float64)
     O = unpack(z, "O", sh); H = unpack(z, "H", sh)
@@ -51,7 +51,7 @@ def full_mask(uid):
 
 
 def in_mask(M, pts_mm, sp):
-    """点（数组序 mm）所在最近体素是否属于 M；框外记 False。"""
+    """Whether the nearest voxel of point (array index in mm) belongs to M; outside box: False."""
     ijk = np.rint(pts_mm / sp[None]).astype(np.int64)
     ok = np.all((ijk >= 0) & (ijk < np.asarray(M.shape)[None]), 1)
     out = np.zeros(len(pts_mm), bool)

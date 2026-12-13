@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""掩膜 → 网格文件（两个官方预处理共同的输入）。
+"""mask → grid file (common input for two official preprocessing steps).
 
-输出（OFF_WORK/mesh/）：
-  obj/<数据集>/<uid>/model.obj   DeepSDF 官方 preprocess_data.py 的数据源布局（<source>/<class>/<instance>/*.obj）
-  off/<uid>.off                  OccNet 官方 scripts/sample_mesh.py 的输入（in_folder/*.off）
-  meta.jsonl                     每例顶点 / 面数、是否闭合、耗时、文件字节
-用法：off_mesh.py --uids-file LIST --workers N
+Output (OFF_WORK/mesh/):
+  obj/<dataset>/<uid>/model.obj   Data source layout for DeepSDF official preprocess_data.py (<source>/<class>/<instance>/*.obj)
+  off/<uid>.off                  Input for OccNet official scripts/sample_mesh.py (in_folder/*.off)
+  meta.jsonl                     number of vertices/faces per case, whether closed, processing time, file size in bytes
+Usage: off_mesh.py --uids-file LIST --workers N
 """
 import argparse, json, time
 from multiprocessing import Pool

@@ -1,37 +1,37 @@
 #!/usr/bin/env python3
-"""§82.42.25 B8：OccNet 式 occupancy 全局潜码基线（每棵树一个全局潜码 + 共享 occupancy 解码器，BCE 监督）。
+"""§82.42.25 B8: OccNet-style occupancy global latent code baseline (one global latent code per tree + shared occupancy decoder, BCE supervised).
 
-是 experiments/baselines/deepsdf_global.py（B4，§82.42.9）的表示变体——解码器、数据管线、训练 / TTO
-协议全部同一，唯一变量是表示与损失：SDF 回归换成 occupancy BCE（logits → sigmoid；标签 occ = (y < 0)，
-内 1 外 0；三类监督点等权 + 潜码先验）。三档 D = 64 / 256 / 1024 → 256 / 1,024 / 4,096 B（fp32），
-与 DeepSDF 臂 z64/z256/z1024 同字节点，图 4 直接叠加对比。
+variant representation—decoder, data pipeline, training/TTO of experiments/baselines/deepsdf_global.py (B4, §82.42.9)
+All protocols are identical; the only variable is representation and loss: SDF regression replaced with occupancy BCE (logits → sigmoid; label occ = (y < 0)),
+Inner 1 Outer 0; three types of supervised points equally weighted + latent code prior). Three tiers D = 64 / 256 / 1024 → 256 / 1,024 / 4,096 B (fp32),
+Same node as DeepSDF arm z64/z256/z1024, direct overlay comparison in Figure 4.
 
-监督（与 DeepSDF 臂同点集；全框缓存直接复用 outputs/baselines/deepsdf/box，不重算）
-  薄壳    库主文件 P / y_mesh（|EDT-SDF| < 2 体素的体素中心）：BCE(logits, (y_mesh < 0))，内 1 外 0。
-  离表面  库旁路 <uid>.far.npz（锚点支撑区内 |EDT-SDF| ≥ 2 体素）：同上；无此类点该项记 0（乘 cnt>0 掩码）。
-  全框    deepsdf/box/<uid>.npz：裁剪框内 |EDT-SDF| ≥ 2 体素的体素中心均匀抽 N_BOX 个，同上。
-  先验    LAM_CODE · mean_d(z²)                                                                         （LAM_CODE = 1e-3）
-  每步每棵树抽 薄壳 8192 + 离表面 2048 + 全框 2048 个点；训练时每例最多用库中 30000 个薄壳点与 12000 个
-  离表面点、全框 20000 个全用（--keep-band / --keep-far，同 DeepSDF 臂）；TTO 用该例全部点。
-  OccNet 原文的 0.5 软表面标签不做：薄壳点在 ±2 体素带内，硬标签由 EDT-SDF 符号给出（预登记 §82.42.25）。
+Supervision (with same point set as DeepSDF arm; directly reuse full-frame cache outputs/baselines/deepsdf/box, no recomputation)
+  Thin shell  master file P / y_mesh (|EDT-SDF| < 2 voxel voxel center): BCE(logits, (y_mesh < 0)), inner 1 outer 0.
+  Distance from surface  bank sidecar <uid>.far.npz (anchor support region) |EDT-SDF| ≥ 2 voxels): same as above; record 0 for such points if no such points (masked by cnt > 0).
+  Full bounding box: deepsdf/box/<uid>.npz: within cropping box |EDT-SDF| Sample uniformly N_BOX centers of voxels with at least 2 voxels, as above.
+  Prior    LAM_CODE · mean_d(z²)                                                                         (LAM_CODE = 1e-3)
+  At each step, each tree samples 8192 shell points + 2048 surface points + 2048 full-frame points; during training, each case uses at most 30,000 shell points and 12,000
+  20000 points from surface and full bounding box (--keep-band / --keep-far, same as DeepSDF arm); TTO uses all points from this case.
+  OccNet's original 0.5 soft label is not applied: shell points within ±2 voxel band; hard labels are given by EDT-SDF symbol (pre-alignment §82.42.25).
 
-坐标与输出（同 DeepSDF 臂）
-  坐标  物理 mm，库的约定：体素中心 = 裁剪框内下标 × 间距。每例按裁剪框归一化：
-          c = (crop_shape − 1) ⊙ spacing / 2，s = max((crop_shape − 1) ⊙ spacing) / 2，x̃ = (x − c) / s。
-  输出  网络输出 o 是 logits；occ = sigmoid(o)，提取阈值 0.5 ⟺ o > 0。每例表示 = D 个 fp32 = 4·D 字节。
+Coordinates and output (same as DeepSDF arm)
+  Coordinate: physical mm; bank convention: voxel center = index within cropping box × spacing; each case normalized to cropping box:
+          c = (crop_shape − 1) ⊙ spacing / 2, s = max((crop_shape − 1) ⊙ spacing) / 2, x̃ = (x − c) / s.
+  Network output o is logits; occ = sigmoid(o), threshold 0.5 ⟺ o > 0. Each case represents = D fp32 = 4·D bytes.
 
-主配置（三档只差 D）：GlobalDecoder relu 宽 512 × 8 个隐藏层（同 DeepSDF 臂），150000 步 × 每步 16 棵树
-（按温度抽样），解码器 Adam lr 5e-4、潜码 SparseAdam lr 1e-3，均余弦退火到 0；潜码初值 N(0, 1/D)；seed 0；
-fp32 + TF32；--micro 2（梯度累积，只为省显存）；只取最后一步的检查点（不在 Val 上挑）。
+Main config (3-tier difference D): GlobalDecoder relu width 512 × 8 hidden layers (same as DeepSDF arm), 150000 steps × 16 trees per step
+(Temperature sampling), decoder Adam lr 5e-4, latent code SparseAdam lr 1e-3, both cosine annealed to 0; latent code initial value N(0, 1/D); seed 0;
+fp32 + TF32; --micro 2 (gradient accumulation, solely for VRAM savings); only retain the checkpoint from the last step (no checkpoint picking on Val).
 
-子命令
-  prep   为 Train / Val（或 --uids）确认全框监督点缓存（本臂复用 deepsdf/box，已存在即跳过）。
-  train  自解码训练（只用 Train；--limit N 为小批量：按数据集轮转取前 N 例）。解码器 Adam + 余弦退火；
-          潜码 nn.Embedding(sparse) + SparseAdam + 余弦退火。可从 last.pt 续训。
-  fit    冻结解码器，在 --uids（val = Val 全部 704 例）上逐例拟合潜码：OccNet 官方 generate.py 口径——
-          初值 N(0, 0.01²)、Adam lr 1e-3、共 800 步、第 400 步起 lr × 0.1、损失与训练同式（含潜码先验）；
-          潜码存 codes/<uid>.npy（fp32），再只凭存下的潜码在全部体素中心上求 o，取 o > 0 →
-          keep_components（同本方法）→ masks/<uid>.npz；bytes.jsonl 记录每例 Dice 与耗时（同 DeepSDF 臂）。
+Subcommands
+  prep: confirm bounding box supervision points cache for Train/Val (or --uids), reusing arm's deepsdf/box (skip if already exists).
+  train auto-encoding training (only using Train; --limit N for mini-batch: take first N cases per dataset epoch). decoder Adam + cosine annealing;
+          latent code nn.Embedding(sparse) + SparseAdam + cosine annealing. trainable from last.pt.
+  fit frozen decoder, per case fit latent code on --uids (val = Val all 704 cases): OccNet official generate.py protocol——
+          Initial value N(0, 0.01²), Adam lr 1e-3, 800 steps, lr × 0.1 from step 400, loss and training same formula (includes latent code prior);
+          latent code stored in codes/<uid>.npy (fp32), then recover o at all voxel centers solely from the saved latent code, keep o > 0 →
+          keep_components (same as this method)→ masks/<uid>.npz; bytes.jsonl records Dice score and duration per case (same as DeepSDF arm).
 """
 import argparse
 import fcntl
@@ -51,13 +51,13 @@ sys.path.insert(0, str(ROOT / "experiments/mixed")); sys.path.insert(0, str(ROOT
 from common import BANK, uids, load_mask, dataset_weights                  # noqa: E402
 
 OUT = ROOT / "outputs/baselines"
-WORK = OUT / "occnet"                      # 检查点、日志（outputs/ 不入 git）
-BOXDIR = OUT / "deepsdf" / "box"           # 全框监督点复用 DeepSDF 臂缓存（§82.42.9 prep 生成，同一点集）
+WORK = OUT / "occnet"                      # Checkpoints, logs (outputs/ not in git)
+BOXDIR = OUT / "deepsdf" / "box"           # Full-frame supervision point reuse DeepSDF arm cache (§82.42.9 prep generation, same point set)
 N_BOX = 20000
-LAM_CODE = 1e-3                            # 潜码先验（同 §82.42.9）
+LAM_CODE = 1e-3                            # Latent code prior (same as §82.42.9)
 SETS = ("band", "far", "box")
-TERMS = ("band", "far", "box")             # 损失各项（记录用）
-CHUNK = 1 << 19                            # 全体素求值的分块（点数）
+TERMS = ("band", "far", "box")             # Loss items (for recording)
+CHUNK = 1 << 19                            # Block-wise evaluation (point count) of global primitives
 
 
 def seed_of(tag, uid):
@@ -65,7 +65,7 @@ def seed_of(tag, uid):
 
 
 def frame(shape, sp):
-    """裁剪框归一化：c = (shape − 1)⊙sp / 2，s = max((shape − 1)⊙sp) / 2（mm）。"""
+    """Normalization of clip box: c = (shape − 1)⊙sp / 2, s = max((shape − 1)⊙sp) / 2 (mm)."""
     ext = (np.asarray(shape, np.float64) - 1.0) * np.asarray(sp, np.float64)
     return ext / 2.0, float(ext.max() / 2.0)
 
@@ -78,7 +78,7 @@ def train_ids(limit=0):
     for ds, u in ids:
         by.setdefault(ds, []).append(u)
     out, k = [], 0
-    while len(out) < limit:                                    # 按数据集（字母序）轮转：各取第 k 例，直到够数
+    while len(out) < limit:                                    # Rotate by dataset (lexicographic order): select the k-th case until sufficient samples are obtained
         for ds in sorted(by):
             if k < len(by[ds]) and len(out) < limit:
                 out.append(by[ds][k])
@@ -89,7 +89,7 @@ def train_ids(limit=0):
 def resolve_uids(spec):
     if spec == "val":
         return [u for _, u in uids("Val")]
-    if spec.startswith("val_first:"):                         # 每个数据集前 n 例
+    if spec.startswith("val_first:"):                         # first n cases in each dataset
         n = int(spec.split(":")[1]); ids = uids("Val")
         return [x[1] for ds in sorted({d for d, _ in ids}) for x in [y for y in ids if y[0] == ds][:n]]
     if spec.startswith("file:"):
@@ -98,11 +98,11 @@ def resolve_uids(spec):
 
 
 def assert_not_test(ids):
-    """Test 冻结前不读：任何 Test 病例进入本脚本即报错（同 §82.42.9）。"""
+    """Test freeze before reading: any Test case entering this script will fail (same as §82.42.9)."""
     test = {u for _, u in uids("Test")}
     bad = [u for u in ids if u in test]
     if bad:
-        raise SystemExit(f"拒绝处理 Test 病例 {len(bad)} 例：{bad[:3]}")
+        raise SystemExit(f"Refuse to process case Test {len(bad)} cases: {bad[:3]}")
 
 
 def append_jsonl(path, rec):
@@ -110,32 +110,32 @@ def append_jsonl(path, rec):
         fcntl.flock(fh, fcntl.LOCK_EX); fh.write(json.dumps(rec, ensure_ascii=False) + "\n"); fh.flush(); fcntl.flock(fh, fcntl.LOCK_UN)
 
 
-# ---------------------------------------------------------------- prep：全框离表面监督点（复用 DeepSDF 臂缓存）
+# ---------------------------------------------------------------- prep: full bounding box surface supervision points (reusing DeepSDF arm cache)
 
 def prep_main(a):
-    """本臂不生成新缓存：全框监督点同 DeepSDF 臂（同一体素中心点集），只核对缓存齐不齐。"""
+    """This arm does not generate new cache: full-frame supervision points match DeepSDF arm (same voxel center point set), only verify cache completeness."""
     BOXDIR.mkdir(parents=True, exist_ok=True)
     ids = resolve_uids(a.uids) if a.uids else [u for _, u in uids("Train") + uids("Val")]
     assert_not_test(ids)
     missing = [u for u in ids if not (BOXDIR / f"{u}.npz").is_file()]
-    print(f"全框缓存核对：{len(ids)} 例，缺 {len(missing)}（复用 outputs/baselines/deepsdf/box；"
-          f"缺的请用 deepsdf_global.py prep 生成）", flush=True)
+    print(f"Full-frame cache verification: {len(ids)} cases, missing {len(missing)}(Reuse outputs/baselines/deepsdf/box; "
+          f"Missing parts please generate using deepsdf_global.py prep", flush=True)
 
 
-# ---------------------------------------------------------------- 数据：逐例读入 → 全部常驻 GPU
+# Data: per case input → fully resident on GPU
 
 def load_case(uid, keep_band=0, keep_far=0):
-    """keep_band / keep_far > 0：每例最多用 N 个薄壳 / 离表面点（训练取 30000 / 12000）。"""
+    """keep_band / keep_far > 0: at most N shell fragments / surface points per case (training: 30000 / 12000)."""
     d = np.load(BANK / f"{uid}.npz"); sp = d["spacing"].astype(np.float64)
     shape = tuple(int(x) for x in d["crop_shape"]); c, s = frame(shape, sp); vox = float(np.mean(sp))
     nrm = lambda P: ((np.asarray(P, np.float64) - c) / s).astype(np.float32)
     yb = d["y_mesh"].astype(np.float32); bad = ~np.isfinite(yb)
-    if bad.any():                                                          # 同 DeepSDF 臂的回退（y_mesh 非有限时用 EDT-SDF）
+    if bad.any():                                                          # Retreat arm as in DeepSDF (use EDT-SDF when y_mesh is not finite)
         yb = np.where(bad, d["y"].astype(np.float32), yb)
     f = np.load(BANK / f"{uid}.far.npz"); x = np.load(BOXDIR / f"{uid}.npz")
-    kb = keep_band or len(yb)                                            # 库的薄壳点本身是随机次序，取前 N 即随机子集
+    kb = keep_band or len(yb)                                            # The shell points of the bank are in random order; take the first N as a random subset
     fi = np.arange(len(f["y"]))
-    if keep_far and len(fi) > keep_far:                                  # 离表面点按体素下标排好序，须随机取子集
+    if keep_far and len(fi) > keep_far:                                  # Sort surface points by voxel indices; randomly sample a subset
         fi = np.sort(np.random.default_rng(seed_of("occnet-far", uid)).choice(len(fi), keep_far, replace=False))
     return dict(uid=uid, ds=uid.split("__")[0], vox=vox, s=s, c=c, sp=sp, shape=shape, n_bad_ymesh=int(bad[:kb].sum()),
                 band=(nrm(d["P"][:kb]), yb[:kb]), far=(nrm(f["P"][fi]), f["y"][fi].astype(np.float32)),
@@ -143,7 +143,7 @@ def load_case(uid, keep_band=0, keep_far=0):
 
 
 class Pack:
-    """一组病例的监督点常驻 GPU：每类点一条拼接数组 + 逐例偏移与个数（同 DeepSDF 臂）。"""
+    """Supervision points per case resident on GPU: one concatenated array per class + per-case offset and count (same as DeepSDF arm)."""
 
     def __init__(self, cases, dev):
         import torch
@@ -163,7 +163,7 @@ class Pack:
         return int(sum(self.X[k].numel() * 4 + self.Y[k].numel() * 4 for k in SETS))
 
     def sample(self, tid, n, gen):
-        """tid (T,)（int64 张量）→ {类: (坐标 (T, n_k, 3), 目标 (T, n_k), 该树有无此类点 (T,))}。"""
+        """tid (T,) (int64 tensor) → {class: (coordinates (T, n_k, 3), target (T, n_k), has_this_point_in_tree (T,))}."""
         import torch
         out = {}
         for k in SETS:
@@ -178,10 +178,10 @@ class Pack:
         return out
 
 
-# ---------------------------------------------------------------- 前向与损失
+# Forward and loss
 
 def phi_norm(net, D, z, X):
-    """z (T, D)，X (T, n, 3) → 归一化单位 logits (T, n)。第一层拆成 z 部分（逐树）与 x̃ 部分（逐点）。"""
+    """z (T, D), X (T, n, 3) → normalized unit logits (T, n). First layer split into z part (per tree) and x̃ part (per point)."""
     import torch
     lin0 = net.net[0]
     h = torch.relu(X @ lin0.weight[:, D:].T + (z @ lin0.weight[:, :D].T + lin0.bias)[:, None, :])
@@ -189,7 +189,7 @@ def phi_norm(net, D, z, X):
 
 
 def check_split_forward(net, D, dev):
-    """拆分前向与 GlobalDecoder.forward(cat[z, x̃]) 的数值核对（fp32，关 TF32 比较；同 §82.42.9）。"""
+    """Numerical validation of forward pass versus GlobalDecoder.forward(cat[z, x̃]) (fp32, TF32 disabled; same as §82.42.9)."""
     import torch
     g = torch.Generator(device=dev).manual_seed(123)
     z = torch.randn(3, D, device=dev, generator=g); X = torch.rand(3, 257, 3, device=dev, generator=g) * 2 - 1
@@ -200,12 +200,12 @@ def check_split_forward(net, D, dev):
     torch.backends.cuda.matmul.allow_tf32 = tf
     err = float((a - b).abs().max()); scale = float(b.abs().max()) + 1e-12
     if not err <= 1e-5 * max(scale, 1.0):
-        raise RuntimeError(f"拆分前向与 GlobalDecoder.forward 不一致：max|差| = {err:.3e}（量级 {scale:.3e}）")
+        raise RuntimeError(f"Splitting forward and GlobalDecoder.forward inconsistency: max|difference| = {err:.3e}(order of magnitude {scale:.3e})")
     return err
 
 
 def tree_losses(net, D, z, smp):
-    """→ 逐树各项 BCE 损失 (T,) 的字典（三类点等权；先验另算）。标签 occ = (y < 0)：内 1 外 0。"""
+    """→ Dictionary of per-tree BCE loss (T) (three-class points with equal weights; prior calculated separately). Label occ = (y < 0): interior 1, exterior 0."""
     import torch
     ns = [smp[k][0].shape[1] for k in SETS]
     o = phi_norm(net, D, z, torch.cat([smp[k][0] for k in SETS], 1))     # logits
@@ -238,39 +238,39 @@ def train_main(a):
                 ds_weights={k: round(float(w), 5) for k, w in zip(ks, pw)}, gpu=os.environ.get("CUDA_VISIBLE_DEVICES", "?"),
                 load_sec=round(time.monotonic() - t0, 1), pack_gb=round(pack.nbytes() / 2 ** 30, 2))
     del cases
-    print(f"载入 Train {meta['n_trees']} 棵，{meta['load_sec']}s；点数 {meta['n_points']}；无离表面点 {meta['n_no_far']} 棵；"
-          f"y_mesh 非有限 {meta['n_bad_ymesh']} 个；GPU 数据 {meta['pack_gb']} GB（CUDA_VISIBLE_DEVICES={meta['gpu']}）", flush=True)
+    print(f"Load Train {meta['n_trees']} trees, {meta['load_sec']}s; points {meta['n_points']}; No surface point {meta['n_no_far']} trees; "
+          f"Nonfinite y_mesh values: {meta['n_bad_ymesh']}. GPU data {meta['pack_gb']} GB (CUDA_VISIBLE_DEVICES={meta['gpu']})", flush=True)
 
-    assert a.ckpt_every % a.log_every == 0, "ckpt_every 须是 log_every 的整数倍（存检查点前先核对损失有限）"
+    assert a.ckpt_every % a.log_every == 0, "ckpt_every must be an integer multiple of log_every (check loss finiteness before saving checkpoints)"
     torch.manual_seed(a.seed)
     net = GlobalDecoder(D, a.hidden, a.layers, "relu").to(dev)
     codes = torch.nn.Embedding(len(ids), D, sparse=True).to(dev)
     with torch.no_grad():
-        codes.weight.normal_(0.0, 1.0 / math.sqrt(D))                       # DeepSDF 缺省 CodeInitStdDev = 1 → std = 1/√D
+        codes.weight.normal_(0.0, 1.0 / math.sqrt(D))                       # DeepSDF default CodeInitStdDev = 1 → std = 1/√D
     err = check_split_forward(net, D, dev)
-    print(f"解码器 {net.n_params():,} 参数（D={D}、宽 {a.hidden}、{a.layers} 个隐藏层、ReLU）；拆分前向核对 max|差| = {err:.2e}", flush=True)
+    print(f"decoder {net.n_params():,} Parameter (D={D}, width {a.hidden}, {a.layers} a hidden layer, ReLU); split forward kernel check max|difference| = {err:.2e}", flush=True)
     opt = torch.optim.Adam(net.parameters(), lr=a.lr)
     opt_c = torch.optim.SparseAdam(codes.parameters(), lr=a.lr_code)
     sch = torch.optim.lr_scheduler.CosineAnnealingLR(opt, a.steps); sch_c = torch.optim.lr_scheduler.CosineAnnealingLR(opt_c, a.steps)
     g = torch.Generator(device=dev).manual_seed(a.seed)
 
-    # 逐树抽样概率 = p(数据集) / 该数据集例数：与「先按温度抽数据集、再在其中均匀抽树」同分布，整个抽样在 GPU 上
+    # Sampling probability per tree = p(dataset) / number_of_cases_in_dataset: equivalent to "first sample dataset by temperature, then uniformly sample trees within it", entire sampling on GPU
     p_tree = np.zeros(len(ids), np.float64)
     for k, w in zip(ks, pw):
         p_tree[by[k]] = w / len(by[k])
     p_tree = torch.as_tensor(p_tree, dtype=torch.float32, device=dev)
     start, hist_f = 1, out / "history.jsonl"
-    if (out / "last.pt").is_file() and not a.fresh:                          # 续训（卡住 / 崩溃后的阶梯处置）
+    if (out / "last.pt").is_file() and not a.fresh:                          # Continuation (ladder handling after jamming/crash)
         ck = torch.load(out / "last.pt", map_location=dev, weights_only=False)
-        assert ck["train_ids"] == ids and ck["dim"] == D, "续训的病例表或维数与检查点不一致"
+        assert ck["train_ids"] == ids and ck["dim"] == D, "Inconsistency between the case table or dimensions and check points"
         net.load_state_dict(ck["net"]); codes.weight.data.copy_(ck["codes"].to(dev))
         opt.load_state_dict(ck["opt"]); opt_c.load_state_dict(ck["opt_c"]); sch.load_state_dict(ck["sch"]); sch_c.load_state_dict(ck["sch_c"])
         g.set_state(ck["g_state"].cpu())
         start = ck["step"] + 1
-        print(f"从 last.pt 续训：step {ck['step']}", flush=True)
+        print(f"Continue training from last.pt: step {ck['step']}", flush=True)
     cfg = dict(dim=D, hidden=a.hidden, layers=a.layers, arch="relu", n_params=net.n_params(), steps=a.steps,
                trees_per_step=a.trees_per_step, micro=a.micro, pts=n, lr=a.lr, lr_code=a.lr_code, sched="cosine (decoder & codes)",
-               code_init_std=1.0 / math.sqrt(D), lam_code=LAM_CODE, loss="BCE(logits, occ=(y<0)); band/far/box 等权",
+               code_init_std=1.0 / math.sqrt(D), lam_code=LAM_CODE, loss="BCE(logits, occ=(y<0)); band/far/box equal-weight",
                n_box=N_BOX, box_cache=str(BOXDIR), keep_band=a.keep_band, keep_far=a.keep_far, temp=a.temp, seed=a.seed, limit=a.limit,
                tf32=True, frame="c = (crop_shape-1)*spacing/2, s = max((crop_shape-1)*spacing)/2; x~ = (x-c)/s; occ = sigmoid(o)")
     (out / "config.json").write_text(json.dumps(dict(cfg, meta=meta, script=str(Path(__file__).resolve())), indent=1, ensure_ascii=False))
@@ -286,16 +286,16 @@ def train_main(a):
     for st in range(start, a.steps + 1):
         T = a.trees_per_step
         tid = torch.multinomial(p_tree, T, replacement=True, generator=g)
-        smp = pack.sample(tid, n, g)                                       # 先为整步抽好点，再按树分块前向（与不分块同一组点）
+        smp = pack.sample(tid, n, g)                                       # First perform stepwise sampling, then divide by tree in forward direction (same group of points as without blocking)
         opt.zero_grad(set_to_none=True); opt_c.zero_grad(set_to_none=True)
-        for c in torch.arange(T).chunk(a.micro):                             # 梯度累积：只省激活显存，数学同整批（损失是逐树平均）
+        for c in torch.arange(T).chunk(a.micro):                             # Gradient accumulation: saves only activated GPU memory; mathematically equivalent to full batch (loss is averaged per tree)
             sl = slice(int(c[0]), int(c[-1]) + 1)
             z = codes(tid[sl])
             L = tree_losses(net, D, z, {k: (v[0][sl], v[1][sl], v[2][sl]) for k, v in smp.items()})
             prior = LAM_CODE * z.pow(2).mean(1)
             per = sum(L.values()) + prior
             (per.sum() / T).backward()
-            with torch.no_grad():                                            # 累计留在 GPU 上，只在记录时同步
+            with torch.no_grad():                                            # Accumulated on GPU, synchronized only at recording time
                 for k in TERMS:
                     acc[k] += L[k].sum() / T
                 acc["prior"] += prior.sum() / T; acc["loss"] += per.sum() / T
@@ -308,21 +308,21 @@ def train_main(a):
                        code_rms=round(float(codes.weight.detach().pow(2).mean().sqrt()), 4), wall_sec=round(time.monotonic() - t_train, 1))
             append_jsonl(hist_f, rec)
             print(json.dumps(rec, ensure_ascii=False), flush=True)
-            if not np.isfinite(rec["loss"]):                                  # 不存非有限状态：停下，按阶梯从 last.pt 续训
-                raise RuntimeError(f"非有限损失（step {st - na + 1}–{st} 之间）")
+            if not np.isfinite(rec["loss"]):                                  # Not finite state: stop, train from last.pt via ladder
+                raise RuntimeError(f"unbounded loss (step {st - na + 1}–{st} between)")
             acc = zero(); na = 0; tl = time.monotonic()
         if st % a.ckpt_every == 0 or st == a.steps:
             save(st, out / "last.pt")
             if st % a.keep_every == 0 or st == a.steps:
                 save(st, out / f"ckpt_{st:07d}.pt")
     save(a.steps, out / "final.pt")
-    print(f"训练结束：{a.steps} 步，本次运行 {time.monotonic()-t_train:.0f}s → {out/'final.pt'}", flush=True)
+    print(f"Training complete: {a.steps} Step, current run {time.monotonic()-t_train:.0f}s → {out/'final.pt'}", flush=True)
 
 
-# ---------------------------------------------------------------- fit：Val 逐例拟合潜码 + 全体素解码
+# fit: Val per case latent code fitting + full element decoding
 
 def decode_grid(net, D, code, shape, sp, dev):
-    """只凭潜码在全部体素中心上求 logits o，取 occ > 0.5 ⟺ o > 0，返回 bool 体（未做连通分量保留）。"""
+    """Compute logits o at all voxel centers using latent code; return bool volume (without connected component preservation) where occ > 0.5 ⟺ o > 0."""
     import torch
     c, s = frame(shape, sp); Dz, Hy, Wx = shape; N = int(np.prod(shape))
     lin0 = net.net[0]
@@ -341,7 +341,7 @@ def decode_grid(net, D, code, shape, sp, dev):
 
 
 def post_one(args):
-    """CPU：raw → keep_components → 存掩膜，算与库掩膜的 Dice（诊断；同 DeepSDF 臂）。"""
+    """CPU: raw → keep_components → store_mask, compute Dice between mask and bank_mask (diagnosis; same as DeepSDF arm)."""
     uid, bits, shape, arm, rec = args
     try:
         from tree_reconstruct import keep_components
@@ -355,13 +355,13 @@ def post_one(args):
         np.savez(tmp, bits=np.packbits(P.ravel()), shape=np.array(P.shape)); tmp.replace(Path(arm) / "masks" / f"{uid}.npz")
         rec.update(ok=True, dice=round(dice(P), 6), dice_prekeep=round(dice(raw), 6), n_fg=int(P.sum()), n_fg_raw=int(raw.sum()),
                    n_fg_ref=int(L.sum()), post_sec=round(time.monotonic() - t0, 2))
-    except Exception as ex:                                                   # 记下来，不静默丢
+    except Exception as ex:                                                   # Record it, do not silently discard
         rec.update(ok=False, error=repr(ex)[:300])
     return rec
 
 
 def fit_main(a):
-    pool = Pool(a.post_workers)                                               # 先 fork 工作进程（CPU 后处理），再初始化 CUDA
+    pool = Pool(a.post_workers)                                               # First fork the work process (CPU post-processing), then initialize CUDA
     import torch
     from deepsdf_baseline import GlobalDecoder
     torch.backends.cuda.matmul.allow_tf32 = True; torch.backends.cudnn.allow_tf32 = True
@@ -378,17 +378,17 @@ def fit_main(a):
         (arm / sub).mkdir(parents=True, exist_ok=True)
     n = dict(band=a.pts, far=a.far_pts, box=a.box_pts)
     ids = resolve_uids(a.uids)
-    assert not any(u in set(ck["train_ids"]) for u in ids), "fit 的病例与训练集重叠"
+    assert not any(u in set(ck["train_ids"]) for u in ids), "Cases overlap with the training set in fit"
     assert_not_test(ids)
     k_, n_ = (int(x) for x in a.shard.split("/"))
     ids = ids[k_::n_]
     done = {json.loads(l)["uid"] for l in open(arm / "bytes.jsonl") if json.loads(l).get("ok")} if (arm / "bytes.jsonl").is_file() else set()
     ids = [u for u in ids if u not in done]
-    print(f"[fit] {arm.name}：D={D}，检查点 {a.ckpt}（step {ck['step']}），本分片 {k_}/{n_} 待做 {len(ids)} 例；"
+    print(f"[fit] {arm.name}: D={D}, checkpoint {a.ckpt} (step {ck['step']}), this shard {k_}/{n_} pending {len(ids)} cases; "
           f"CUDA_VISIBLE_DEVICES={os.environ.get('CUDA_VISIBLE_DEVICES', '?')}", flush=True)
     meta = dict(ckpt=str(a.ckpt), ckpt_step=int(ck["step"]), dim=D, n_params=int(net.n_params()), tto_steps=a.tto_steps, tto_lr=a.tto_lr,
                 tto_decay="lr x 0.1 from step tto_steps//2 (OccNet generate.py)", tto_init_std=a.tto_init_std, lam_code=LAM_CODE,
-                loss="BCE(logits, occ=(y<0)); band/far/box 等权", pts=n, batch=a.batch, micro=a.micro)
+                loss="BCE(logits, occ=(y<0)); band/far/box equal-weight", pts=n, batch=a.batch, micro=a.micro)
     (arm / f"fit_config_{k_}of{n_}.json").write_text(json.dumps(meta, indent=1, ensure_ascii=False))
     pend = []
 
@@ -418,7 +418,7 @@ def fit_main(a):
                 gr["lr"] = a.tto_lr * (0.1 if it >= a.tto_steps // 2 else 1.0)
             smp = pack.sample(tid, n, gens)
             opt.zero_grad(set_to_none=True); pers, Ls = [], []
-            for c in torch.arange(B).chunk(a.micro):                     # 按树分块前向 / 反向（损失是逐树之和：与不分块同一数学）
+            for c in torch.arange(B).chunk(a.micro):                     # Split tree into blocks: forward / backward (loss is sum over trees: mathematically identical to non-blocking)
                 sl = slice(int(c[0]), int(c[-1]) + 1)
                 L = tree_losses(net, D, z[sl], {k: (v[0][sl], v[1][sl], v[2][sl]) for k, v in smp.items()})
                 per = sum(L.values()) + LAM_CODE * z[sl].pow(2).mean(1)
@@ -435,7 +435,7 @@ def fit_main(a):
             np.save(arm / "codes" / f"{u}.npy", Z[i].cpu().numpy().astype(np.float32))
         for i, (u, c) in enumerate(zip(bid, cases)):
             t2 = time.monotonic()
-            code = np.load(arm / "codes" / f"{u}.npy")                       # 只凭存下的 fp32 潜码解码
+            code = np.load(arm / "codes" / f"{u}.npy")                       # Decode solely based on saved fp32 latent code
             raw = decode_grid(net, D, code, c["shape"], c["sp"], dev)
             t_dec = time.monotonic() - t2
             rec = dict(uid=u, ds=c["ds"], n_scalars=D, bytes=4 * D, ckpt_step=int(ck["step"]),
@@ -448,14 +448,14 @@ def fit_main(a):
             pend.append(pool.apply_async(post_one, ((u, np.packbits(raw.ravel()), c["shape"], str(arm), rec),)))
         flush(block=len(pend) > 4 * a.post_workers)
     flush(block=True); pool.close(); pool.join()
-    print("[fit] 完成", flush=True)
+    print("[fit] Completed", flush=True)
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("prep")
-    p.add_argument("--uids", default="", help="缺省 Train + Val 全部（只核对缓存，不生成）")
+    p.add_argument("--uids", default="", help="Default Train + Val all (only verify cache, no generation)")
     t = sub.add_parser("train")
     t.add_argument("--out", required=True); t.add_argument("--dim", type=int, required=True)
     t.add_argument("--hidden", type=int, default=512); t.add_argument("--layers", type=int, default=8)
@@ -464,24 +464,24 @@ def main():
     t.add_argument("--box-pts", type=int, default=2048)
     t.add_argument("--lr", type=float, default=5e-4); t.add_argument("--lr-code", type=float, default=1e-3)
     t.add_argument("--temp", type=float, default=0.5); t.add_argument("--limit", type=int, default=0)
-    t.add_argument("--keep-band", type=int, default=0, help="每例最多用前 N 个薄壳点（0 = 全部；同 DeepSDF 臂为 30000）")
-    t.add_argument("--keep-far", type=int, default=0, help="每例最多用前 N 个离表面点（0 = 全部；同 DeepSDF 臂为 12000）")
+    t.add_argument("--keep-band", type=int, default=0, help="At most N shell points per case (0 = all; same as DeepSDF arm = 30000)")
+    t.add_argument("--keep-far", type=int, default=0, help="At most N surface points per case (0 = all; arm of DeepSDF = 12000)")
     t.add_argument("--log-every", type=int, default=500); t.add_argument("--ckpt-every", type=int, default=5000)
     t.add_argument("--keep-every", type=int, default=50000)
     t.add_argument("--seed", type=int, default=0); t.add_argument("--device", default="cuda:0")
-    t.add_argument("--micro", type=int, default=1, help="每步按树分成几块做梯度累积（只省显存）")
+    t.add_argument("--micro", type=int, default=1, help="Split tree into several blocks per step for gradient accumulation (memory saving only)")
     t.add_argument("--threads", type=int, default=4); t.add_argument("--workers", type=int, default=32)
-    t.add_argument("--fresh", action="store_true", help="忽略 last.pt 从头训")
+    t.add_argument("--fresh", action="store_true", help="ignore last.pt from head training")
     f = sub.add_parser("fit")
     f.add_argument("--ckpt", required=True); f.add_argument("--arm-dir", required=True)
-    f.add_argument("--uids", default="val", help="val | val_first:n | file:<路径> | 逗号分隔 uid")
+    f.add_argument("--uids", default="val", help="val | val_first:n | file:<path> | comma-separated uid")
     f.add_argument("--shard", default="0/1"); f.add_argument("--batch", type=int, default=32)
     f.add_argument("--tto-steps", type=int, default=800); f.add_argument("--tto-lr", type=float, default=1e-3)
     f.add_argument("--tto-init-std", type=float, default=0.01)
     f.add_argument("--pts", type=int, default=8192); f.add_argument("--far-pts", type=int, default=2048)
     f.add_argument("--box-pts", type=int, default=2048)
     f.add_argument("--post-workers", type=int, default=8)
-    f.add_argument("--micro", type=int, default=1, help="TTO 每步按树分几块做前向 / 反向（只省显存）")
+    f.add_argument("--micro", type=int, default=1, help="TTO number of blocks per tree for forward/backward pass (memory optimization only)")
     f.add_argument("--device", default="cuda:0"); f.add_argument("--threads", type=int, default=4)
     a = ap.parse_args()
     {"prep": prep_main, "train": train_main, "fit": fit_main}[a.cmd](a)

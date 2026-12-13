@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""E3 对照：最近邻模板补全（设计稿 §3 E3a「在 Train 里找观测部分最相似的树（刚性对齐后按分支锚点距离匹配），把它对应位置的子树接上」）。新文件。
+"""E3 Control: Nearest-neighbor template completion (design draft §3 E3a "In Train, find the tree most similar to the observed part (rigidly aligned and matched by branch anchor distances), and attach the corresponding subtree to the matching position"). New file.
 
-规则（预登记 EXPERIMENT_LOG E3）：
-  模板池 = 生成器训练集（outputs/repr/g1/split.json 的 train，不含 sel_ref 及其同组）中同解剖的树（码库 bank_R12s_B4/Train）。
-  分支锚点 = 每分支 r12n 解码曲线（三次 Bézier）在 t = 0.5 处的点，病人系 mm（量化根位姿，同解码链）。
-  对齐：观测树锚点 → 模板锚点的刚性 ICP（点到点，最近邻，每次迭代去掉距离最大的 10 %，25 次迭代，Kabsch 无缩放）；
-        两个起点（① 两树质心对齐；② 两树最大根分支近端点对齐），取终值得分低者。得分 = 观测锚点到模板锚点的平均最近邻距离（全部点，不截尾）。
-  选模板：得分最低的一棵（不看缺失部分、不看真值）。
-  截桩对应：截桩曲线经对齐变换后，模板中有后代的分支里 |近端点差| + |远端点差| 最小的分支 b；b 的全部后代即接上的子树
-    （只在有后代的分支里找：切断点位置已知、截桩原有后代，与本方法「截桩非叶」的条件是同一先验知识；10-29 小批量后定，读任何指标之前）。
-  接法：子树各分支曲线经逆变换回到观测病人系，整体平移使 b 的远端点 = 截桩远端点；在观测根系下用 r12n 闭环编码得新分支的 z；
-        s_b、表面码 u 取模板的值；观测分支 token 不变（钉住）。只渲染一次（K = 1，无随机性）。
-输出 outputs/e3/nn/<split>/<cid>.npz（整树 nchild、obspos、tok_gen 原值）+ nn.jsonl。解释器 nnunet_v4（CPU）。
+Rule (pre-registered EXPERIMENT_LOG E3):
+  template_pool = train_from_generator_dataset(outputs/repr/g1/split.json, excluding sel_ref and its group) within the same anatomy trees from code bank bank_R12s_B4/Train.
+  branch anchor = point on decoded curve (cubic Bézier) of each branch at t = 0.5, patient mm (quantified root pose, same decoding chain).
+  Alignment: align tree anchors → template anchors via rigid ICP (point-to-point, nearest neighbor, remove 10% of farthest points per iteration, 25 iterations, Kabsch without scaling);
+        Two anchors (① centroid alignment of both trees; ② alignment of proximal endpoints of the largest root branches of both trees); take the one with lower score. Score = average nearest neighbor distance from observed anchors to template anchors (all points, no truncation).
+  Select template: the one with the lowest score (ignore missing parts, ignore ground truth).
+  Stub curve after alignment transformation corresponds to branches in the template that have descendants |proximal endpoint difference| + |distal endpoint difference| the smallest branch b; all descendants of b are the attached subtrees
+    (Search only within branches with offspring: cut point position is known, stub has existing offspring, and satisfies the same prior knowledge as the "stub not leaf" condition; 10-29 small batch post-determined, read any metric before).
+  Connection method: the branch curves of each subtree are transformed inversely back to the observed patient frame; the entire structure is translated such that the distal endpoint of b equals the distal endpoint of the stub; in the observed root frame, a new branch z is obtained using the r12n closed-loop encoding;
+        s_b, surface code u takes the template value; observation branch token remains unchanged (fixed). Rendered once (K = 1, no randomness).
+outputs/e3/nn/<split>/<cid>.npz (full tree nchild, obspos, tok_gen original values) + nn.jsonl. interpreter nnunet_v4 (CPU).
 """
 import argparse, json, os, pickle, sys, time
 from pathlib import Path
@@ -40,7 +40,7 @@ def quant_pose_of(rep):
 def curves_patient(b, an, o, Fr):
     par = b["par"].astype(np.int64); sb = b["sb"].astype(np.float64); z = b["z"]
     D = RN.decode(z, par, sb, an, "r12ns").reshape(len(par), 4, 3)
-    return D @ Fr + o                                                                # (n, 4, 3)：[0] 远端、[3] 近端
+    return D @ Fr + o                                                                # (n, 4, 3): [0] distal, [3] proximal
 
 
 def mid(Dp):
@@ -120,16 +120,16 @@ def job(args):
                 continue
             Ds = Do[s] @ Rm.T + t
             cost = np.linalg.norm(T["Dp"][:, 3] - Ds[3], axis=1) + np.linalg.norm(T["Dp"][:, 0] - Ds[0], axis=1)
-            cost[np.bincount(T["par"][T["par"] >= 0], minlength=len(T["par"])) == 0] = np.inf    # 只在有后代的模板分支里找（与本方法「截桩非叶」同一先验知识）
+            cost[np.bincount(T["par"][T["par"] >= 0], minlength=len(T["par"])) == 0] = np.inf    # Search only in template branches with offspring (same prior knowledge as the method "stub not leaf")
             bb = int(np.argmin(cost))
             loc, gpos = TS.subtree_local(T["nchild"], int(Tpos[bb]))
             if len(loc) == 1:
                 leafs += 1; continue
-            subs[int(pos[s])] = loc; graft[int(pos[s])] = (int(s), bb, T["order"][gpos - 1])        # 局部位置 → 模板码流编号
+            subs[int(pos[s])] = loc; graft[int(pos[s])] = (int(s), bb, T["order"][gpos - 1])        # Local position → Template bitstream index
         nco = b["nchild"].astype(np.int64); full, op, sp = TS.merge(nco, subs); tp = S5.topo_arrays(full); n = tp["n"]; D = b["tok"].shape[1]
         tok = np.zeros((n + 1, D)); tok[op[1:]] = b["tok"][1:].astype(np.float64)
-        # 新分支曲线（观测病人系）→ 观测根系的局部坐标 → 闭环编码（整树，码流编号）
-        full_order = tp["order"]; spos = np.empty(n, np.int64); spos[full_order] = np.arange(1, n + 1)        # 码流 → 生成位置
+        # New branch curve (observed patient system) → observed local coordinates of the root system → closed-loop encoding (entire tree, bitstream index)
+        full_order = tp["order"]; spos = np.empty(n, np.int64); spos[full_order] = np.arange(1, n + 1)        # bitstream → generation location
         curve = np.zeros((n, 4, 3)); sb = np.zeros(n); isnew = np.ones(n, bool)
         zo, sbo = b["z"], b["sb"].astype(np.float64)
         obs_to_full = np.empty(n_o, np.int64); obs_to_full[ordo] = full_order[op[1:] - 1]
@@ -137,11 +137,11 @@ def job(args):
         curve[obs_to_full] = Dloc_o; sb[obs_to_full] = sbo; isnew[obs_to_full] = False
         Rinv = Rm.T
         for sg, (s, bb, tstream) in graft.items():
-            shift = (T["Dp"][bb, 0] - t) @ Rm                                        # 模板 b 远端点 → 观测系
+            shift = (T["Dp"][bb, 0] - t) @ Rm                                        # Template b endpoint → Observation system
             shift = Do[s, 0] - shift
             gp_full = sp[sg]
             for lp in range(1, len(gp_full)):
-                ts = int(tstream[lp]); P = (T["Dp"][ts] - t) @ Rm + shift           # (4, 3) 观测病人系
+                ts = int(tstream[lp]); P = (T["Dp"][ts] - t) @ Rm + shift           # (4, 3) Observed patient branch
                 fs = int(full_order[gp_full[lp] - 1]); curve[fs] = (P - o) @ Fr.T; sb[fs] = T["sb"][ts]
                 tok[gp_full[lp], G4.ZD + 1:] = T["u"][ts]
         par_full = tp["par"]
@@ -168,7 +168,7 @@ def main():
     from multiprocessing import Pool
     cs = [c for c in EC.cases(a.split, a.only) if (OUT / "bank" / a.split / f"{c['cid']}.npz").exists() and not (OUT / "nn" / a.split / f"{c['cid']}.npz").exists()]
     for an in sorted({c["an"] for c in cs}):
-        pool(an)                                                                     # 先建模板池缓存（主进程）
+        pool(an)                                                                     # Build template pool cache (main process)
     with Pool(a.workers) as p, open(OUT / "nn" / f"nn_{a.split}.jsonl", "a") as fh:
         for r in p.imap_unordered(job, [(a.split, c) for c in cs], chunksize=1):
             fh.write(json.dumps(r, ensure_ascii=False) + "\n"); fh.flush(); print(r.get("cid"), r.get("error") or f"{r['template']} {r['score_mm']:.2f}mm graft {r['n_graft']} leaf {r['n_leaf_match']} {r['sec']}s", flush=True)

@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""E3 × DGCI（128 维论文设定，冻结主行 dgci_anat128_hv0）：只从观测部分拟合潜码 → 解码 → 掩膜（EXPERIMENT_LOG §82.42.156 预登记；改造用法）。
+"""E3 × DGCI (128-dim paper setting, freeze main line dgci_anat128_hv0): fit latent code → decode → mask (EXPERIMENT_LOG §82.42.156 pre-registered; modified usage).
 
-  数据（prep_mix_dgci.prep_one 现行做法，只把掩膜换成观测 O、点限制在 D_obs = O⁺ \\ H⁺）：
-    表面点 = O 的 marching cubes 顶点（level 0.5，带间距）中不在 H⁺ 里的，随机 80,000（不足全取；种子 sha1("dgci-surf:<cid>")），法向 = O 的 EDT-SDF 梯度；
-    离表面点 = 现行协议的薄壳 / far / 箱内三类点都在 O 上生成，按 §82.42.156 追加 A2 的缺失区规则筛（H⁺ 内丢；到 H 比到观测表面近的丢）。
-              （原预登记「只留 D_obs」的 v0 版小批量已归档 outputs/e3/archive/ad_mini_v0_Dobs/。）归一化 = 裁剪框（同训练）。
-  拟合 = heldout_latent.py 原样（参数同 fit_anat_orchestrator.fit_cmd：5,000 步、lr 1e-4、batch 32、workers 0、seed 0、randn、bf16）。
-  解码 = dgci_to_masks.one 原样（--no-kc、体素偏移 0 = _hv0 口径），掩膜改存压缩 npz（同 dgci_hv0.py 的替换）。
-用法（nnunet_v4；先设 CUDA_VISIBLE_DEVICES）：python e3_ad_dgci.py run --split sel_ref [--only cid,...]（多进程各起一个，按 claims 认领）
+  Data (prep_mix_dgci.prep_one current practice, only replace mask with observed O, points constrained to D_obs = O⁺ \\ H⁺):
+    surface points = marching cubes vertices (level 0.5, with spacing) not in H⁺, randomly selected 80,000 (not all taken; seed sha1("dgci-surf:<cid>")), normal = gradient of O's EDT-SDF;
+    Distance from surface point = current protocol's shell / far / all three types of points inside the box are generated on O, and additional A2 missing region rules §82.42.156 are applied (H⁺ inside discarded; points closer to H than to observed surface are discarded).
+              (Original pre-registration "only keep D_obs" v0 version small batch archived at outputs/e3/archive/ad_mini_v0_Dobs/. Normalization = clipping box (same as training).
+  fit = heldout_latent.py (same parameters as fit_anat_orchestrator.fit_cmd: 5000 steps, lr 1e-4, batch 32, workers 0, seed 0, randn, bf16).
+  decode = dgci_to_masks.one --no-kc, voxel_offset 0 = _hv0 protocol, mask saved compressed npz (same as replacement in dgci_hv0.py).
+Usage (nnunet_v4; first set CUDA_VISIBLE_DEVICES): python e3_ad_dgci.py run --split sel_ref [--only cid,...] (each process starts separately, claims assigned accordingly)
 """
 import argparse, hashlib, json, os, shutil, subprocess, sys, time
 from pathlib import Path
@@ -60,7 +60,7 @@ def prep(split, c):
     cid = c["cid"]; root = DATA / split; case = A.load_case(split, cid)
     O, Hd, Dobs, sp, shape = case["O"], case["Hd"], case["Dobs"], case["sp"], case["shape"]
     b = np.load(A.E3_BANK / f"{cid}.npz", allow_pickle=True)
-    assert np.array_equal(np.unpackbits(b["mask_bits"])[: O.size].reshape(shape).astype(bool), O), "e3_bank 掩膜与 cases 的 O 不一致"
+    assert np.array_equal(np.unpackbits(b["mask_bits"])[: O.size].reshape(shape).astype(bool), O), "e3_bank mask and cases O inconsistency"
     cc, s = frame(shape, sp)
     sdf = ndi.distance_transform_edt(~O, sampling=sp).astype(np.float64); sdf -= ndi.distance_transform_edt(O, sampling=sp)
     verts, _, _, _ = marching_cubes(O.astype(np.float32), level=0.5, spacing=tuple(sp))
@@ -72,10 +72,10 @@ def prep(split, c):
     g = np.gradient(sdf, sp[0], sp[1], sp[2])
     nrm = np.stack([ndi.map_coordinates(g[i], crd, order=1, mode="nearest") for i in range(3)], 1)
     nrm = nrm / np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-12)
-    # 离表面点（§82.42.156 追加 A2，与 DeepSDF 同一缺失区规则）：现行协议的三类点都在 O 上生成——
-    #   薄壳 = e3_bank 的 P / y（建库同一函数）；far = build_far.one 同式（e3_bank 的锚点支撑区内 |SDF| ≥ 2 体素，20,000，种子 sha1(cid)）；
-    #   箱内 = box_one 同式（|SDF| ≥ 2 体素，20,000，种子 sha1("deepsdf-box:<cid>")）。
-    #   规则：落在 H⁺ 内 → 丢；到 H 比到观测表面近（|SDF_O| > d_H，距离值会对 H 作断言）→ 丢（DGCI 损失无符号铰链，故丢而不转）。
+    # Surface point (§82.42.156 Appendix A2, same missing region rule as DeepSDF): the three types of points in the current protocol are generated on O—
+    # Membrane shell = e3_bank's P / y (same function for creation); far = build_far.one same formula (anchor support region of e3_bank) |SDF| ≥ 2 voxels, 20,000, seed sha1(cid);
+    # box_inner = box_one same_style(|SDF| ≥ 2 voxels, 20,000, seed sha1("deepsdf-box:<cid>").
+    # Rule: falls into H⁺ → discard; closer to H than to observation surface (|SDF_O| d_H, distance value makes assertion about H → discard (DGCI loss of unsigned hinge, thus discard without transition).
     from common import support_mask
     from tree_graph import query_patches
     dH = ndi.distance_transform_edt(~case["H"], sampling=sp) if case["H"].any() else np.full(shape, np.inf)
@@ -158,8 +158,8 @@ AN_ORDER = ["airway", "cerebral", "pulmonary", "coronary", "liver", "aorta", "me
 
 
 def cmd_order(a):
-    """§82.42.156 追加 A：分层随机处理次序。解剖 × 档 21 格（AN_ORDER × t10/t25/t50），按此序用同一个 default_rng(20261030)
-    依次对每格的 cid（字典序）做随机排列，再按格轮转逐个取，写 outputs/e3/runs/<split>/dgci_order.txt。只用 cases.jsonl 的元信息。"""
+    """Appendix A: Layered random processing order. Anatomy × tier 21 grid (AN_ORDER × t10/t25/t50), processed in this order using the same default_rng(20261030)
+    Randomly permute the cid (lexicographic order) in each grid, then sequentially extract by grid rotation, write to outputs/e3/runs/<split>/dgci_order.txt. Use only metadata from cases.jsonl."""
     cs = A.cases(a.split); rng = np.random.default_rng(20261030); cells = []
     for an in AN_ORDER:
         for t in ("t10", "t25", "t50"):
@@ -171,12 +171,12 @@ def cmd_order(a):
     assert len(order) == len(cs) == len(set(order))
     f = A.OUT / "runs" / a.split / "dgci_order.txt"; f.parent.mkdir(parents=True, exist_ok=True)
     if f.exists():
-        assert f.read_text().splitlines() == order, "已有次序文件与重算不一致"
+        assert f.read_text().splitlines() == order, "Existing sequence file inconsistent with recalculation"
     f.write_text("\n".join(order) + "\n"); print(f, len(order), order[:3])
 
 
 def cmd_run(a):
-    assert os.environ.get("CUDA_VISIBLE_DEVICES", "") != "", "先设 CUDA_VISIBLE_DEVICES"
+    assert os.environ.get("CUDA_VISIBLE_DEVICES", "") != "", "Set CUDA_VISIBLE_DEVICES first"
     arm = A.OUT / "runs" / a.split / "dgci"; (arm / "logs").mkdir(parents=True, exist_ok=True)
     done = {json.loads(l)["cid"] for l in open(arm / "meta.jsonl") if json.loads(l).get("ok")} if (arm / "meta.jsonl").exists() else set()
     cs = A.cases(a.split, a.only)
@@ -207,7 +207,7 @@ def cmd_run(a):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("cmd", choices=["run", "order"]); ap.add_argument("--split", default="sel_ref", choices=list(A.SPLITS)); ap.add_argument("--only", default="")
-    ap.add_argument("--limit", type=int, default=0, help="按 dgci_order.txt 取前 N 个（预登记子集：sel_ref 105、val 210）")
+    ap.add_argument("--limit", type=int, default=0, help="Take the first N items from dgci_order.txt (pre-registered subset: sel_ref 105, val 210)")
     a = ap.parse_args(); (cmd_order if a.cmd == "order" else cmd_run)(a)
 
 

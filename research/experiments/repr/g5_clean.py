@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""§82.42.78 A：渲染链的确定性拓扑清理（预登记写定的唯一修法）。
+"""§82.42.78 A: Deterministic topological cleanup of the rendering chain (pre-registered write-defined unique correction method).
 
-clean6(P)：反复删除「6 邻域内没有前景」的前景体素（只靠棱或角与其余前景相连的体素，以及完全孤立的体素），直到没有。
-  注：被删体素自身没有 6 邻居，所以它也不是任何体素的 6 邻居——删掉它不会让别的体素失去 6 邻居；第 2 遍必然为 0，
-  循环只是按预登记字面实现「直到没有」，passes 如实记录。
-在渲染链中的位置（g4_sample.decode_case(clean=True)）：Φ < 0 → keep_components → clean6 → 存盘。
-  放在 keep_components 之后，使「对已存盘掩膜做 clean6」与「带开关重渲染」逐位等价（不引入 GPU 重渲染的浮点差，§82.42.76）。
-缺省关闭；旧产物照旧可复现。只用 numpy，两个解释器都可。
+clean6(P): repeatedly remove foreground voxels in the 6-neighborhood that have no foreground neighbors (voxels connected only by edges or corners to other foreground voxels, or completely isolated voxels) until none remain.
+  Note: The removed voxel has no 6-neighbors, so it is not a 6-neighbor of any voxel—removing it does not cause any other voxel to lose its 6-neighbors; the second pass is necessarily 0,
+  The loop is implemented literally as "until no more", passes are recorded accurately.
+Position in rendering chain (g4_sample.decode_case(clean=True)): Φ < 0 → keep_components → clean6 → save.
+  Place after keep_components such that "clean6 the saved mask" is bit-wise equivalent to "re-render with switch" (without introducing GPU re-render floating-point differences, §82.42.76).
+Default closed; old products can be reproduced. Only uses numpy; both interpreters work.
 """
 import numpy as np
 
 
 def clean6(P):
-    """→ (清理后的掩膜（新数组，同形状、bool）, dict(passes, removed))。"""
+    """→ (cleaned_mask (new array, same shape, bool), dict(passes, removed))."""
     P = np.asarray(P, bool)
     out = P.copy()
     if not out.any():
@@ -35,7 +35,7 @@ def clean6(P):
 
 
 def n_isolated6(P):
-    """前景中没有 6 邻居的体素数（不删，只数）。"""
+    """Number of voxels in the foreground with no 6 neighbors."""
     P = np.asarray(P, bool)
     if not P.any():
         return 0

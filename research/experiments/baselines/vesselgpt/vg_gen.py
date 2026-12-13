@@ -1,27 +1,27 @@
 #!/usr/bin/env python3
-"""§82.42.87 / §82.42.88 VesselGPT 正式采样 + 供体约定出掩膜（只读 Train）。
+"""§82.42.87 / §82.82.88 VesselGPT Official Sampling + Donor Agreed Mask (Read-Only Train).
 
-采样（官方 test-stage2.ipynb 口径，同 vg_sample.py）：起始 = [EOS] + 参考树 token 的前 16 个（根节点）；generate(max_length = n_positions,
-temperature 1.0, do_sample, num_beams 1, eos 256, pad 257)；解码 = tokens_to_data → |x| < 1e-2 置 0 → deserialize_pre_order_k。
-token 数非 16 的倍数 / 中间含 EOS·PAD（官方解码会抛错）、或反序列化为空 → 解码失败，按缺失计（§82.42.88 第 5 条），不补采。
-种子：生成 torch 种子 = sha1(vg-gen, 解剖, s, i)；参考树 = 该解剖训练 token（runs/<解剖>/tok/*.tok 排序）中按 sha1(vg-ref, 解剖, s, i) 抽一条。
+Sampling (official test-stage2.ipynb protocol, same as vg_sample.py): start = [EOS] + first 16 tokens of reference tree (root node); generate(max_length = n_positions,
+temperature 1.0, do_sample, num_beams 1, eos 256, pad 257); decoding = tokens_to_data → |x| < 1e-2 set 0 → deserialize_pre_order_k.
+Token count not multiple of 16 / contains EOS·PAD (official decoding will throw error) or deserialization results in null → decoding fails, counted as missing (§82.42.88, Clause 5), no sampling compensation.
+seed: generate torch seed = sha1(vg-gen, anatomy, s, i); reference tree = one sampled from sorted tokens (runs/<anatomy>/tok/*.tok) of anatomy training tokens, by sha1(vg-ref, anatomy, s, i).
 
-样本数与命名（§82.42.88 第 3 条）：
-  - 主动脉：sel_ref 主动脉例数（40），样本名 tau_aorta_t1_<i:04d>。
-  - 冠脉：按单棵连通树出样【方案 A 数据适配】——样本数 = sel_ref 冠脉各例的连通树数之和（连通树定义同训练：锚点图最小生成森林中
-    ≥ 2 个锚点的分量）；按 sel_ref 例的顺序 j、例内按锚点数降序的树号 k 展开，样本名 tau_coronary_t1_<i:04d>，(j, k) 记入记录。
+Number of samples and naming (§82.42.88, Paragraph 3):
+  - Aorta: sel_ref aorta case count (40), sample name tau_aorta_t1_<i:04d>.
+  - Coronary: Generate samples by single connected tree [Scheme A data adaptation] — sample count = sum of connected tree numbers across each case of coronary (connected tree definition same as training: minimum spanning forest in anchor graph)
+    ≥ 2 anchors per component); expand tree index k in order of sel_ref case j, within case by descending anchor count, sample name tau_coronary_t1_<i:04d>, record (j, k).
 
-供体（§82.42.88 第 1 条）：
-  - 主动脉：G1 训练名单（split.json train 的该解剖部分）中按 sha1(vg-donor, 解剖, s, i) 抽 1 例。
-  - 冠脉：每个 sel_ref 例槽 j 按 sha1(vg-donor, coronary, s, j) 抽 1 个供体例（同一例槽的各棵树共用一个供体例）；
-    供体树 = 该供体例中锚点数第 k 大的连通树（「同序号」：0 = 最大，一般即左冠）；供体树少于 k + 1 棵时取其最小的一棵（记 donor_tree_fallback）。
-  - 供体树对应的掩膜分量 = 该树锚点落点最多的 26 连通分量（同 vg_prep）。用其体素包围盒（mm，体素中心 i·间距）与间距。
-放回体素：样本（归一化单位）的胶囊包围盒（节点 ± 半径）中心 → 供体分量包围盒中心；尺度 = 供体包围盒最长半边 / 样本包围盒最长半边
-（各向同性缩放，不旋转）；在供体体素坐标系里按供体间距（可各向异性）光栅化锥台胶囊（probe_datasets.rasterise_capsules，
-节点半径 = 截面 B 样条 50 点到节点中心平均距离，即等效圆截面；退化截面沿用父节点）。存盘网格 = 前景包围盒外扩 8 体素，
-grid_lo 为供体体素坐标系下标；网格体素数 > 2 × Train 最大裁剪框（gen_eval 的计算保护）则不光栅化，记 skip_recon。
-记录字段同 OccNet（§82.42.86 执行记录 2）：n_anchor = 节点数、finite、tube_ext_mm = 胶囊包围盒（mm）、mask_* 等。
-输出 <out>/samples_s<shard>.jsonl、<out>/u_sample/masks/<sid>.npz、<out>/tok/<sid>.tok、<out>/npy/<sid>.npy（解码数组）。
+Donor (§82.42.88, Paragraph 1):
+  - Aorta: one case sampled from the "split.json train" anatomy section via sha1(vg-donor, anatomy, s, i).
+  - Coronary: for each sel_ref case slot j, sample 1 donor case via sha1(vg-donor, coronary, s, j) (all trees in the same case slot share one donor case);
+    donor_tree = the k-th largest connected tree by anchor count in the donor case ("same index": 0 = maximum, typically left coronary); if fewer than k + 1 trees, take the smallest one (recorded as donor_tree_fallback).
+  -donor_tree_corresponding_mask_component = the top 26-connected component (same as vg_prep) where the tree anchor points are most concentrated (voxel bounding box in mm, voxel center i·spacing) and spacing.
+Return voxel: center of capsule bounding box (node ± radius) of sample (normalized units) → center of donor component bounding box; scale = longest half-edge of donor bounding box / longest half-edge of sample bounding box
+(Isotropic scaling, no rotation); rasterize capsule cone in donor voxel coordinate system using donor spacing (anisotropic) (probe_datasets.rasterise_capsules),
+Node radius = average distance from B-spline 50 points of cross-section to node center, i.e., equivalent circular cross-section; degenerate cross-section inherits parent node). Saved mesh = foreground bounding box expanded by 8 voxels,
+grid_lo is the donor voxel coordinate in the donor voxel coordinate system; if the number of grid voxels > 2 × Train max cropping box (gen_eval computation protection), then skip rasterization, mark skip_recon.
+Record fields same as OccNet (§82.42.86 Execution Record 2): n_anchor = number of nodes, finite, tube_ext_mm = capsule bounding box (mm), mask_* etc.
+Output <out>/samples_s<shard>.jsonl, <out>/u_sample/masks/<sid>.npz, <out>/tok/<sid>.tok, <out>/npy/<sid>.npy (decoding array).
 """
 import argparse, hashlib, json, os, sys, time
 from pathlib import Path
@@ -46,7 +46,7 @@ def load_mask(d):
 
 
 def trees_of(uid):
-    """→ (掩膜, 间距, [(锚点数, 掩膜分量号)] 按锚点数降序)；连通树 = 锚点图最小生成森林中 ≥ 2 个锚点的分量（同 vg_prep）。"""
+    """→ (mask, spacing, [(anchor_count, mask_component_id)] sorted by anchor_count descending); connected_tree = component in the minimum spanning forest of anchor graph with ≥ 2 anchors (same as vg_prep)."""
     from scipy import ndimage as ndi
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import minimum_spanning_tree, connected_components
@@ -72,14 +72,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--gpu", required=True)
     ap.add_argument("--anat", required=True, choices=["aorta", "coronary"])
-    ap.add_argument("--run", required=True, help="runs/<解剖>（含 stage1/、gpt2/、tok/）")
+    ap.add_argument("--run", required=True, help="runs/<anatomy> (containing stage1/, gpt2/, tok/)")
     ap.add_argument("--e1", type=int, required=True)
     ap.add_argument("--e2", type=int, required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--s", type=int, default=100)
     ap.add_argument("--shard", type=int, default=0)
-    ap.add_argument("--stage", default="tau", choices=["tau", "val", "test"] if os.environ.get("HIBRANCH_FROZEN_GENERATION") == "vesselgpt" else ["tau", "val"], help="10-28 §82.42.127 加：val = Val 一次，样本名 val_<解剖>_t1_<i>，例槽按 --ref-list 的 Val 名单（同 Train 时按 sel_ref）；缺省 tau 行为不变")
-    ap.add_argument("--ref-list", default="", help="--stage val 时的 Val 名单 JSON {解剖: [uid…]}（g0_common.by_anat('Val') 顺序）")
+    ap.add_argument("--stage", default="tau", choices=["tau", "val", "test"] if os.environ.get("HIBRANCH_FROZEN_GENERATION") == "vesselgpt" else ["tau", "val"], help="+ val = Val once, sample name val_<anatomy>_t1_<i>, example slot follows --ref-list’s Val list (same as Train using sel_ref); default tau behavior unchanged")
+    ap.add_argument("--ref-list", default="", help="Val roster JSON for --stage val, {anatomy: [uid, ...]} in g0_common.by_anat(’Val’) order")
     a = ap.parse_args()
     sys.path.insert(0, str(G.ROOT / "experiments/repr"))
     from train_limits import load
@@ -99,7 +99,7 @@ def main():
         sel = list(json.loads(Path(a.ref_list).read_text())[an])
     else:
         sel = list(json.loads((G.ROOT / "outputs/repr/g0/subsets.json").read_text())["sel_ref"][an])
-        assert sel == list(sp_json["sel_ref"][an]), "sel_ref 顺序不一致"
+        assert sel == list(sp_json["sel_ref"][an]), "sel_ref sequence inconsistency"
     train = list(sp_json["train"][an])
     if an == "aorta":
         slots = [dict(j=i, k=0) for i in range(len(sel))]
@@ -141,12 +141,12 @@ def main():
         ok = False
         try:
             if rec["n_body_tok_mod16"] or rec["n_special_inside"] or body.numel() == 0:
-                raise ValueError("官方解码会失败")
+                raise ValueError("Official decoding will fail")
             data = tokens_to_data(tokens, device, ae).numpy()[0]; data[abs(data) < 1e-2] = 0
             np.save(out / "npy" / f"{sid}.npy", data)
             tree, rest = deserialize_pre_order_k(list(data.flatten()), k=39)
             if tree is None:
-                raise ValueError("空树")
+                raise ValueError("empty tree")
             C, R, E = TM.tree_to_graph(tree)
             ok = bool(np.isfinite(C).all() and np.isfinite(R).all())
             rec.update(slots=int(len(data)), leftover_slots=int(len(rest) // 39), n_anchor=int(len(C)), finite=ok)

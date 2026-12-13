@@ -1,24 +1,24 @@
 #!/usr/bin/env python3
-"""E3 子树补全：本方法（冻结的 G9-1a 生成链）与对照臂。新文件，不改任何冻结文件（只 import）。
+"""E3 subtree completion: This method (freezing the G9-1a generation chain) versus control arm. New file, do not modify any frozen files (only import).
 
-输入（e3_cut.py → e3_encode.py → 本文件 bank）：残缺例 cid 的
-  码库树 outputs/e3/bank/<split>/<cid>.npz（g4_bank.build_one，臂 R12s_B4，= 重建「照常编码」），截桩（残缺树码流编号，e3_cut 的 cases/<cid>.npz）、
-  表征（私有库 data/e3_bank 的 os2s2：位姿、补边、间距、裁剪框）。
-臂（--arm）：
-  ours    拓扑 = g5_topo_subtree.complete（v3 后验 + sample_subtree，3 遍）；几何 / 表面 = G9-1a 生成器（TA03 + vmf 无关：位姿 = 本例自己的量化位姿，
-          与 condT 相同），观测分支的 token 作为已知元素整行钉住（替换法），只对新分支去噪；挤引导 / 罚项按冻结 knobs（configs/generation/sampling.json），
-          η 1、DDIM 50；渲染 R12s_B4 + keep_components + clean6（同 G9-1a 链）。每输入 K = 4 个（k = 0..3）。
-  oracle  拓扑 = 观测树 + 真值子树（原树中切断分支的后代结构，按原兄弟次序）；其余同 ours。
-  nopin   拓扑同 ours 第 k 个；不钉观测码（全部元素去噪；位姿仍为本例自己的）。消融。
-  nn      最近邻模板（e3_nn.py 给出的整树 token；本文件只渲染）。
-种子：seed = BASE[split] + 1,000,000·档号 + 10,000·k + 例序号（例序号 = plan.json 的 idx，< 10,000）；BASE = sel_ref 30,000,000 / val 40,000,000。
-  拓扑随机数键 = [20261029, 档号, 例序号, k]；几何噪声流由生成器按 seed 与解剖序号派生（同 g5_sample）。
-观测码核对：生成器输出逆变换后，观测行与输入 token 的最大差（应为浮点舍入量级，g5_sample.to_stream 另断言 ≤ 半个 Δ 格）；渲染用的观测行随后
-  置回输入 token 的精确值（「钉住」的定义），二者都记入行。
-渲染：= g4_sample.decode_case 的步骤（build_rr → anchors → Surf.codes → rasterise → keep_components → clean6），另记
-  · 新分支锚点落在 keep_components 删去体素里的比例、与观测部分不连通的新分支体素（26 邻接，不含观测分支锚点的连通块）；
-  掩膜换到原例裁剪框（g4_common.to_crop）存 packbits。补边：观测树的接缝组映射到整树编号，新分支「子头 ~ 父尾」并入父尾所在组。
-子命令：bank（CPU）、topo（CPU，多进程）、geo（GPU；--arm ours|oracle|nopin|nn）。解释器 nnunet_v4。
+Input (e3_cut.py → e3_encode.py → this file bank): incomplete case cid's
+  code bank tree outputs/e3/bank/<split>/<cid>.npz (g4_bank.build_one, arm R12s_B4, = reconstructs "normal encoding"), stub (incomplete tree bitstream ID, e3_cut's cases/<cid>.npz),
+  Characterize (private bank data/e3_bank's os2s2: pose, padding, spacing, crop box).
+arm (--arm):
+  ours topology = g5_topo_subtree.complete(v3 posterior + sample_subtree, 3 passes); geometry/surface = G9-1a generator (TA03 + vmf independent: pose = this case's quantized pose),
+          Same as condT), observe branch tokens as known elements, freeze the entire row (replacement method), denoise only new branches; squeeze guidance / penalty based on frozen knobs (configs/generation/sampling.json),
+          η 1, DDIM 50; render R12s_B4 + keep_components + clean6 (same as G9-1a chain). Each input K = 4 (k = 0..3).
+  Oracle topology = observed tree + ground truth subtree (the descendant structure of branches cut from the original tree, ordered by original sibling sequence); the rest same as ours.
+  nopin topology same as ours, k-th; no pin observation code (all elements denoised; pose remains from this case). ablation.
+  nn      nearest neighbor template (integer tree token provided by e3_nn.py; this file only renders).
+seed = BASE[split] + 1000000 * tier + 10000 * k + case_index (case_index = plan.json.idx, < 10000); BASE = sel_ref 30000000 / val 40000000.
+  Topological random key = [20261029, tier, case_index, k]; geometric noise stream is derived by generator from seed and anatomy index (same as g5_sample).
+Observation code verification: after inverse transformation of generator output, the maximum difference between observation row and input token (should be within floating-point rounding level, g5_sample.to_stream asserts ≤ half of Δ cell); observation row used for rendering thereafter
+  Record the exact value of the input token (definition of "pinning"), and log both values in the row.
+Rendering: = steps of g4_sample.decode_case (build_rr → anchors → Surf.codes → rasterise → keep_components → clean6), note
+  · Proportion of new branch anchors falling within keep_components after voxel removal, and new voxel branch fragments (26-connected, excluding connected components containing observed branch anchors);
+  mask moved to original case crop (g4_common.to_crop) store packbits. padding: map seam group of observation tree to whole tree index, new branch "child_head ~ parent_tail" merged into parent_tail's group.
+subcommand: bank (CPU), topo (CPU, multi-process), geo (GPU; --arm ours)|oracle|nopin|nn). Interpreter nnunet_v4.
 """
 import argparse, json, os, sys, time
 from pathlib import Path
@@ -33,8 +33,8 @@ if "--gpu" not in sys.argv:
 import numpy as np                                                                   # noqa: E402
 if "cpu" in sys.argv[sys.argv.index("--gpu") + 1]:
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
-    _g = sys.argv.index("--gpu"); del sys.argv[_g:_g + 2]                             # g5_topo_prior：没有 --gpu 时隐藏全部 GPU
-import g5_topo_subtree as TS                                                         # noqa: E402（先于 torch：绑卡）
+    _g = sys.argv.index("--gpu"); del sys.argv[_g:_g + 2]                             # g5_topo_prior: hide_all_gpu_when_no_gpu
+import g5_topo_subtree as TS                                                         # noqa: E402 (before torch: binding)
 if "--gpu" not in sys.argv:
     sys.argv[1:1] = ["--gpu", "cpu"]
 import g5_sample as S5                                                               # noqa: E402
@@ -70,7 +70,7 @@ def cases(split, only=""):
 
 
 # ------------------------------------------------------------------------------------------------
-# bank：残缺例的码库树
+# bank: code bank tree of incomplete cases
 # ------------------------------------------------------------------------------------------------
 def cmd_bank(a):
     import g4_bank as GB
@@ -81,7 +81,7 @@ def cmd_bank(a):
     with Pool(a.workers) as p:
         res = p.map(GB.build_one, jobs)
     bad = [r for r in res if "error" in r]
-    print(f"bank：{len(res) - len(bad)} 例写入，失败 {len(bad)}", bad[:5], flush=True)
+    print(f"bank: {len(res) - len(bad)} Example write, failed {len(bad)}", bad[:5], flush=True)
 
 
 def obs_tree(split, cid):
@@ -92,10 +92,10 @@ def obs_tree(split, cid):
 
 
 # ------------------------------------------------------------------------------------------------
-# topo：拓扑补全（K 个）+ oracle 拓扑
+# topo: topology completion (K) + oracle topology
 # ------------------------------------------------------------------------------------------------
 def true_subtrees(split, c, z, pos_obs, stubs_ok_mask):
-    """原树中每个（识别成功的）切断分支的后代结构 → {截桩观测生成位置: 局部 nchild}。"""
+    """Each (successfully identified) branch stub's descendant structure in the original tree → {stub observation generation position: local nchild}."""
     ob = np.load(BANK_B4[split] / f"{c['uid']}.npz"); nco = ob["nchild"].astype(np.int64); ordo = ob["order"].astype(np.int64)
     po = np.empty(len(ordo), np.int64); po[ordo] = np.arange(1, len(ordo) + 1); subs = {}
     for cut, st in zip(z["cuts"], z["stubs"]):
@@ -111,7 +111,7 @@ def topo_job(args):
         P = TS.PRIOR
         b, z, pos, stubs = obs_tree(split, c["cid"]); nco = b["nchild"].astype(np.int64); ds = str(b["ds"]); t0 = time.monotonic()
         logw = None
-        if variant == "tf":                                                          # 拓扑修正臂：截桩特征（残缺树码库树）→ 似然比
+        if variant == "tf":                                                          # Topological correction arm: stub feature (incomplete tree code bank tree) → likelihood ratio
             import e3_topo_fix as TF
             X, _, _, _ = TF.tree_feats(b["par"], b["sb"].astype(np.float64), b["z"], c["an"]); ordo = b["order"].astype(np.int64)
             logw = {}
@@ -155,7 +155,7 @@ def cmd_topo(a):
     o = OUT / topo_dirname(a.topo_variant) / a.split
     cs = [c for c in cases(a.split, a.only) if (OUT / "bank" / a.split / f"{c['cid']}.npz").exists() and not (o / f"{c['cid']}.npz").exists()]
     cs = [c for i, c in enumerate(cs) if i % a.shards == a.shard]
-    print(f"topo {len(cs)} 例", flush=True); o.mkdir(parents=True, exist_ok=True)
+    print(f"topo {len(cs)} cases", flush=True); o.mkdir(parents=True, exist_ok=True)
     with Pool(a.workers, initializer=_init_topo) as p, open(o / f"topo_s{a.shard:02d}.jsonl", "a") as fh:
         for r in p.imap_unordered(topo_job, [(a.split, c, a.K, a.verify, a.topo_variant) for c in cs], chunksize=1):
             fh.write(json.dumps(r, ensure_ascii=False) + "\n"); fh.flush()
@@ -164,10 +164,10 @@ def cmd_topo(a):
 
 
 # ------------------------------------------------------------------------------------------------
-# geo：几何 / 表面 + 渲染
+# geo: geometry / surface + rendering
 # ------------------------------------------------------------------------------------------------
 def remap_junc(rep, nb_full, obs_stream_to_full, par_full):
-    """观测表征的接缝组（端点 2b + e，观测码流编号）→ 整树码流编号；新分支子头并入父尾所在组。→ 新表征 dict。"""
+    """Seam group characterization (endpoint 2b + e, observed bitstream ID) → full tree bitstream ID; new branch subhead merged into parent tail group → new characterization dict."""
     from common import junc_of
     groups = [[(int(obs_stream_to_full[b]), int(e)) for b, e in g] for g in junc_of(rep)]
     where = {(b, e): gi for gi, g in enumerate(groups) for b, e in g}
@@ -192,30 +192,30 @@ def render(Sf, sid, an, par, tok, base_rep, sp, crop_shape, new_stream, out_dir)
     import g5_clean as CL
     z, sb, u = G4.split_tok(tok, par); row = dict(sid=sid, nb=int(len(par)))
     if not (np.isfinite(z).all() and np.isfinite(sb).all() and np.isfinite(u).all()):
-        row["error"] = "非有限的 token"; return row, None
+        row["error"] = "non-finite token"; return row, None
     rr = G4.build_rr(par, z, sb, an, base_rep, True); C, R, own, t = G4.anchors(rr, Sf.K)
     lo, shape = G4.grid_box(C, R, sp); Cg = C - lo * sp; inp = G4.expand_inputs(rr, Cg, R, own, t, sp, Sf.K)
     if float(np.prod(shape)) > 4.0e9:
-        row["error"] = "网格过大"; return row, None
+        row["error"] = "grid too large"; return row, None
     Zs, Zj = Sf.codes(inp, u); P = Sf.rasterise(inp, Zs, Zj, Cg, R, shape, sp, workers=8)
     Pk = keep_components(P) if P.any() else P; Pc, st = CL.clean6(Pk); row["clean6"] = st
     isnew = np.zeros(len(par), bool); isnew[new_stream] = True
     vi = np.clip(np.round(Cg / sp).astype(np.int64), 0, np.asarray(shape) - 1); inP = P[tuple(vi.T)]; inK = Pk[tuple(vi.T)]
     an_new = (own >= 0) & isnew[np.maximum(own, 0)]; an_obs = (own >= 0) & ~isnew[np.maximum(own, 0)]
     row["new_anchor"] = int(an_new.sum()); row["new_anchor_in_raw"] = int((an_new & inP).sum()); row["new_anchor_removed_by_kc"] = int((an_new & inP & ~inK).sum())
-    # 与观测部分不连通的新分支：最终掩膜 26 邻接连通块中，不含任何观测分支锚点的块里的新分支锚点数
+    # Number of new branch anchors in blocks within the final mask 26 that are neighbor-connected and contain no observed branch anchor points
     lab, nl = ndi.label(Pc, structure=np.ones((3, 3, 3), bool)); lv = lab[tuple(vi.T)]
     obs_lab = set(np.unique(lv[an_obs & (lv > 0)]).tolist())
     disc = an_new & (lv > 0) & ~np.isin(lv, list(obs_lab)) if obs_lab else an_new & (lv > 0)
     row["new_anchor_disconnected"] = int(disc.sum()); row["n_cc_final"] = int(nl)
     branches_disc = np.unique(own[disc]); row["new_branch_disconnected"] = int(len(branches_disc))
     row["new_branch_removed"] = int(len(np.unique(own[an_new & inP & ~inK]))) if (an_new & inP & ~inK).any() else 0
-    import g5_eval_l2 as L2                                                          # 次读数：穿插（g5_eval_l2.crossing，卷入分支比例）
+    import g5_eval_l2 as L2                                                          # Next reading: crossing (g5_eval_l2.crossing, proportion involved in branch)
     cr = L2.crossing(par, C, own, t, R / Sf.K); row["crossing"] = float(cr[0]); row["crossing_npair"] = int(cr[2])
     M = G4.to_crop(Pc, lo, crop_shape); row["vox"] = int(M.sum()); row["vox_outside_crop"] = int(Pc.sum() - M.sum())
     if out_dir is not None:
         G.save_mask(Path(out_dir) / f"{sid}.npz", M)
-        dd = Path(out_dir).parent / "diag"; dd.mkdir(parents=True, exist_ok=True)               # 新分支锚点（裁剪框 mm）：分支召回用
+        dd = Path(out_dir).parent / "diag"; dd.mkdir(parents=True, exist_ok=True)               # New branch anchor (clip box mm): branch recall use
         np.savez_compressed(dd / f"{sid}.npz", C_new=C[an_new].astype(np.float32), r_new=(R[an_new] / Sf.K).astype(np.float32), own_new=own[an_new].astype(np.int32),
                             par=np.asarray(par, np.int32), new_stream=np.asarray(new_stream, np.int32))
     return row, M
@@ -239,11 +239,11 @@ def make_item(runner, split, c, k, nchild_full, obspos, b, rep_obs, pin, seed_k=
     seed = BASE[split] + 1_000_000 * TIER_ID[c["tier"]] + 10_000 * (k if seed_k is None else seed_k) + int(c["idx"])
     pose = S5.pose_of_rep(rep_obs, "own")
     it = S5.make_item(f"{c['cid']}_k{k}", c["an"], str(b["ds"]), seed, 0, 0, tp, pose); it.update(uid=None, known_D=D)
-    em = G4.elem_mask(n, tp["droot"], D); tok_obs = b["tok"].astype(np.float64)                  # 观测树生成顺序 (n_obs + 1, D)
+    em = G4.elem_mask(n, tp["droot"], D); tok_obs = b["tok"].astype(np.float64)                  # Observation tree generation order (n_obs + 1, D)
     assert tok_obs.shape[1] == D
     known = np.zeros((n + 1, D)); mask = np.zeros((n + 1, D), bool); op = np.asarray(obspos)
     known[op[1:]] = tok_obs[1:]; mask[op[1:]] = em[op[1:]]
-    assert np.array_equal(np.asarray(b["droot"], bool)[1:], tp["droot"][op[1:]]), "观测根在整树中不再是根"
+    assert np.array_equal(np.asarray(b["droot"], bool)[1:], tp["droot"][op[1:]]), "An observed root is no longer a root in the full tree"
     if pin:
         it["known"] = dict(tok=known, mask=mask)
     it["_known_tok"] = known; it["_known_mask"] = mask; it["_obspos"] = op
@@ -254,16 +254,16 @@ def finish_item(runner, it, x, b, rep_obs, split, c, pin):
     gen = runner.gen; D = gen.codec.D; em = G4.elem_mask(it["n"], it["droot"], D); raw = gen.codec.inv(np.asarray(x, np.float64)) * em
     km = it["_known_mask"]; dev_obs = float(np.abs(raw - it["_known_tok"])[km].max()) if km.any() else 0.0
     if pin:
-        raw = np.where(km, it["_known_tok"], raw)                                     # 钉住：观测元素取输入 token 的精确值
+        raw = np.where(km, it["_known_tok"], raw)                                     # Fix: the observed element takes the exact value of the input token
     tok = G4.gen_to_stream_tok(raw, it["order"]); par = it["par"]
-    # 观测码流编号 → 整树码流编号
+    # bitstream index → full tree bitstream index
     ordo = b["order"].astype(np.int64); op = it["_obspos"]; full_order = it["order"]
     obs_to_full = np.empty(len(ordo), np.int64); obs_to_full[ordo] = full_order[op[1:] - 1]
     isnew = np.ones(len(par), bool); isnew[obs_to_full] = False
     if pin:
         bt = np.asarray(b["tok"], np.float64); obs_stream_tok = G4.gen_to_stream_tok(bt, ordo)
         emo = G4.elem_mask(len(ordo), np.asarray(b["droot"], bool), D); emo_s = G4.gen_to_stream_tok(emo.astype(np.float64), ordo) > 0
-        assert np.array_equal(tok[obs_to_full][emo_s], obs_stream_tok[emo_s]), "观测码没有逐位保持"
+        assert np.array_equal(tok[obs_to_full][emo_s], obs_stream_tok[emo_s]), "Observed codes changed at the bit level"
     base = remap_junc(rep_obs, len(par), obs_to_full, par)
     return tok, par, base, np.nonzero(isnew)[0], dev_obs
 
@@ -311,10 +311,10 @@ def cmd_geo(a):
                 t_samp = (time.monotonic() - t0) / len(gi)
             for it, x, (c, k, b, rep_obs) in zip(items, X, ctx):
                 t1 = time.monotonic()
-                if (o / "masks" / f"{it['sid']}.npz").exists():                       # 另一进程（--reverse 补充分片）已渲染
+                if (o / "masks" / f"{it['sid']}.npz").exists():                       # Another process (--reverse complementation) has rendered
                     continue
                 try:
-                    if "_nn_tok" in it:                                               # nn：e3_nn 给出的整树原值 token（生成顺序）；观测行 = 输入
+                    if "_nn_tok" in it:                                               # nn: e3_nn given integer tree original value token (generation order); observation row = input
                         x = runner.gen.codec.fwd(np.asarray(it["_nn_tok"], np.float64)) * G4.elem_mask(it["n"], it["droot"], runner.gen.codec.D)
                     tok, par, base, new_stream, dev_obs = finish_item(runner, it, x, b, rep_obs, a.split, c, pin)
                     crop_shape = tuple(int(v) for v in np.load(Path(os.environ["ARBOR_BANK"]) / f"{c['cid']}.npz")["crop_shape"])
@@ -326,14 +326,14 @@ def cmd_geo(a):
                     import traceback
                     row = dict(sid=it["sid"], cid=c["cid"], k=k, arm=arm, an=an, error=f"{type(e).__name__}: {e}", tb=traceback.format_exc()[-1500:])
                 fh.write(json.dumps(row, ensure_ascii=False) + "\n"); fh.flush()
-            print(f"[geo {arm}] {an} {s0 + len(chunk)}/{len(ca)} 例，{time.monotonic() - t_all:.0f}s", flush=True)
+            print(f"[geo {arm}] {an} {s0 + len(chunk)}/{len(ca)} cases, {time.monotonic() - t_all:.0f}s", flush=True)
     meta = dict(arm=arm, split=a.split, generator=runner.gen.info(), surf=ARM_SURF, surf_sha=runner.Sf.sha, knobs=runner.km, default_knobs=DEF_KNOBS,
                 script_sha256=S5.sha(__file__), topo_sha256=S5.sha(ROOT / "experiments/repr/g5_topo_subtree.py"), time=time.strftime("%F %T"))
     (o / f"meta_s{a.shard:02d}.json").write_text(json.dumps(meta, indent=1, ensure_ascii=False, default=str))
 
 
 def rep_obs_spacing(cid):
-    """渲染与评估用的间距：私有库存的 float32 间距（与重建链 grid_of 同口径）。"""
+    """Rendering and evaluation spacing: private bank float32 spacing (same protocol as reconstruction chain grid_of)."""
     return np.load(Path(os.environ["ARBOR_BANK"]) / f"{cid}.npz")["spacing"].astype(np.float64)
 
 
@@ -343,10 +343,10 @@ def main():
     ap.add_argument("--arm", default="ours", choices=["ours", "oracle", "nopin", "nn"]); ap.add_argument("--K", type=int, default=4)
     ap.add_argument("--only", default=""); ap.add_argument("--workers", type=int, default=16); ap.add_argument("--shards", type=int, default=1); ap.add_argument("--shard", type=int, default=0)
     ap.add_argument("--chunk", type=int, default=16); ap.add_argument("--mem-gb", type=float, default=12.0); ap.add_argument("--verify", action="store_true")
-    ap.add_argument("--tag", default="", help="开发诊断：输出到 runs/<split>/<arm>_<tag>")
-    ap.add_argument("--topo-variant", default="v3", choices=["v3", "tf"], help="拓扑：v3（原版）或 tf（拓扑修正臂，§82.42.140）；tf 时 topo 目录 topo_tf、geo 输出 runs/<split>/<arm>_tf")
-    ap.add_argument("--reverse", action="store_true", help="补充分片：解剖与病例倒序处理（与正序分片并行，已渲染的跳过）")
-    ap.add_argument("--knobs-override", default="", help='开发诊断：覆盖采样旋钮（JSON，如 {"guide_w": 0}）')
+    ap.add_argument("--tag", default="", help="Diagnosis development: output to runs/<split>/<arm>_<tag>")
+    ap.add_argument("--topo-variant", default="v3", choices=["v3", "tf"], help="Topology: v3 (original) or tf (topology-corrected arm, §82.42.140); when tf, topo directory topo_tf, geo output runs/<split>/<arm>_tf")
+    ap.add_argument("--reverse", action="store_true", help="Refine slices: reverse anatomy and case processing (parallel to forward slicing, skip already rendered)")
+    ap.add_argument("--knobs-override", default="", help='Diagnostic development: coverage sampling settings (JSON, e.g., {’guide_w’: 0})')
     a = ap.parse_args()
     dict(bank=cmd_bank, topo=cmd_topo, geo=cmd_geo)[a.cmd](a)
 

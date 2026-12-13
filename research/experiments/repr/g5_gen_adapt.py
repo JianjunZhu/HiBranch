@@ -40,11 +40,11 @@ class DAdapt:
     def __init__(self, ckpt, dev):
         import g5_diff as GD
         self.GD = GD; ckpt = Path(ckpt); pr = ckpt.parent / "gprior" / "best.pt"
-        self.prior_path = pr if pr.exists() else None                               # A0 没有 gprior/；A1 / A2 有（臂不符时 g5_diff 断言）
+        self.prior_path = pr if pr.exists() else None                               # A0 has no gprior/; A1 / A2 have (arm mismatch assertion g5_diff)
         self.g = GD.load_generator(ckpt, dev, str(self.prior_path) if self.prior_path else None)
-        self.arm = self.g.gc["arm"]; assert self.arm == "A0" or self.prior_path is not None, f"{self.arm} 缺先验 {pr}"
+        self.arm = self.g.gc["arm"]; assert self.arm == "A0" or self.prior_path is not None, f"{self.arm} missing prior {pr}"
         self.codec = self.g.codec; self.ckpt = str(ckpt); self.ckpt_sha = _sha(ckpt); self.kind = f"g5D_{self.arm}"; self.steps = 50; self._cap = {}
-        if self.g.prior is not None:                                                  # 截获先验样本（指令的全局向量），按 sid 记
+        if self.g.prior is not None:                                                  # Capture prior sample (instruction's global vector), record by sid
             orig = self.g.prior.sample
 
             def wrapped(trees, seeds, *a, **k):

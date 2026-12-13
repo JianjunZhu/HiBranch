@@ -1,26 +1,26 @@
 from pathlib import Path
-"""完整精度指标（EXPERIMENT_LOG §81.17）：Dice、clDice、TD、BD、precision、recall。
+"""Complete accuracy metrics (EXPERIMENT_LOG §81.17): Dice, clDice, TD, BD, precision, recall.
 
-采用 ATM'22 的分支解析约定
-（`skeleton_parsing` / `tree_parsing`，分叉处断开、丢弃 < 5 体素的残段、按 EDT 把掩膜体素归到最近分支）
-与 BD 阈值（骨架覆盖 ≥ 80% 算检出），只在一处按本项目的数据做了推广：
+Adopt ATM'22 branch parsing convention
+(skeleton_parsing / tree_parsing, split at branching points, discard fragments with < 5 voxels, assign mask voxels to nearest branch via EDT
+With BD threshold (skeleton coverage ≥ 80% considered detected), only one instance was extended based on this project's data:
 
-  连通要求  ATM 只保留预测的**最大**连通分量（6 邻接），因为它只评单棵气道树。本项目的冠脉（左右两棵）、
-            肝静脉（1–4 棵）、脑动脉、肠系膜是多棵树，参照掩膜本身就保留了全部 ≥ max(100 体素, 最大分量 1%) 的分量
-            （`keep_components`，26 邻接），所以主口径对预测用**同一条规则**。单棵树且无大碎片时两者相同。
-            另报 ATM 严格口径（`*_lcc`：预测只取最大连通分量），供与气道文献对照。
+  Connectivity requirement: ATM retains only the predicted **maximum** connected component (6-adjacent) since it evaluates a single airway tree. In this project, the coronary (left and right trees),
+            Hepatic veins (1–4 trees), cerebral arteries, and mesenteric arteries are multi-trees; reference mask retains all components ≥ max(100 voxels, 1% of maximum component)
+            (`keep_components`, 26 adjacent), so main protocol uses the same rule for prediction. Single tree and no large fragments, both are identical.
+            Also report ATM strict protocol (`*_lcc`: prediction takes only the largest connected component) for comparison with airway literature.
 
-  定义（参照 = 库中预处理后掩膜 L 及其 Lee 骨架 S；P = 预测；K = keep_components(P)）：
-    clDice     Shit et al. 2021，与 `probe_datasets.score_multi` 相同（原始 P 的骨架）
-    Dice       2|P∧L| / (|P|+|L|)，原始 P（同 atm_metrics 的 DSC）
-    TD         |K∧S| / |S|                             检出的树长比例（%）
-    BD         S 上逐分支覆盖率 ≥ 0.8 的分支数 / 分支数  检出的分支比例（%）
+  Definition (reference = preprocessed mask L from bank and its Lee skeleton S; P = prediction; K = keep_components(P)):
+    clDice Shit et al. 2021, same as `probe_datasets.score_multi` (original P skeleton)
+    Dice       2|P∧L| / (|P|+|L|), original P (same as atm_metrics' DSC)
+    TD         |K∧S| / |S|                             Detected tree length ratio (%)
+    BD S branch coverage ratio ≥ 0.8 / total branches: detected branch proportion (%)
     precision  |K∧L| / |K|
-    recall     |K∧L| / |L|                             （= 100 − ATM 代码里的 false negative ratio）
-clDice / TD / Dice 与此前 `score_multi` 的数值逐位相同，旧结果不受影响。
+    recall     |K∧L| / |L|                              (= 100 − (false negative ratio in ATM code)
+clDice / TD / Dice has the same value bit by bit as the previous `score_multi`; the old result is unaffected.
 
-§82.42.39 第 1 条（2026-10-10）：`score_full(..., with_raw=True)` 另报「对预测不做任何连通域处理」的一组
-（`TD_raw` / `BD_raw` / `precision_raw` / `recall_raw`：上面定义里的 K 换成原始 P）。缺省 with_raw=False，输出与此前逐键相同。
+§82.42.39 Item 1 (2026-10-10): `score_full(..., with_raw=True)` — a group reporting "no connected component processing applied to predictions"
+(`TD_raw` / `BD_raw` / `precision_raw` / `recall_raw`: Replace K with raw P as defined above. Default with_raw=False, output remains identical to previous key-wise output.
 """
 import os
 import sys
@@ -33,7 +33,7 @@ from tree_reconstruct import keep_components                                    
 
 
 def reference_full(uid, mk, skel, bank):
-    """参照的分支解析，按例缓存 `<uid>.refbranch.npz`（只存骨架体素上的分支编号，与 refskel 对齐）。"""
+    """Reference branch parsing, cache by case <uid>.refbranch.npz (store only branch indices on skeleton voxels, aligned with refskel)."""
     p = bank / f"{uid}.refbranch.npz"
     idx = np.flatnonzero(skel)
     if p.is_file():
@@ -49,7 +49,7 @@ def reference_full(uid, mk, skel, bank):
 
 
 def _branch_detect(ref, cover):
-    """cover：与骨架体素对齐的布尔数组（该骨架体素是否被连通要求后的预测覆盖）。"""
+    """cover: boolean array aligned with the skeleton voxels (whether the skeleton voxels are covered after the connectivity requirement is applied)."""
     cov = np.bincount(ref["ids_on"][cover], minlength=len(ref["counts"]) + 1)[1:]
     keep = ref["keep"]
     if not keep.any():

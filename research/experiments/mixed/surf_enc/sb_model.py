@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""§82.42.49 带瓶颈的表面层（超网络式，不量化版）：网络。
+"""§82.42.49 Bottlenecked surface layer (hypernetwork-style, unquantized version): network.
 
-  编码端（只在编码时用）：Trunk（与 §82.42.41 的编码器同一主干：观测张量 + 站位标量特征 → 192 维 token，4 层空间近邻消息传递）→ 瓶颈头
-     整树臂 T-d：z = MLP([token 的平均, token 的逐维最大])                 ∈ R^d        （d = 0 时没有编码端，也没有逐例表面参数）
-     分支臂 B-k：u_b = MLP(分支 b 自身锚点 token 的平均)                    ∈ R^k / 分支 （没有锚点的分支 u_b = 0；分叉不另留）
-  共享的展开网络 Expand（解码端）：输入 = 只依赖已解码几何的站位特征（7 维锚点特征、t、是否缝合、log(r / 体素)、体素间距比、d_b 的 one-hot）+ 瓶颈量
-     站位 token = MLP(几何特征) + Linear(瓶颈量)（整树臂：z 广播到所有站位；分支臂：u_b 加到该分支的锚点上，缝合锚点为 0）
-     → 4 层同样的消息传递 → LayerNorm 后再加一次 Linear(瓶颈量) → 与 §82.42.41 相同的分支头 / 分叉头
-     → 与 ③ 同格式的连续码 (Zs (n_branch, 4, 8), Zj (max(n_junc, 1), 8))；末层零初始化。
-  之后接现有读出网络（一起微调）。六臂除瓶颈外结构相同。
+  Encoding end (used only during encoding): Trunk (same trunk as encoder in §82.42.41: observation tensor + pose scalar features → 192-dimensional token, 4-layer spatial neighbor message passing) → bottleneck head
+     Whole-tree arm T-d: z = MLP([mean of token, element-wise max of token]) ∈ R^d  (d = 0 implies no encoding end, no per-case surface parameters)
+     Branch arm B-k: u_b = MLP(mean of anchor token of branch b itself) ∈ R^k / branch (u_b = 0 if branch has no anchor; no additional split)
+  Shared expanded network Expand (decoder): input = station feature only dependent on decoded geometry (7D anchor features, t, suturing flag, log(r/voxel), voxel spacing ratio, one-hot of d_b) + bottleneck quantity
+     position_token = MLP(geometry_features) + Linear(bottleneck_amount) (whole_arm: z broadcasted to all positions; branch_arm: u_b added to the anchor of the branch, seam anchor set to 0)
+     → 4 layers of identical message passing → LayerNorm followed by another Linear (bottleneck size) → identical branch head / fork head as in §82.42.41
+     → Continuous code in the same format as ③ (Zs (n_branch, 4, 8), Zj (max(n_junc, 1), 8)); zero initialization at the last layer.
+  Then connect to existing readout network (jointly fine-tuned). Six-armed structure identical except for bottleneck.
 """
 import sys
 from pathlib import Path
@@ -23,13 +23,13 @@ import se_model as SM  # noqa: E402
 from se_model import MP, mlp, NKC, D  # noqa: E402
 
 ARMS = {"T0": ("tree", 0), "T64": ("tree", 64), "T256": ("tree", 256), "T1024": ("tree", 1024), "B1": ("branch", 1), "B4": ("branch", 4),
-        "B8": ("branch", 8), "B16": ("branch", 16), "B32": ("branch", 32)}     # §82.42.51：每分支数的扫描（除 k 外与 B4 相同）
-ARMS.update({"R12_B3": ("branch", 3), "R12_B8": ("branch", 8), "R12_B16": ("branch", 16)})   # §82.42.62 追加 1：R12 几何底座上的加性瓶颈（结构同 B-k）
-# §82.42.65：R12n-s 几何底座上的 B 定稿臂；Bnest = 前缀嵌套（训练时每棵树随机取 k、只留前 k 维；推理时按 k_use 截断）
+        "B8": ("branch", 8), "B16": ("branch", 16), "B32": ("branch", 32)}     # §82.42.51: Branch count scanning (same as B4 except for k)
+ARMS.update({"R12_B3": ("branch", 3), "R12_B8": ("branch", 8), "R12_B16": ("branch", 16)})   # Addendum 1: Additive bottleneck on R12 geometry base (structural equivalent to B-k)
+# §82.42.65: R12n-s geometry base of B final arm; Bnest = prefix nesting (during training, randomly select k dimensions per tree, retain only top k; during inference, truncate according to k_use)
 ARMS.update({"R12s_B3": ("branch", 3), "R12s_B8": ("branch", 8), "R12s_B16": ("branch", 16), "R12s_Bnest": ("branch", 16)})
 NEST = {"R12s_Bnest": (0, 1, 2, 3, 4, 6, 8, 12, 16)}
-ARMS.update({"R12s_B2": ("branch", 2), "R12s_B4": ("branch", 4)})   # §82.42.79：档位改为 k = 2 / 4 / 8 / 16（结构同 R12s_B3 / B8 / B16）
-ARMS.update({"R12s_B0": ("branch", 0)})   # 用户 10-24「把 k=0 补了」：不存表面码，表面完全由共享网络按几何给出（结构同 R12s_B2，无编码端）
+ARMS.update({"R12s_B2": ("branch", 2), "R12s_B4": ("branch", 4)})   # §82.42.79: tier changed to k = 2 / 4 / 8 / 16 (structure same as R12s_B3 / B8 / B16)
+ARMS.update({"R12s_B0": ("branch", 0)})   # User 10-24 "added k=0": no surface code, surface fully given by shared network geometry (structure same as R12s_B2, no encoded ends)
 N_GEO = 7 + 1 + 1 + 1 + 3 + 6
 
 
@@ -50,7 +50,7 @@ def edges(x):
 
 
 class Trunk(nn.Module):
-    """§82.42.41 编码器的主干（se_model.Encoder 去掉输出头；同一组输入、同样的层）。"""
+    """Trunk of the encoder (se_model.Encoder remove output head; same inputs, same layers)."""
 
     def __init__(self, H=192, layers=4):
         super().__init__()
@@ -82,7 +82,7 @@ class Expand(nn.Module):
             nn.init.zeros_(hd[-1].weight); nn.init.zeros_(hd[-1].bias)
 
     def spread(self, x, b):
-        """瓶颈量 → 每站位的 (n, d)。整树臂：广播；分支臂：按 owner 取，缝合锚点为 0。"""
+        """Bottleneck volume → (n, d) per station. Whole tree arm: broadcast; branch arm: by owner, seam anchor to 0."""
         own = x["owner"]; onb = own >= 0
         if self.kind == "tree":
             return b[None].expand(len(own), self.d)
@@ -117,19 +117,19 @@ class Expand(nn.Module):
 
 
 class BNeck(nn.Module):
-    """一个臂：编码端（Trunk + 瓶颈头）+ 展开网络。"""
+    """one arm: encoded end (Trunk + neck head) + expansion network."""
 
     def __init__(self, arm, H=192, layers=4):
         super().__init__()
         self.arm = arm; self.kind, self.d = ARMS[arm]; self.H = H
-        self.nest = NEST.get(arm); self.k_use = None          # 嵌套臂：训练随机 k，推理用 k_use（None = 全部 d 维）
+        self.nest = NEST.get(arm); self.k_use = None          # Nested arm: training random k, inference uses k_use (None = all d-dimensional)
         self.expand = Expand(self.kind, self.d, H, layers)
         if self.d:
             self.trunk = Trunk(H, layers)
             self.head = mlp(2 * H, 256, self.d, 3) if self.kind == "tree" else mlp(H, H, self.d, 3)
 
     def encode(self, x):
-        """→ 瓶颈量：整树臂 (d,)；分支臂 (n_branch, k)；T-0 为 None。"""
+        """→ Bottleneck amount: whole tree arm (d,), branch arm (n_branch, k); T-0 is None."""
         if not self.d:
             return None
         h = self.trunk(x)
@@ -141,7 +141,7 @@ class BNeck(nn.Module):
         return self.head(mean) * (cnt > 0)[:, None]
 
     def prefix(self, b, k):
-        """嵌套臂：只保留前 k 维（其余置 0）。"""
+        """Nested arm: keep only the first k dimensions (set the rest to 0)."""
         return b * (torch.arange(self.d, device=b.device) < k).to(b.dtype)
 
     def forward(self, x):
@@ -163,7 +163,7 @@ def rng_state():
 
 def set_rng_state(s):
     import numpy as np, random
-    torch.set_rng_state(s["torch"].cpu())                                     # 10-16 修正：map_location 会把随机数状态搬上 GPU，须是 CPU ByteTensor
+    torch.set_rng_state(s["torch"].cpu())                                     # 10-16 Fix: map_location moves random state to GPU, must be CPU ByteTensor
     if s.get("cuda") is not None:
         torch.cuda.set_rng_state_all([x.cpu() for x in s["cuda"]])
     np.random.set_state(s["numpy"]); random.setstate(s["py"])
