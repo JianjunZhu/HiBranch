@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hibranch-research"
-version = "0.1.0rc1"
+version = "1.0.0"
 description = "Branch-aligned representations for anatomical trees"
 readme = "README.md"
 license = {file = "LICENSE"}

@@ -3,6 +3,8 @@ message: "If you use HiBranch, please cite the accompanying paper."
 type: software
 license: Apache-2.0
 title: HiBranch
+version: "1.0.0"
+date-released: 2026-12-13
 repository-code: "https://github.com/JianjunZhu/HiBranch"
 authors:
   - family-names: Lin
