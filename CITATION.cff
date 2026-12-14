@@ -4,7 +4,7 @@ type: software
 license: Apache-2.0
 title: HiBranch
 version: "1.0.1"
-date-released: 2026-12-13
+date-released: "2026-12-13"
 repository-code: "https://github.com/JianjunZhu/HiBranch"
 authors:
   - family-names: Lin
@@ -21,3 +21,24 @@ authors:
     given-names: Zhanchuan
   - family-names: Zhu
     given-names: Jianjun
+preferred-citation:
+  type: article
+  title: "HiBranch: Hierarchical Implicit Representations for Anatomical Tree Modeling"
+  journal: "arXiv preprint arXiv:2612.17931"
+  year: 2026
+  url: "https://arxiv.org/abs/2612.17931"
+  authors:
+    - family-names: Lin
+      given-names: Ruochong
+    - family-names: Liu
+      given-names: Ruizhi
+    - family-names: Qiu
+      given-names: Yihao
+    - family-names: Peng
+      given-names: Jiaming
+    - family-names: Han
+      given-names: Tao
+    - family-names: Cai
+      given-names: Zhanchuan
+    - family-names: Zhu
+      given-names: Jianjun

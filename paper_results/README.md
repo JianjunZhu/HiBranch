@@ -1,6 +1,6 @@
-# Published-table companion for the HiBranch preprint candidate
+# HiBranch paper results
 
-These six CSV files export the frozen manuscript's aggregate values. They allow readers to compare settings without access to clinical images. They do not contain individual records. Decimal values in the reconstruction table retain the precision of the source summary. Values in the other experiment tables retain the printed precision.
+These six CSV files contain aggregate results from the [HiBranch preprint](https://arxiv.org/abs/2612.17931). They allow readers to compare settings without access to clinical images. They do not contain individual records. Decimal values in the reconstruction table retain the precision of the source summary. Values in the other experiment tables retain the printed precision.
 
 | File | How to read it |
 | --- | --- |

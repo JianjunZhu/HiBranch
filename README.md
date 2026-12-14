@@ -4,7 +4,7 @@
 
 A thin side branch can occupy few voxels yet determine which parts of an anatomical tree are connected. HiBranch represents each branch by its parent, a fitted centerline and a short surface code. All three share the same branch index within a tree. This lets the decoder place surface detail along the corresponding centerline and lets a user specify which parts of a tree to preserve when sampling the rest.
 
-**Paper:** Submitted to arXiv.
+[**arXiv:2612.17931**](https://arxiv.org/abs/2612.17931) · [Paper PDF](https://arxiv.org/pdf/2612.17931) · [BibTeX](#citation)
 
 [**HiBranch v1.0.1**](https://github.com/JianjunZhu/HiBranch/releases/tag/v1.0.1) · [CPU quick start](#run-a-reconstruction) · [Research workflows](research/README.md)
 
@@ -200,3 +200,19 @@ See `configs/surface.json` for shared-network training settings extracted from t
 - `tools/export_surface_weights.py` reads a **trusted** original training directory containing the matching `final.pt` and `shape_joint.pt` and exports a tensor-only inference bundle. Run `python tools/export_surface_weights.py --trusted-training-dir TRAIN_DIR --out surface_b4.pt`. The loader used by the example uses restricted weight-only deserialization. Keep original training states private because they can contain training arguments and other internal metadata.
 
 The original HiBranch software is licensed under [Apache-2.0](LICENSE). The paper, figures and supplementary material are licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The synthetic example runs on CPU. Reproducing the study tables requires access to the corresponding data, configured environments and trained models.
+
+## Citation
+
+If you use HiBranch in your research, please cite the [paper](https://arxiv.org/abs/2612.17931).
+
+```bibtex
+@misc{lin2026hibranch,
+  title         = {{HiBranch}: Hierarchical Implicit Representations for Anatomical Tree Modeling},
+  author        = {Ruochong Lin and Ruizhi Liu and Yihao Qiu and Jiaming Peng and Tao Han and Zhanchuan Cai and Jianjun Zhu},
+  year          = {2026},
+  eprint        = {2612.17931},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.CV},
+  url           = {https://arxiv.org/abs/2612.17931}
+}
+```
